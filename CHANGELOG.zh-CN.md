@@ -3,6 +3,18 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.291.0] - 2026-11-29
+
+- **修复外部调用守卫覆盖不全**：本地声明的 `class Path`（或 interface/type/
+  enum）不再让 `Path()` 被误标为外部 API；守卫现在检查所有已索引符号名，
+  而不只是函数与方法。
+- **Python 标准库类型分流**：`Path`/`RuntimeError`/`Counter`/`SystemExit`/
+  `ValueError`/`SimpleNamespace` 等仅在守卫通过后才归入 `callsExternal`；
+  解析器 v39 重算派生统计。`callsUnresolved` AITester 8,460 → 7,050、
+  skillspector 3,034 → 2,779。
+- **测试**：900 例通过（LANG=en）；新增 3 例覆盖标准库类型、本地类守卫与
+  JS 非回归；合成基准混合内置函数/接收者/方法/类型，200/200 归入 external。
+
 ## [0.290.0] - 2026-11-29
 
 - **Python 内置方法分流**：`callsExternal` 现在也识别 Python 容器/字符串/

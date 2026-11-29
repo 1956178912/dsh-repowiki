@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.291.0] - 2026-11-29
+
+### Fixed
+
+- **External-call guard now covers all symbol kinds**: a locally declared
+  `class Path` (or interface/type/enum) no longer causes `Path()` to be
+  misclassified as an external API. The guard checks every indexed symbol
+  name, not only functions and methods.
+
+### Added
+
+- **Python standard-library types** (`Path`, `RuntimeError`, `Counter`,
+  `SystemExit`, `ValueError`, `SimpleNamespace`, …) are classified as
+  `callsExternal` only after that guard passes. Parser v39 recomputes derived
+  statistics.
+- **Measured gain**: `callsUnresolved` drops 8,460 → 7,050 (AITester) and
+  3,034 → 2,779 (skillspector).
+
+### Tests
+
+- 900 cases pass (LANG=en); 3 new cases cover stdlib types, the local-class
+  guard and JS non-regression. The synthetic benchmark mixes builtins,
+  receivers, methods and types (200/200 external, 0 unresolved).
+
 ## [0.290.0] - 2026-11-29
 
 ### Added

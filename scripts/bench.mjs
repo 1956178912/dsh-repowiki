@@ -143,15 +143,18 @@ async function main() {
       lang: 'python',
       symbols: [{ name: 'run', kind: 'function', line: 1, endLine: pyCalls + 2 }],
       callSites: Array.from({ length: pyCalls }, (_, i) => {
-        const line = i + 2
-        if (i % 4 === 0) return { name: 'len', line, owner: 'run' }
-        if (i % 4 === 1) return { name: 'append', line, owner: 'run', receiver: 'items' }
-        if (i % 4 === 2) return { name: 'dumps', line, owner: 'run', receiver: 'json' }
-        return { name: 'write_text', line, owner: 'run', receiver: 'target' }
+        const variants = [
+          { name: 'len' },
+          { name: 'append', receiver: 'items' },
+          { name: 'dumps', receiver: 'json' },
+          { name: 'write_text', receiver: 'target' },
+          { name: 'Path' },
+        ]
+        return { ...variants[i % variants.length], line: i + 2, owner: 'run' }
       }),
     }]
     const python = buildCallEdges(pyFiles)
-    console.log(`\npython external split (${pyCalls} builtin/module/method calls):`)
+    console.log(`\npython external split (${pyCalls} builtin/module/method/type calls):`)
     console.log('| external | unresolved | ambiguous |')
     console.log('|---|---|---|')
     console.log(`| ${python.external} | ${python.unresolved} | ${python.ambiguous} |`)

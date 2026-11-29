@@ -790,3 +790,53 @@ test('buildCallEdges：JS 中的 rglob 不套用 Python 方法白名单', () => 
   assert.equal(external, 0)
   assert.equal(unresolved, 1)
 })
+
+test('buildCallEdges：Python 标准库类型构造归入 external', () => {
+  const files = [{
+    path: 'task.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+    callSites: [
+      { name: 'Path', line: 2, owner: 'run' },
+      { name: 'RuntimeError', line: 3, owner: 'run' },
+      { name: 'Counter', line: 4, owner: 'run', receiver: 'collections' },
+    ],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [])
+  assert.equal(external, 3)
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：本地 class 与内置类型同名时不误标 external', () => {
+  const files = [
+    {
+      path: 'model.py',
+      lang: 'python',
+      symbols: [{ name: 'Path', kind: 'class', line: 1, endLine: 3 }],
+      callSites: [],
+    },
+    {
+      path: 'task.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'Path', line: 2, owner: 'run' }],
+    },
+  ]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [], 'class 不是 callable 索引目标，不建边')
+  assert.equal(external, 0, '仓库定义了 class Path，不能当外部类型')
+  assert.equal(unresolved, 1, '如实留在未解析，不猜测')
+})
+
+test('buildCallEdges：JS 的 Path 构造不套用 Python 类型白名单', () => {
+  const files = [{
+    path: 'task.js',
+    lang: 'javascript',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+    callSites: [{ name: 'Path', line: 2, owner: 'run' }],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 0)
+  assert.equal(unresolved, 1)
+})

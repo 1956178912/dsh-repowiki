@@ -20,9 +20,9 @@
  *   导入与多来源再导出没有本地绑定证据，不参与收窄。
  * - 注释与字符串被遮蔽；定义行上的签名括号被排除。Python 关键字（`in`/
  *   `is`/`not` 等）后的括号不是调用；按语言过滤，不影响 JS 同名合法函数。
- * - 已知外部 API 分流按语言匹配：Python 内置函数、内置/标准库方法与
- *   标准库/fixture receiver 只在仓库无同名定义时计为 external，不建边也
- *   不假装覆盖。
+ * - 已知外部 API 分流按语言匹配：Python 内置函数、内置/标准库方法、标准库
+ *   类型与 fixture receiver 只在仓库无同名**符号**（含 class/type）时计为
+ *   external，不建边也不假装覆盖。
  * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
  *   它调用了谁"，而非完备的静态调用分析。
  */
@@ -142,6 +142,21 @@ const PYTHON_BUILTIN_METHODS = new Set([
   // argparse / pytest / unittest / signal 等框架 API
   'add_argument', 'parametrize', 'assertEqual', 'MagicMock', 'CliRunner',
   'patch', 'killpg', 'getpgid',
+])
+
+/**
+ * Python 标准库类型/异常构造器：与内置方法同样只在无同名仓库符号时归入
+ * external。类名守卫必须覆盖 class 等非 callable 符号，否则本地定义的
+ * `class Path` 会被误判为外部 API。
+ */
+const PYTHON_STDLIB_TYPES = new Set([
+  'Path', 'PurePath', 'PosixPath', 'WindowsPath', 'PurePosixPath', 'PureWindowsPath',
+  'Counter', 'defaultdict', 'OrderedDict', 'deque', 'namedtuple', 'ChainMap',
+  'SystemExit', 'KeyboardInterrupt', 'RuntimeError', 'ValueError', 'TypeError',
+  'KeyError', 'IndexError', 'AttributeError', 'OSError', 'IOError',
+  'FileNotFoundError', 'StopIteration', 'AssertionError', 'NotImplementedError',
+  'SimpleNamespace', 'Enum', 'IntEnum', 'Flag', 'Decimal', 'Fraction', 'UUID',
+  'datetime', 'date', 'time', 'timedelta', 'timezone', 'ByteBuffer', 'MemoryView',
 ])
 
 /**
@@ -422,13 +437,16 @@ function narrowByParent(candidates, site, inheritance) {
  * 计入 unresolved（真正的召回缺口，不假装覆盖）。
  * @param {{name:string, receiver?:string}} site - 调用点。
  * @param {string} [lang] - 语言 id；python 时启用 Python 白名单。
+ * @param {Set<string>} [knownNames] - 仓库所有符号名（含 class/type 等非 callable），
+ *   命中即不判外部，避免本地类与内置名同名时误标。
  * @returns {boolean} 是否为已知外部调用。
  */
-export function isExternalCall(site, lang = '') {
+export function isExternalCall(site, lang = '', knownNames) {
+  if (knownNames && knownNames.has(site.name)) return false
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
   if (lang === 'python') {
     if (receiver && PYTHON_MODULE_RECEIVERS.has(receiver)) return true
-    if (!receiver && PYTHON_BUILTINS.has(site.name)) return true
+    if (!receiver && (PYTHON_BUILTINS.has(site.name) || PYTHON_STDLIB_TYPES.has(site.name))) return true
     // 内置方法既可能带 receiver（lines.append）也可能 bare（导入的 patch）
     if (PYTHON_BUILTIN_METHODS.has(site.name)) return true
   }
@@ -560,9 +578,12 @@ export function buildCallEdges(files, edges) {
   const entries = Array.isArray(files) ? files : []
   /** @type {Map<string, Array<{path:string, line:number, parent?:string, name:string}>} */
   const definitions = new Map()
+  /** @type {Set<string>} 所有符号名（含 class/type/enum/variable），供外部调用守卫 */
+  const knownNames = new Set()
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
     for (const sym of file.symbols ?? []) {
+      if (typeof sym?.name === 'string') knownNames.add(sym.name)
       if (!sym || !CALLABLE_KINDS.has(sym.kind) || typeof sym.name !== 'string') continue
       const list = definitions.get(sym.name) ?? []
       list.push({
@@ -641,7 +662,7 @@ export function buildCallEdges(files, edges) {
       const target = pool.length === 1 ? pool[0] : null
       if (!target) {
         if (candidates.length === 0) {
-          if (isExternalCall(site, file.lang)) external += 1
+          if (isExternalCall(site, file.lang, knownNames)) external += 1
           else unresolved += 1
         } else ambiguous += 1
         continue
