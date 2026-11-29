@@ -90,8 +90,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
  *       继承图只接受本仓库有 class 定义的基类；Python/Ruby 的 self 与
  *       this/super 一同沿类链归因。
  *  v35：调用图归因使用文件级依赖边的显式导入绑定（含本地别名）收窄
- *       同名候选；解析规则未变，但派生调用边语义变化，旧缓存需重算。 */
-export const INDEX_PARSER_VERSION = 35
+ *       同名候选；解析规则未变，但派生调用边语义变化，旧缓存需重算。
+ *  v36：Python 调用点排除关键字伪调用（`in`/`is`/`not` 等），外部调用分流
+ *       按语言匹配内置函数与标准库/fixture receiver；旧的 callSites 缓存
+ *       需重提取与重分类。 */
+export const INDEX_PARSER_VERSION = 36
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

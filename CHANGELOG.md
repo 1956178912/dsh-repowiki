@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.287.0] - 2026-11-29
+
+### Added
+
+- **Language-aware external-call split for Python**: `callsExternal` now
+  recognises Python builtins (`len`, `isinstance`, `print`, `str`, …) and
+  standard-library/pytest-fixture receivers (`json`, `ast`, `monkeypatch`,
+  `capsys`, …). The existing "no local definition with that name" guard still
+  applies: locally defined names are never relabelled, and no edge is ever
+  invented. `extractCallSites` additionally skips Python keyword pseudo-calls
+  (`in`, `is`, `not`, `assert`, …) while leaving same-named JS functions alone.
+  Parser v36 re-extracts and reclassifies cached call sites.
+- **Measured gain**: on real repositories `callsUnresolved` drops 40,550 →
+  18,073 (AITester) and 8,279 → 4,824 (skillspector); `callsExternal` rises
+  5,191 → 26,321 and 1,143 → 4,458. This repo (JavaScript) is unchanged apart
+  from a four-site drift caused by the full re-extraction.
+
+### Tests
+
+- 890 cases pass (LANG=en); 5 new cases cover keyword filtering, builtin/module
+  external classification, the local-definition guard and JS non-regression.
+  `npm run bench -- 1000` asserts 200/200 Python builtin/module calls are
+  classified as external with zero unresolved.
+
 ## [0.286.0] - 2026-11-29
 
 ### Added

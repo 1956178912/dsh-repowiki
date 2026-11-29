@@ -586,3 +586,95 @@ test('buildCallEdges：再导出别名不作为调用方本地绑定', () => {
   assert.deepEqual(calls, [])
   assert.equal(unresolved, 1, '再导出的 hidden 不是本文件可见的调用绑定')
 })
+
+test('extractCallSites：Python 关键字伪调用被排除，JS 同名函数不受影响', () => {
+  const py = [
+    'def f(x):',
+    '  if x in (1, 2):',
+    '  if not (x):',
+    '  assert (x)',
+    '  print(x)',
+  ].join('\n')
+  const pySites = extractCallSites(py, extractSymbols(py, 'python'), 'python')
+  assert.deepEqual(pySites.map(s => [s.name, s.line]), [['print', 5]])
+
+  const js = [
+    'function f() {',
+    '  not(x)',
+    '  is(x)',
+    '}',
+    'function not() {}',
+    'function is() {}',
+  ].join('\n')
+  const jsSites = extractCallSites(js, extractSymbols(js, 'javascript'))
+  assert.deepEqual(jsSites.map(s => s.name), ['not', 'is'], 'JS 不套用 Python 关键字表')
+})
+
+test('buildCallEdges：Python 内置函数按语言分流为 external', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+    callSites: [
+      { name: 'len', line: 2, owner: 'run' },
+      { name: 'print', line: 3, owner: 'run' },
+      { name: 'custom', line: 4, owner: 'run' },
+    ],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [], '外部调用不建边')
+  assert.equal(external, 2)
+  assert.equal(unresolved, 1, '未知名字仍是真正的召回缺口')
+})
+
+test('buildCallEdges：Python 模块 receiver 算外部，局部变量不算', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 5 }],
+    callSites: [
+      { name: 'dumps', line: 2, owner: 'run', receiver: 'json' },
+      { name: 'setenv', line: 3, owner: 'run', receiver: 'monkeypatch' },
+      { name: 'custom', line: 4, owner: 'run', receiver: 'lines' },
+      { name: 'append', line: 5, owner: 'run', receiver: 'lines' },
+    ],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 2, 'json/monkeypatch 是已知外部')
+  assert.equal(unresolved, 2, 'lines 是局部变量，custom/append 都不猜')
+})
+
+test('buildCallEdges：仓库定义同名 Python 内置名时不误标 external', () => {
+  const files = [
+    {
+      path: 'b.py',
+      lang: 'python',
+      symbols: [{ name: 'len', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [],
+    },
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'len', line: 2, owner: 'run' }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'a.py', fromSymbol: 'run', line: 2, to: 'b.py', toSymbol: 'len' },
+  ], '本地定义优先于内置名')
+  assert.equal(external, 0)
+})
+
+test('buildCallEdges：JS 中的 len 不套用 Python 内置白名单', () => {
+  const files = [{
+    path: 'a.js',
+    lang: 'javascript',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+    callSites: [{ name: 'len', line: 2, owner: 'run' }],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [])
+  assert.equal(external, 0)
+  assert.equal(unresolved, 1)
+})

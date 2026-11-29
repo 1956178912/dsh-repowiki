@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.287.0] - 2026-11-29
+
+- **按语言的 Python 外部调用分流**：`callsExternal` 现在识别 Python 内置函数
+  （`len`/`isinstance`/`print`/`str` 等）与标准库、pytest fixture receiver
+  （`json`/`ast`/`monkeypatch`/`capsys` 等）。沿用"仓库无同名定义"守卫：
+  本地定义不会被误标，也绝不新建调用边。`extractCallSites` 另排除 Python
+  关键字伪调用（`in`/`is`/`not`/`assert` 等），不影响 JS 同名合法函数；
+  解析器 v36 重新提取并分类缓存调用点。
+- **实测收益**：真实仓库 `callsUnresolved` AITester 40,550 → 18,073、
+  skillspector 8,279 → 4,824；`callsExternal` 分别 5,191 → 26,321 与
+  1,143 → 4,458。本仓库为 JavaScript，除全量重提取带来的 4 个站点漂移外
+  语义不变。
+- **测试**：890 例通过（LANG=en）；新增 5 例覆盖关键字过滤、内置/模块外部
+  分流、本地定义守卫与 JS 非回归；合成基准断言 200/200 Python 调用归入
+  external、unresolved 为 0。
+
 ## [0.286.0] - 2026-11-29
 
 - **导入绑定感知的调用归因**：调用图现在消费 `index.edges` 的显式具名导入与

@@ -17,7 +17,10 @@
  * - 裸调用还可用已有文件级依赖边的显式导入绑定（含 `foo as bar` 本地别名）
  *   按目标文件收窄；限定调用按 receiver 类型对应的类定义文件收窄。再导出
  *   别名与通配导入没有本地绑定证据，不参与收窄。
- * - 注释与字符串被遮蔽；定义行上的签名括号被排除。
+ * - 注释与字符串被遮蔽；定义行上的签名括号被排除。Python 关键字（`in`/
+ *   `is`/`not` 等）后的括号不是调用；按语言过滤，不影响 JS 同名合法函数。
+ * - 已知外部 API 分流按语言匹配：Python 内置函数与标准库/fixture receiver
+ *   只在仓库无同名定义时计为 external，不建边也不假装覆盖。
  * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
  *   它调用了谁"，而非完备的静态调用分析。
  */
@@ -73,6 +76,51 @@ const EXTERNAL_METHODS = new Set([
   'querySelector', 'querySelectorAll', 'dispatchEvent', 'addEventListener',
   'removeEventListener', 'scrollIntoView', 'toISOString', 'getTime', 'bind',
   'call', 'apply', 'then', 'catch', 'finally', 'resolve', 'reject',
+])
+
+/**
+ * Python 内置函数/构造器：只在仓库没有任何同名定义时算外部调用。
+ * 这些名字不可能指向本仓库符号，从"未解析"分流到"已知外部"是诚实的，
+ * 不建任何边。
+ */
+const PYTHON_BUILTINS = new Set([
+  'abs', 'aiter', 'all', 'anext', 'any', 'ascii', 'bin', 'bool', 'breakpoint',
+  'bytearray', 'bytes', 'callable', 'chr', 'classmethod', 'compile', 'complex',
+  'delattr', 'dict', 'dir', 'divmod', 'enumerate', 'eval', 'exec', 'filter',
+  'float', 'format', 'frozenset', 'getattr', 'globals', 'hasattr', 'hash',
+  'help', 'hex', 'id', 'input', 'int', 'isinstance', 'issubclass', 'iter',
+  'len', 'list', 'locals', 'map', 'max', 'memoryview', 'min', 'next', 'object',
+  'oct', 'open', 'ord', 'pow', 'print', 'property', 'range', 'repr', 'reversed',
+  'round', 'set', 'setattr', 'slice', 'sorted', 'staticmethod', 'str', 'sum',
+  'super', 'tuple', 'type', 'vars', 'zip', '__import__',
+])
+
+/**
+ * Python 标准库模块与测试 fixture 名：作为 receiver 时其成员调用不可能是
+ * 本仓库符号。只收录确定的模块/框架注入名，普通局部变量（如 path/lines）
+ * 不在此列，避免把用户对象误判为外部。
+ */
+const PYTHON_MODULE_RECEIVERS = new Set([
+  'argparse', 'ast', 'asyncio', 'base64', 'binascii', 'bisect', 'bz2',
+  'caplog', 'capsys', 'cmath', 'collections', 'configparser', 'contextlib',
+  'copy', 'csv', 'dataclasses', 'datetime', 'decimal', 'difflib', 'email',
+  'enum', 'errno', 'fractions', 'functools', 'gc', 'gettext', 'glob', 'gzip',
+  'hashlib', 'heapq', 'hmac', 'html', 'http', 'inspect', 'io', 'itertools',
+  'json', 'logging', 'lzma', 'math', 'monkeypatch', 'multiprocessing', 'numpy',
+  'operator', 'os', 'pandas', 'pathlib', 'pickle', 'platform', 'pprint',
+  'pytest', 'queue', 'random', 're', 'requests', 'select', 'secrets', 'shutil',
+  'signal', 'socket', 'sqlite3', 'statistics', 'string', 'struct', 'subprocess',
+  'sys', 'tarfile', 'tempfile', 'textwrap', 'threading', 'time', 'traceback',
+  'types', 'typing', 'unittest', 'urllib', 'uuid', 'warnings', 'xml', 'zipfile',
+])
+
+/**
+ * Python 关键字/运算符：它们后面的 `(` 是表达式而非函数调用。
+ * 只按语言生效，避免误伤 JS 中用户定义的 `not()`/`is()` 等合法函数。
+ */
+const PYTHON_NON_CALL_KEYWORDS = new Set([
+  'and', 'as', 'assert', 'del', 'from', 'global', 'in', 'is', 'nonlocal',
+  'not', 'or', 'pass', 'raise',
 ])
 
 /** 能作为调用发起者/目标的函数类符号种类。 */
@@ -248,11 +296,15 @@ function extractReceiverTypes(lines) {
  * 类型，供归因阶段收窄同名方法候选。
  * @param {string} text - 源码全文。
  * @param {object[]} symbols - 该文件已提取的符号（含 line/endLine/kind/parent）。
+ * @param {string} [lang] - 语言 id；python 时额外排除关键字伪调用点。
  * @returns {Array<{name:string, line:number, owner:string|null,
  *   ownerParent:string, receiver:string, receiverType?:string}>} 有界调用点。
  */
-export function extractCallSites(text, symbols) {
+export function extractCallSites(text, symbols, lang = '') {
   if (typeof text !== 'string' || text.length === 0) return []
+  const keywords = lang === 'python'
+    ? new Set([...NON_CALL_KEYWORDS, ...PYTHON_NON_CALL_KEYWORDS])
+    : NON_CALL_KEYWORDS
   const masked = maskSources(text)
   const receiverTypes = extractReceiverTypes(masked)
   const callables = (Array.isArray(symbols) ? symbols : []).filter(sym =>
@@ -280,7 +332,7 @@ export function extractCallSites(text, symbols) {
     while (match !== null) {
       const receiver = match[1] ?? ''
       const name = match[2]
-      if (!NON_CALL_KEYWORDS.has(name) && !definedHere.has(name)) {
+      if (!keywords.has(name) && !definedHere.has(name)) {
         sites.push({
           name, line: ownerLine, owner, ownerParent, receiver,
           ...(receiver && receiverTypes.has(receiver) ? { receiverType: receiverTypes.get(receiver) } : {}),
@@ -336,12 +388,18 @@ function narrowByParent(candidates, site, inheritance) {
 /**
  * 判断一个没有本仓库定义的调用点是否属于已知外部 API。
  * 保守：只有命中明确的模块对象、全局函数或在无定义时命中内置原型方法名
- * 才算外部；其余仍计入 unresolved（真正的召回缺口，不假装覆盖）。
+ * 才算外部；Python 另按语言匹配内置函数与标准库/fixture receiver，其余仍
+ * 计入 unresolved（真正的召回缺口，不假装覆盖）。
  * @param {{name:string, receiver?:string}} site - 调用点。
+ * @param {string} [lang] - 语言 id；python 时启用 Python 白名单。
  * @returns {boolean} 是否为已知外部调用。
  */
-function isExternalCall(site) {
+function isExternalCall(site, lang = '') {
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  if (lang === 'python') {
+    if (receiver && PYTHON_MODULE_RECEIVERS.has(receiver)) return true
+    if (!receiver && PYTHON_BUILTINS.has(site.name)) return true
+  }
   if (receiver && EXTERNAL_RECEIVERS.has(receiver)) return true
   if (!receiver && EXTERNAL_GLOBALS.has(site.name)) return true
   return EXTERNAL_METHODS.has(site.name)
@@ -526,7 +584,7 @@ export function buildCallEdges(files, edges) {
       const target = pool.length === 1 ? pool[0] : null
       if (!target) {
         if (candidates.length === 0) {
-          if (isExternalCall(site)) external += 1
+          if (isExternalCall(site, file.lang)) external += 1
           else unresolved += 1
         } else ambiguous += 1
         continue

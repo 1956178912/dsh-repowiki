@@ -3170,7 +3170,7 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
     symbols = extractSymbols(text, lang)
     imports = extractImports(text, lang)
     // 调用点只依赖源码与符号行范围，无需 AST；与 symbols/imports 一起缓存
-    callSites = extractCallSites(text, symbols)
+    callSites = extractCallSites(text, symbols, lang)
     // 轻量继承声明（extends / Python 基类），用于 this/super 沿链归因
     classInheritance = extractClassInheritance(text, lang)
   }

@@ -135,6 +135,25 @@ async function main() {
     if (withImports.calls.length !== aliasedCalls) {
       throw new Error(`import attribution failed: ${withImports.calls.length}/${aliasedCalls}`)
     }
+
+    // Python 外部调用分流：内置函数与标准库 receiver 不应留在 unresolved
+    const pyCalls = 200
+    const pyFiles = [{
+      path: 'src/task.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: pyCalls + 2 }],
+      callSites: Array.from({ length: pyCalls }, (_, i) => i % 2
+        ? { name: 'len', line: i + 2, owner: 'run' }
+        : { name: 'dumps', line: i + 2, owner: 'run', receiver: 'json' }),
+    }]
+    const python = buildCallEdges(pyFiles)
+    console.log(`\npython external split (${pyCalls} builtin/module calls):`)
+    console.log('| external | unresolved | ambiguous |')
+    console.log('|---|---|---|')
+    console.log(`| ${python.external} | ${python.unresolved} | ${python.ambiguous} |`)
+    if (python.external !== pyCalls || python.unresolved !== 0) {
+      throw new Error(`python external split failed: ${python.external}/${pyCalls}, unresolved ${python.unresolved}`)
+    }
   } finally {
     nodefs.rmSync(dir, { recursive: true, force: true })
   }
