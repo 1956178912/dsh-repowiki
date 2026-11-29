@@ -35,11 +35,16 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *  v5：依赖边新增 line（import/use/require 所在行），支撑行号级反向引用；
  *      读取侧兼容 v2–v4（旧边无 line，按文件级引用降级）。
  *  v6：文件条目新增 lines（源码行数），用于 Wiki 引用行号越界校验；
- *      读取侧兼容 v2–v5（旧条目无 lines，行号校验降级为未检查）。 */
-export const INDEX_SCHEMA_VERSION = 6
+ *      读取侧兼容 v2–v5（旧条目无 lines，行号校验降级为未检查）。
+ *  v7：新增独立的函数级 calls 数组与 files[].callSites（与文件级 edges
+ *      完全隔离，不污染既有依赖图语义）；读取侧兼容 v2–v6，旧索引在内存中
+ *      补齐空调用图，下次索引写 v7。
+ *  v8：stats.callsExternal 把已知外部 API 调用从 callsUnresolved 中分流，
+ *      让"未解析"只代表真正的召回缺口；读取侧兼容 v2–v7。 */
+export const INDEX_SCHEMA_VERSION = 8
 
-/** 读取侧仍可兼容的旧索引版本（v2–v5 → 内存补齐派生字段，下次索引写 v6）。 */
-export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6])
+/** 读取侧仍可兼容的旧索引版本（v2–v7 → 内存补齐派生字段，下次索引写 v8）。 */
+export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
 
 /** 符号/依赖提取规则版本。解析器修复或语义变化时 +1；与 schemaVersion
  *  独立，用于在源码 digest 未变时也使旧的 files[].symbols/imports 缓存失效。
@@ -74,8 +79,17 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6])
  *  v26：Dart `part 'x.dart'` 记为独立边形态 `kind: 'part'`（库合并）。
  *  v27：Rust `#[path = "…"] mod foo;` 记为 `mod-path`，Lua 长括号 require。
  *  v28：Swift `@_exported import` 记为 reexport，Rust `include!("…")` 建边。
- *  v29：GDScript `class_name` 标记 globalName，`extends Base` 全局类名解析。 */
-export const INDEX_PARSER_VERSION = 29
+ *  v29：GDScript `class_name` 标记 globalName，`extends Base` 全局类名解析。
+ *  v30：新增 files[].callSites（词法调用点），解析器升级后重新提取缓存。
+ *  v31：调用点额外记录 receiver/ownerParent，同名方法按 parent 收窄归因。
+ *  v32：调用点记录 receiverType（new 赋值/类型标注推断），变量名限定符
+ *       也能按 parent 收窄，提升跨文件同名方法的召回。
+ *  v33：新增 files[].classInheritance（轻量继承声明），this/super 方法
+ *       在本类无定义时沿父类链按最近类归因。
+ *  v34：C#/Kotlin/Swift 的 `:` 继承语法按语言保守提取（接口/协议排除），
+ *       继承图只接受本仓库有 class 定义的基类；Python/Ruby 的 self 与
+ *       this/super 一同沿类链归因。 */
+export const INDEX_PARSER_VERSION = 34
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

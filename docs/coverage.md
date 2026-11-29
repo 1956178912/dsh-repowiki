@@ -13,7 +13,8 @@
 | 资产目录 `<cwd>/.dsh-repowiki/` | ✅ | `src/schema.js` `ASSET_DIR`；全部读写经 `ctx.fs` |
 | `knowledge/{locale}/` 只生成当前 locale | ✅ | `getLocale(ctx)`（`src/spawn.js`）；工具 `locale` 参数可显式覆盖 |
 | `wiki/{locale}/` | ✅ | `WIKI_DIR`；`wikiPath` + `writeWiki`；模块页写入 `wiki/{locale}/modules/` |
-| `index.json` 符号表 + 依赖边 + 技术栈 | ✅ | `src/indexer.js`（`INDEX_SCHEMA_VERSION=6`、sha256-12 digest、增量复用 `stats.reused`、`.gitignore` 子集）、`src/stack.js`（技术栈扫描）、`src/symbols.js`（依赖边）、`src/modules.js`（模块树） |
+| `index.json` 符号表 + 依赖边 + 技术栈 + 函数级调用图 | ✅ | `src/indexer.js`（`INDEX_SCHEMA_VERSION=8`、sha256-12 digest、增量复用 `stats.reused`、`.gitignore` 子集）、`src/callgraph.js`（词法调用点 + 唯一定义归因的独立 `calls`，`receiver`/`ownerParent`/`receiverType` 收窄同名方法、`classInheritance` 解析 `this`/`super`/`self` 沿链调用（含 C#/Kotlin/Swift 冒号语法与接口排除），与 `edges` 隔离；符号级影响面经 `repowiki-impact` 消费，面板详情以可点击深链展示）、`src/stack.js`（技术栈扫描）、`src/symbols.js`（依赖边）、`src/modules.js`（模块树） |
+| 零依赖混合检索（符号 + 知识正文） | ✅ | `src/hybrid-search.js`（`buildSymbolDocuments`/`rankSymbolsHybrid`：符号名/种类/宿主 + 路径/模块 + 卡片/Wiki/记忆正文的 BM25 与精确/前缀/子串强度融合，CJK bigram，只重排已有候选不扩大召回），`repowiki-cards hybrid=true` 接入，`npm run bench:search` 提供真实仓库基线与召回一致性断言 |
 | `state.json`（待审/孤儿/manuallyEdited 标记） | ⚠️ | **未设 state.json**：`manuallyEdited` 直接写卡片 frontmatter（随 Git 共享、无需维护额外状态文件）；孤儿卡由 extract 的 `orphaned` 计数报告（不删除）。决策见 `docs/checkpoints/phase-3b.md` |
 | `wiki-plan.yaml` 项目级规划 | ✅ | `src/config.js` `readPlan`：`exclude`/`maxCardsPerRun`/复杂度阈值，缺文件降级默认值（§11.4 成本字段，YAML 解析为自写极简读取器，零依赖） |
 
@@ -65,7 +66,7 @@
 | 1 | 不声明官方包依赖；升级回归约定写进 README | ✅ | `package.json` dependencies 为空（零 npm 运行时依赖）；README"升级注意事项"小节 |
 | 2 | `engines.dsh` 仅作下界 | ✅ | `>=0.2.2-rc.5` |
 | 3 | seam 经 `inject` 声明、可选服务 soft-fail | ✅ | `inject:['fs','tools','subagents']`；`ctx.workingDirectory` 等可选服务用 `cwdOf` 降级（缺失/抛错→process.cwd） |
-| 4 | 资产数据版本化 + 读取校验降级 | ✅ | `INDEX_SCHEMA_VERSION=6`（兼容读取 v2–v5 并在内存补齐模块树/语言分布，ADR-0007）、`CARD_SCHEMA_VERSION`、`MEMORY_SCHEMA_VERSION`；`parseCard`/`parseMemoryText` 版本不符返回 null（v0.15.0 起统一为 `parseFrontmatter(text, version)`）；所有资产写入经 `writeTextVerified` 回读校验 |
+| 4 | 资产数据版本化 + 读取校验降级 | ✅ | `INDEX_SCHEMA_VERSION=8`（兼容读取 v2–v7 并在内存补齐模块树/语言分布/空调用图，ADR-0007）、`CARD_SCHEMA_VERSION`、`MEMORY_SCHEMA_VERSION`；`parseCard`/`parseMemoryText` 版本不符返回 null（v0.15.0 起统一为 `parseFrontmatter(text, version)`）；所有资产写入经 `writeTextVerified` 回读校验 |
 | 5 | 配置走 patch 层、警惕整体替换 | ✅ | `cordis.patch.yml` 只含插件注册行；`wiki-plan.yaml` 项目级随 Git |
 | 6 | LLM 子任务一律 outputSchema 约束 | ✅ | `src/card-schema.js`/wiki schema；`runSubagent` 强制 |
 | 7 | 不碰保留与实验机制 | ✅ | 未用 `appendPluginRecord`/`Session.append`/`@Remote` |

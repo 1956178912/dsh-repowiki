@@ -199,6 +199,9 @@ const DICTS = {
     importDepthOption: '{n} 跳',
     detailWikiCitations: '被 Wiki 引用',
     detailRefsMore: '另有 {n} 条',
+    detailCalledBy: '调用本文件（函数级）',
+    detailCalls: '本文件调用（函数级）',
+    detailCallsMore: '另有 {n} 条',
     detailTags: '标签',
   },
   en: {
@@ -331,6 +334,9 @@ const DICTS = {
     importDepthOption: '{n} hop(s)',
     detailWikiCitations: 'Cited by wiki',
     detailRefsMore: '+{n} more',
+    detailCalledBy: 'Called by (function-level)',
+    detailCalls: 'Calls (function-level)',
+    detailCallsMore: '+{n} more',
     detailTags: 'Tags',
   },
 }
@@ -628,6 +634,53 @@ window.__ModuleLoader__.load({
      */
     function formatReferenceSite(site) {
       return typeof site?.line === 'number' && site.line > 0 ? `${site.path}:L${site.line}` : site?.path ?? ''
+    }
+
+    /**
+     * 函数级调用图入边：哪些函数调用了本文件定义的符号。
+     * calls 是独立于 edges 的数组，故这里不会与 import 级引用混淆。
+     * @param {object|null} index - 工作区 index.json。
+     * @param {string} path - 当前文件相对路径。
+     * @returns {Array<{path:string, line:number, symbol:string, caller:string}>}
+     *   去重后按路径/行/符号排序的调用方。
+     */
+    function callersForPath(index, path) {
+      const seen = new Set()
+      const out = []
+      for (const edge of Array.isArray(index?.calls) ? index.calls : []) {
+        if (!edge || edge.to !== path || typeof edge.from !== 'string') continue
+        const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : 0
+        const symbol = typeof edge.toSymbol === 'string' ? edge.toSymbol : ''
+        const caller = typeof edge.fromSymbol === 'string' ? edge.fromSymbol : ''
+        const key = `${edge.from}\u0000${line}\u0000${symbol}\u0000${caller}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push({ path: edge.from, line, symbol, caller })
+      }
+      return out.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.symbol.localeCompare(b.symbol))
+    }
+
+    /**
+     * 函数级调用图出边：本文件的函数调用了哪些文件里的符号。
+     * @param {object|null} index - 工作区 index.json。
+     * @param {string} path - 当前文件相对路径。
+     * @returns {Array<{path:string, line:number, symbol:string, caller:string}>}
+     *   去重后按路径/行/符号排序的被调方。
+     */
+    function calleesForPath(index, path) {
+      const seen = new Set()
+      const out = []
+      for (const edge of Array.isArray(index?.calls) ? index.calls : []) {
+        if (!edge || edge.from !== path || typeof edge.to !== 'string') continue
+        const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : 0
+        const symbol = typeof edge.toSymbol === 'string' ? edge.toSymbol : ''
+        const caller = typeof edge.fromSymbol === 'string' ? edge.fromSymbol : ''
+        const key = `${edge.to}\u0000${line}\u0000${symbol}\u0000${caller}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push({ path: edge.to, line, symbol, caller })
+      }
+      return out.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.symbol.localeCompare(b.symbol))
     }
 
     /**
@@ -2251,6 +2304,13 @@ window.__ModuleLoader__.load({
         () => (detail ? wikiCitationsForPath(wikis, detail.path) : []),
         [detail, wikis],
       )
+      // 函数级调用图：calls 与 edges 隔离，详情区独立展示并可点击深链
+      const detailCallers = useMemo(
+        () => (detail ? callersForPath(index, detail.path) : []), [detail, index],
+      )
+      const detailCallees = useMemo(
+        () => (detail ? calleesForPath(index, detail.path) : []), [detail, index],
+      )
       /**
        * 从详情跳转到被引用的 Wiki 页面：按 slug/标题匹配当前工作区的页面。
        * @param {{slug?:string, title:string}} citation - 反查结果。
@@ -2725,6 +2785,7 @@ window.__ModuleLoader__.load({
             row: detail, references: detailReferences, imports: detailImports,
             dependents: detailDependents,
             importDepth, onImportDepth: setImportDepth,
+            callers: detailCallers, callees: detailCallees,
             wikiCitations: detailWikiCitations,
             onOpenWiki: guard('open-wiki-citation', openWikiCitation),
             onOpenFile: guard('open-file', (path) => {
@@ -2988,7 +3049,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 详情列（选中条目的元数据、摘要、出边与反向引用）。打开时聚焦关闭按钮，便于键盘用户直接操作。 */
-    function DetailPane({ row, references = [], imports = [], dependents = [], importDepth = 1, onImportDepth, wikiCitations = [], onOpenWiki, onOpenFile, t, tt, onClose }) {
+    function DetailPane({ row, references = [], imports = [], dependents = [], callers = [], callees = [], importDepth = 1, onImportDepth, wikiCitations = [], onOpenWiki, onOpenFile, t, tt, onClose }) {
       const { card } = row
       const closeRef = useRef(null)
       const detailRef = useRef(null)
@@ -3190,6 +3251,45 @@ window.__ModuleLoader__.load({
           dependents.length > 8 && h('div', {
             style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
           }, tt('detailImportsMore', { n: dependents.length - 8 })),
+        ),
+        // 函数级调用图：独立于 import 级 edges；文件 chip 点击打开对应文件详情
+        callers.length > 0 && h('div', { style: { marginTop: 14 } },
+          h('div', {
+            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+              color: 'var(--dsw-alias-label-primary, #111827)' },
+          }, t('detailCalledBy')),
+          ...callers.slice(0, 8).map((entry, i) => h('div', {
+            key: `caller\u0000${entry.path}\u0000${entry.line}\u0000${entry.symbol}\u0000${i}`,
+            style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+          },
+            '↰ ',
+            fileLink(entry),
+            h('code', {
+              style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+            }, `${entry.caller || 'module'} → ${entry.symbol}`),
+          )),
+          callers.length > 8 && h('div', {
+            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+          }, tt('detailCallsMore', { n: callers.length - 8 })),
+        ),
+        callees.length > 0 && h('div', { style: { marginTop: 14 } },
+          h('div', {
+            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+              color: 'var(--dsw-alias-label-primary, #111827)' },
+          }, t('detailCalls')),
+          ...callees.slice(0, 8).map((entry, i) => h('div', {
+            key: `callee\u0000${entry.path}\u0000${entry.line}\u0000${entry.symbol}\u0000${i}`,
+            style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+          },
+            '↳ ',
+            fileLink(entry),
+            h('code', {
+              style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+            }, `${entry.caller || 'module'} → ${entry.symbol}`),
+          )),
+          callees.length > 8 && h('div', {
+            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+          }, tt('detailCallsMore', { n: callees.length - 8 })),
         ),
         references.length > 0 && h('div', { style: { marginTop: 14 } },
           h('div', {

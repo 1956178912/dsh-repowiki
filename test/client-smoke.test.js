@@ -56,6 +56,11 @@ function makeFakeRemotes(overrides = {}, workspacesOverride = null) {
       { from: 'c.js', to: 'd.js', kind: 'import', line: 12, symbols: [] },
       { from: 'e.js', to: 'c.js', kind: 'import', line: 2, symbols: [] },
     ],
+    // v7 独立调用图：a.js#x 被 b.js#run 调用，a.js#x 又调用 c.js#z
+    calls: [
+      { from: 'b.js', fromSymbol: 'run', line: 8, to: 'a.js', toSymbol: 'x' },
+      { from: 'a.js', fromSymbol: 'x', line: 4, to: 'c.js', toSymbol: 'z' },
+    ],
   }
   const cardA = [
     '---',
@@ -1406,3 +1411,36 @@ function RepoWikiPageOf(mod) {
   const [, thunk] = ctx.internal.injected[1]
   return thunk().component
 }
+
+test('详情展示函数级调用图（callers/callees 文件可点击深链）', async () => {
+  const hooks = await mountReadyPage()
+  const tile = findNode(hooks.root, n => n.type === 'button' && n.props['aria-label'] === 'A 卡片')
+  tile.props.onClick()
+  await flush()
+  const texts = collectTexts(hooks.root)
+  assert.ok(texts.includes('detailCalledBy'), '显示调用方区段')
+  assert.ok(texts.includes('detailCalls'), '显示被调区段')
+  assert.ok(texts.some(s => s.includes('run → x')), '显示调用方函数与目标符号')
+  assert.ok(texts.some(s => s.includes('x → z')), '显示被调函数与目标符号')
+
+  const findLink = root => text => findNode(root, n => n.type === 'button'
+    && n.props['aria-label'] === 'openFile'
+    && n.children?.[0]?.children?.[0] === text)
+  const calleeLink = findLink(hooks.root)('c.js:L4')
+  assert.ok(calleeLink, '被调方文件 chip 存在')
+  calleeLink.props.onClick()
+  await flush()
+  const region = findNode(hooks.root, n => n.props?.role === 'region')
+  assert.equal(region.props['aria-label'], 'C 卡片', '点击被调方跳转到其文件详情')
+
+  const second = await mountReadyPage()
+  const tile2 = findNode(second.root, n => n.type === 'button' && n.props['aria-label'] === 'A 卡片')
+  tile2.props.onClick()
+  await flush()
+  const callerLink = findLink(second.root)('b.js:L8')
+  assert.ok(callerLink, '调用方文件 chip 存在')
+  callerLink.props.onClick()
+  await flush()
+  const region2 = findNode(second.root, n => n.props?.role === 'region')
+  assert.match(region2.props['aria-label'], /b\.js/, '点击调用方跳转到该文件详情')
+})

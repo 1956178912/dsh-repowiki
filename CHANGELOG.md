@@ -5,6 +5,175 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.285.0] - 2026-11-28
+
+### Added
+
+- **`:` inheritance syntax for C#/Kotlin/Swift**: conservative per-language
+  extraction — C# takes the first base unless it matches the `I`+uppercase
+  interface convention, Kotlin requires constructor parentheses (interfaces
+  have none), Swift takes the first base for `class`/`actor` only and skips
+  common protocol suffixes. The inheritance graph accepts only bases with a
+  local `class` definition; external interfaces never become ancestors.
+  Python/Ruby `self` is treated like `this` for chain resolution. Parser v34.
+- **Real multi-language repo benchmark**: `node scripts/bench-real.mjs <dirs>`
+  indexes actual repositories (no synthetic code), reports language mix and
+  call coverage, and compares calls/unresolved with inheritance cleared.
+
+### Tests
+
+- 880 cases pass (LANG=en); 3 new cases cover C#/Kotlin/Swift extraction with
+  interface/protocol rejection, the local-class requirement and `self` chain
+  resolution. Real-repo run: AITester 998 files / 21,734 symbols; inheritance
+  reduced `callsUnresolved` 40,966 → 40,964 (the project's Python classes rarely
+  need cross-class method resolution) — reported honestly, not overstated.
+
+## [0.284.0] - 2026-11-28
+
+### Added
+
+- **Lightweight inheritance-chain resolution**: indexing now records
+  `files[].classInheritance` from high-confidence `extends` / Python base-class
+  declarations (comments and strings excluded). `this.method()` and
+  `super.method()` resolve along the class chain when the defining class has no
+  local match — nearest class wins, `super` starts from the parent, ambiguous
+  inheritance graphs are never guessed. Parser v33 re-extracts cached sites.
+- **Measured gain**: `npm run bench -- 1000` now includes a controlled
+  inheritance scenario: 200 subclasses calling an inherited method with two
+  same-named candidate definitions yield **200 attributed calls** with the
+  chain vs **200 ambiguous** without it.
+
+### Tests
+
+- 877 cases pass (LANG=en); 4 new cases cover inheritance extraction,
+  `this` chain resolution, `super` parent-first behavior and ambiguity refusal.
+
+## [0.283.0] - 2026-11-28
+
+### Added
+
+- **Zero-dependency hybrid retrieval**: `repowiki-cards hybrid=true` re-ranks
+  symbol matches with BM25 over name/kind/parent, file path/module and the
+  file's card/wiki/memory body (CJK bigram aware, reusing `src/search.js`),
+  fused with the existing exact > prefix > substring strength. Only matches
+  already found by `searchIndex` are re-ranked — natural-language bodies never
+  widen recall with name-unrelated symbols. Pagination, totals and truncation
+  semantics are unchanged; the render discloses `hybrid BM25` ranking.
+- **Real-repo search benchmark**: `npm run bench:search` runs seven queries
+  against this repository's actual index (138 files / 1,089 symbols) and 15
+  knowledge documents, asserting recall parity and reporting latency plus
+  rank changes (e.g. `wiki` now ranks `src/wiki-graph.js` first instead of
+  `client.js`).
+
+### Tests
+
+- 873 cases pass (LANG=en); 6 new cases cover document construction, recall
+  boundary, BM25-driven re-ranking, pagination/degradation and the tool's
+  `hybrid` flag.
+
+## [0.282.0] - 2026-11-28
+
+### Added
+
+- **Honest call coverage split**: `callsExternal` now separates known external
+  API calls (`Math.max`, `path.join`, `arr.map`, global constructors, …) from
+  `callsUnresolved`, so the latter means a genuine recall gap rather than
+  "every external method the project never defines". External classification
+  only applies when the repository has **no** definition of that name, so
+  locally defined `get`/`has`/`push` are never mislabelled. Schema v8.
+- **Scale benchmark with call graph**: `npm run bench -- 3000` now reports
+  calls/external/unresolved/ambiguous plus cold and warm (incremental) index
+  times, and asserts the incremental call graph matches the cold one.
+
+### Tests
+
+- 867 cases pass (LANG=en); 2 new cases cover external-vs-unresolved
+  accounting and the "local definition wins" guard. Benchmark: 3,000 files /
+  18,000 symbols / 6,000 calls with 0 unresolved, cold ~114 ms, warm ~55 ms,
+  RSS ~109 MiB (two reproducible runs).
+
+## [0.281.0] - 2026-11-28
+
+### Added
+
+- **Panel call-graph view**: file details now show `Called by` / `Calls`
+  (function-level) sections sourced from the independent `calls` array.
+  Each entry names the enclosing function and target symbol, and each file
+  chip is clickable to deep-link into that file's detail. Import-level
+  sections remain unchanged and are visually separated.
+- **Receiver type inference**: call sites now infer a variable's class from
+  `x = new Foo()` assignments and `x: Foo` type annotations; a receiver such
+  as `svc.method()` can therefore narrow same-name method candidates across
+  files by the inferred parent, improving recall without guessing factory
+  returns. Parser v32 re-extracts cached call sites.
+
+### Tests
+
+- 865 cases pass (LANG=en); 4 new cases cover receiver type inference,
+  type-driven narrowing and panel section rendering plus real-click deep
+  links (stub and real DOM).
+
+## [0.280.0] - 2026-11-28
+
+### Added
+
+- **Call graph in impact analysis**: `repowiki-impact` symbol scope now treats
+  functions that call a changed symbol as direct impact (alongside named
+  importers). `callImpact` reports resolved call sites separately from
+  `symbolReferences`, the risk score gains a `resolved call site(s)` factor,
+  and `includeCallGraph=false` restores import-only behavior. The call array
+  remains isolated from `edges`, so file-level impact semantics are unchanged.
+- **Parent-narrowed attribution**: call sites now record `receiver` and the
+  enclosing function's class `parent`; when a method name has several
+  candidates, `this.method()` / `super.method()` and `ClassName.method()`
+  narrow to the matching class before the uniqueness rule applies. Narrowing
+  without a match keeps the ambiguity (never guesses). Parser v31 re-extracts
+  cached call sites.
+
+### Fixed
+
+- **Architecture page citation ranges**: complexity hotspots used the raw
+  symbol `endLine` even when it exceeded the indexed source line count,
+  producing out-of-range `#Lx-Ly` citations that failed `verify:wiki`. The
+  deterministic architecture page now clamps every end line to the file's
+  recorded line count (unknown counts keep the old unchecked behavior), so
+  regenerating the local wiki assets makes the gate pass with 40 tracked
+  citations.
+
+### Tests
+
+- 861 cases pass (LANG=en); 7 new cases cover receiver/parent narrowing,
+  call-driven direct impact, risk factors, the tool's on/off switch and
+  out-of-range citation clamping.
+
+## [0.279.0] - 2026-11-28
+
+### Added
+
+- **Function-level call graph**: `repowiki-index` now records lexical call
+  sites per file (`files[].callSites`) and resolves them into an **independent
+  `calls` array** (schema v7) using a conservative "unique local definition"
+  rule — a call site becomes an edge only when the callee name maps to exactly
+  one function/method in the repository (local definitions win; ambiguous or
+  unknown targets are never invented). Comments, strings and definition
+  signatures are masked; output is bounded (500 sites/file, 20,000 edges).
+- The `calls` array is deliberately **isolated from file-level `edges`**:
+  PageRank, cycle detection, impact analysis, layer checks, unused-export
+  audit, unresolved-import audit and wiki graph digests keep their previous
+  semantics. `stats.calls` / `callsAmbiguous` / `callsUnresolved` /
+  `callsTruncated` disclose attribution coverage honestly.
+- `repowiki-cards callGraph=true` returns `callers`/`callees` for matched
+  functions and methods, complementing the import-level `references=true`
+  view. Old indexes (v2–v6) stay readable and get an empty call graph in
+  memory; parser v30 re-extracts cached call sites.
+
+### Tests
+
+- 854 cases pass (LANG=en); new `test/callgraph.test.js` covers extraction,
+  unique-definition attribution, queries, bounds, incremental reuse and the
+  edges-isolation invariant. Coverage lines 98.1% / branches 87.86% /
+  functions 95.44%.
+
 ## [0.278.0] - 2026-11-28
 
 ### Added

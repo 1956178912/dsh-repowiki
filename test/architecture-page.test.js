@@ -164,3 +164,15 @@ test('architecture-page：无索引事实时只输出总览与基线节', () => 
   assert.deepEqual(page.sections.map(section => section.heading), ['Overview', 'Architecture baseline'])
   assert.match(page.sections[0].body, /Files\*\*: 0/)
 })
+
+test('architecture-page：符号结束行超出文件行数时引用被钳制', () => {
+  const index = sampleIndex()
+  // 符号 endLine=9，但索引只记录 7 行：直接引用会让 verify:wiki 报越界
+  index.files[0].lines = 7
+  const page = buildArchitecturePage({
+    index, plan: PLAN, sources: sampleSources(), baselineRaw: null, locale: 'en',
+  })
+  const sources = allSources(page)
+  assert.ok(sources.includes('src/a.ts#L1-L7'), '引用结束行钳制到文件实际行数')
+  assert.ok(!sources.some(source => /L9/.test(source)), '不再产出越界引用')
+})

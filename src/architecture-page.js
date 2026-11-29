@@ -59,6 +59,25 @@ function uniqueSources(values, limit = MAX_PAGE_SOURCES) {
 }
 
 /**
+ * 把符号 endLine 钳制到索引记录的文件行数。
+ * 符号提取器的块结束行可能落在文件末尾之后（例如末行缺换行的块），
+ * 直接用它生成 `#Lx-Ly` 引用会让 `verify:wiki` 报越界；引用只指向真实
+ * 存在的行，未知行数时保持原值（旧索引降级为未检查）。
+ * @param {any} index - 索引（files）。
+ * @param {string} path - 文件路径。
+ * @param {number} line - 起始行。
+ * @param {number} endLine - 符号结束行。
+ * @returns {number} 不越界的结束行。
+ */
+function clampedEndLine(index, path, line, endLine) {
+  const file = (index?.files ?? []).find(item => item?.path === path)
+  const total = Number.isInteger(file?.lines) && file.lines > 0 ? file.lines : 0
+  const upper = Number.isInteger(endLine) ? endLine : line
+  if (total > 0) return Math.max(line, Math.min(upper, total))
+  return upper
+}
+
+/**
  * 统计语言分布（优先使用索引 stats，其次从文件条目推导）。
  * @param {any} index - 索引。
  * @returns {Array<[string, number]>} `[语言, 文件数]`，按数量降序、名称升序。
@@ -259,18 +278,20 @@ export function buildArchitecturePage(input = {}) {
 
   if (complexity && complexity.high.length > 0) {
     const lines = complexity.high.slice(0, MAX_PAGE_COMPLEXITY).map((entry) => {
-      const range = entry.endLine > entry.line ? `#L${entry.line}-L${entry.endLine}` : `#L${entry.line}`
+      const endLine = clampedEndLine(index, entry.path, entry.line, entry.endLine)
+      const range = endLine > entry.line ? `#L${entry.line}-L${endLine}` : `#L${entry.line}`
       return `- \`${entry.name}\` in \`${entry.path}${range}\` — ${entry.complexity}`
     })
     sections.push({
       heading: zh ? '复杂度热点' : 'Complexity hotspots',
       body: lines.join('\n'),
       sources: uniqueSources(
-        complexity.high.slice(0, MAX_PAGE_COMPLEXITY).map((entry) => (
-          entry.endLine > entry.line
-            ? `${entry.path}#L${entry.line}-L${entry.endLine}`
+        complexity.high.slice(0, MAX_PAGE_COMPLEXITY).map((entry) => {
+          const endLine = clampedEndLine(index, entry.path, entry.line, entry.endLine)
+          return endLine > entry.line
+            ? `${entry.path}#L${entry.line}-L${endLine}`
             : `${entry.path}#L${entry.line}`
-        )),
+        }),
         MAX_SECTION_SOURCES,
       ),
     })

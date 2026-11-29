@@ -112,12 +112,27 @@ export async function readIndex(fs, root) {
     const knownPaths = new Set(files.map(file => file.path))
     const edges = rawEdges.filter(edge => edge && typeof edge === 'object'
       && knownPaths.has(edge.from) && knownPaths.has(edge.to))
+    // 调用图与文件级 edges 同属不可信输入：越界端点一并丢弃，防止仓库外
+    // 路径借调用边进入工具结果（旧索引无 calls，补空数组兼容）
+    const rawCalls = Array.isArray(doc.calls) ? doc.calls : []
+    const calls = rawCalls.filter(edge => edge && typeof edge === 'object'
+      && knownPaths.has(edge.from) && knownPaths.has(edge.to))
     doc.files = files
     doc.edges = edges
+    doc.calls = calls
+    for (const file of files) {
+      if (!Array.isArray(file.callSites)) file.callSites = []
+    }
     const droppedFiles = rawFiles.length - files.length
     const droppedEdges = rawEdges.length - edges.length
-    if (droppedFiles > 0 || droppedEdges > 0) {
-      doc.untrusted = { files: droppedFiles, edges: droppedEdges, paths: unsafePaths }
+    const droppedCalls = rawCalls.length - calls.length
+    if (droppedFiles > 0 || droppedEdges > 0 || droppedCalls > 0) {
+      doc.untrusted = {
+        files: droppedFiles,
+        edges: droppedEdges,
+        ...(droppedCalls > 0 ? { calls: droppedCalls } : {}),
+        paths: unsafePaths,
+      }
     }
     // 旧版本 → v4 的内存兼容层：只补派生字段，不改变磁盘内容
     if (doc.schemaVersion !== INDEX_SCHEMA_VERSION) {

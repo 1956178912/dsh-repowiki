@@ -31,6 +31,15 @@ export const MAX_IMPACT_CYCLE_FILES = 30
 /** 单次返回的受影响卡片/Wiki 引用上限。 */
 export const MAX_IMPACT_DOCS = 50
 
+/** 符号级影响面里返回的已解析调用点证据上限。 */
+export const MAX_CALL_IMPACT_ENTRIES = 20
+
+/**
+ * 索引中的函数级调用边（来自独立的 calls 数组，不混入 edges）。
+ * @typedef {{from:string, fromSymbol?:string|null, line?:number,
+ *   to:string, toSymbol:string}} IndexCall
+ */
+
 /**
  * 索引边。
  * @typedef {{from:string, to:string, kind?:string, line?:number, symbols?:string[],
@@ -296,9 +305,11 @@ export function resolveSymbolChanges(index, changed = [], inputs = [], root = ''
 }
 
 /**
- * 符号级影响面：直接依赖方必须导入至少一个变更符号；传递层再从这些
- * 直接依赖方沿反向文件图展开（保守上界，因为无法证明下游使用了哪个
- * 中间符号）。返回的 references 是具名 import 证据，不是运行时调用点。
+ * 符号级影响面：直接依赖方必须导入至少一个变更符号，或直接调用该符号
+ * （后者来自独立的 calls 数组，与 import 级证据分开报告）；传递层再从
+ * 这些直接依赖方沿反向文件图展开（保守上界，因为无法证明下游使用了哪个
+ * 中间符号）。返回的 references 是具名 import 证据，callImpact 是已解析的
+ * 函数级调用点证据——两者都不是运行时动态调用。
  * 提供索引文件条目时，经由 `export * from`/同名具名再导出 barrel 导入
  * 该符号的文件也算直接影响（而不是只能落到下一跳）。
  * @param {IndexEdge[]} [edges] - 依赖边。
@@ -306,13 +317,16 @@ export function resolveSymbolChanges(index, changed = [], inputs = [], root = ''
  * @param {number} [depth] - 最大跳数（1–3）。
  * @param {number} [limit] - 明细上限。
  * @param {IndexFile[]} [files] - 索引文件条目（用于解析再导出链）。
+ * @param {IndexCall[]} [calls] - 函数级调用边（独立数组，默认空以保持兼容）。
  * @returns {{impacted:Array<{path:string, depth:number, symbols:string[]}>,
  *   references:Array<{path:string, line:number, symbols:string[]}>,
+ *   callImpact:Array<{path:string, line:number, symbol:string, caller:string, target:string}>,
+ *   callImpactTruncated:boolean,
  *   total:number, direct:number, truncated:boolean,
  *   tests:Array<{path:string, depth:number}>, testsTruncated:boolean}}
  *   精确直接影响与保守传递影响、受影响测试。
  */
-export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit = MAX_IMPACT_DOCS, files = []) {
+export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit = MAX_IMPACT_DOCS, files = [], calls = []) {
   const maxDepth = Number.isInteger(depth) ? Math.min(MAX_IMPACT_DEPTH, Math.max(1, depth)) : 2
   const maxResults = Number.isInteger(limit) ? Math.min(MAX_IMPACT_ENTRIES, Math.max(1, limit)) : MAX_IMPACT_DOCS
   /** @type {Map<string, Set<string>>} */
@@ -387,9 +401,45 @@ export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit 
       }
     }
   }
+  // 函数级调用边：调用变更符号的函数所在文件也是直接影响方。调用证据与
+  // import 证据分开报告，便于区分"导入了符号"与"真的调用了它"。
+  /** @type {Array<{path:string, line:number, symbol:string, caller:string, target:string}>} */
+  const callImpact = []
+  /** @type {Set<string>} */
+  const callImpactKeys = new Set()
+  let callImpactTruncated = false
+  for (const call of Array.isArray(calls) ? calls : []) {
+    if (!call || typeof call.from !== 'string' || typeof call.to !== 'string'
+      || typeof call.toSymbol !== 'string') continue
+    const names = selected.get(call.to)
+    if (!names || !names.has(call.toSymbol)) continue
+    const line = Number.isInteger(call.line) && call.line > 0 ? call.line : 0
+    const key = `${call.from}\u0000${line}\u0000${call.toSymbol}\u0000${call.to}`
+    if (!callImpactKeys.has(key)) {
+      callImpactKeys.add(key)
+      if (callImpact.length < MAX_CALL_IMPACT_ENTRIES) {
+        callImpact.push({
+          path: call.from,
+          line,
+          symbol: call.toSymbol,
+          caller: typeof call.fromSymbol === 'string' ? call.fromSymbol : '',
+          target: call.to,
+        })
+      } else {
+        callImpactTruncated = true
+      }
+    }
+    let direct = directSymbolsByPath.get(call.from)
+    if (!direct) {
+      direct = new Set()
+      directSymbolsByPath.set(call.from, direct)
+    }
+    direct.add(call.toSymbol)
+  }
   const references = [...referenceSites.values()]
     .map(site => ({ path: site.path, line: site.line, symbols: [...site.symbols].sort() }))
     .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
+  callImpact.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.symbol.localeCompare(b.symbol))
   const seen = new Set(selected.keys())
   /** @type {Array<{path:string, depth:number}>} */
   const queue = []
@@ -424,7 +474,8 @@ export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit 
   impacted.sort((a, b) => a.depth - b.depth || a.path.localeCompare(b.path))
   const tests = collectAffectedTests(testEntries)
   return {
-    impacted, references, total, direct, truncated: total > impacted.length,
+    impacted, references, callImpact, callImpactTruncated,
+    total, direct, truncated: total > impacted.length,
     tests: tests.tests, testsTruncated: tests.truncated,
   }
 }
@@ -521,21 +572,27 @@ export function affectedDocs({ changed = [], cardsMap = new Map(), digests = new
  * 风险分层（启发式，不是保证）。
  *
  * 计分因子全部显式列出，便于调用方复核：
- * 直接依赖方每个 +4（上限 40）；传递依赖方每个 +1（上限 20）；
- * 相关循环组每组 +15（上限 30）；最高 fan-in ≥10 再 +10、≥5 再 +5。
+ * 直接依赖方每个 +4（上限 40）；已解析调用点每两个 +1（上限 15）；
+ * 传递依赖方每个 +1（上限 20）；相关循环组每组 +15（上限 30）；
+ * 最高 fan-in ≥10 再 +10、≥5 再 +5。
  * 总分 0–100：≥70 critical，≥40 high，≥15 moderate，否则 low。
- * @param {{direct:number, total:number, cycles:number, hubs:Array<{path:string,dependents:number}>}} input
- *   影响面事实。
+ * @param {{direct:number, total:number, cycles:number, hubs:Array<{path:string,dependents:number}>,
+ *   callSites?:number}} input - 影响面事实（callSites 为调用图直接证据数）。
  * @returns {{score:number, level:'low'|'moderate'|'high'|'critical', factors:string[]}}
  *   风险分、等级与计分因子。
  */
-export function assessRisk({ direct = 0, total = 0, cycles = 0, hubs = [] }) {
+export function assessRisk({ direct = 0, total = 0, cycles = 0, hubs = [], callSites = 0 }) {
   const factors = []
   let score = 0
   if (direct > 0) {
     const points = Math.min(40, direct * 4)
     score += points
     factors.push(`${direct} direct dependent(s) (+${points})`)
+  }
+  if (callSites > 0) {
+    const points = Math.min(15, Math.ceil(callSites / 2))
+    score += points
+    factors.push(`${callSites} resolved call site(s) on changed symbols (+${points})`)
   }
   const transitive = Math.max(0, total - direct)
   if (transitive > 0) {

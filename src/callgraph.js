@@ -1,0 +1,520 @@
+/**
+ * 函数级调用图（零依赖、确定性、词法启发式）。
+ *
+ * 从已索引的符号行范围与源码文本中提取调用点，并解析到仓库内唯一的
+ * 函数/方法定义，产出独立的 `calls` 数组。它与文件级 `edges` 完全隔离：
+ * 现有依赖图消费者（PageRank、环检测、影响面、层检查、未解析 import
+ * 审计、Wiki 指纹）都不读取 `calls`，因此引入调用图不会污染既有语义。
+ *
+ * 诚实边界（与项目"不猜测"纪律一致）：
+ * - 不做完整 AST/类型推断；目标是"同名符号在仓库内唯一"时才归因。
+ * - 本文件有唯一同名定义时优先本地，跨文件只有唯一候选才建边；
+ *   0 个或多个候选一律不建边（歧义不猜）。
+ * - 同名方法在多个类/文件中出现时，用调用点的限定符（`this`/`super`
+ *   按调用方所在类的 parent，类名或经 `new Foo()`/类型标注推断的变量类型）
+ *   收窄候选；`this.method()`/`super.method()` 在本类无定义时沿轻量继承链
+ *   按最近类解析（`super` 从父类开始），收窄无果时保持原候选集合（宁漏不错）。
+ * - 注释与字符串被遮蔽；定义行上的签名括号被排除。
+ * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
+ *   它调用了谁"，而非完备的静态调用分析。
+ */
+
+/** 单文件最多记录的调用点（超限截断，防止异常文件膨胀索引）。 */
+export const MAX_CALL_SITES_PER_FILE = 500
+
+/** 全库最多保留的调用边（超限截断，stats.callsTruncated 报告）。 */
+export const MAX_CALL_EDGES_TOTAL = 20000
+
+/** 单次查询返回的最大调用边数。 */
+export const MAX_CALL_EDGES_PER_QUERY = 20
+
+/** 单次查询最多展开的匹配符号数。 */
+export const MAX_QUERY_SYMBOLS = 5
+
+/** 继承链回溯的最大深度（防御异常/循环继承）。 */
+const MAX_INHERIT_DEPTH = 8
+
+/**
+ * 已知外部模块/全局对象：作为 receiver 时其方法调用不可能是本仓库符号。
+ * 仅用于把"正确不建边"的外部调用从 unresolved 中诚实分流。
+ */
+const EXTERNAL_RECEIVERS = new Set([
+  'Math', 'JSON', 'Object', 'Array', 'String', 'Number', 'Boolean', 'Date',
+  'RegExp', 'Promise', 'Error', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Symbol',
+  'BigInt', 'Reflect', 'Proxy', 'Intl', 'console', 'process', 'require',
+  'globalThis', 'window', 'document', 'fs', 'path', 'os', 'assert', 'nodefs',
+  'crypto', 'util', 'sys', 'net', 'http', 'ArrayBuffer', 'Uint8Array',
+])
+
+/** 无 receiver 的已知全局函数/构造器。 */
+const EXTERNAL_GLOBALS = new Set([
+  'Number', 'String', 'Boolean', 'parseInt', 'parseFloat', 'isNaN', 'isFinite',
+  'BigInt', 'Symbol', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
+  'queueMicrotask', 'encodeURIComponent', 'decodeURIComponent', 'Array', 'Object',
+  'Date', 'Math', 'JSON', 'RegExp', 'Error', 'Promise', 'console', 'process',
+])
+
+/**
+ * 内置原型方法名：仅在**本仓库没有该名字的任何定义**时才判为外部调用，
+ * 因此不会把本仓库自己写的 `get`/`has`/`push` 误标为外部。
+ */
+const EXTERNAL_METHODS = new Set([
+  'map', 'filter', 'forEach', 'reduce', 'reduceRight', 'some', 'every', 'find',
+  'findIndex', 'includes', 'indexOf', 'lastIndexOf', 'join', 'slice', 'splice',
+  'sort', 'reverse', 'push', 'pop', 'shift', 'unshift', 'concat', 'flat', 'flatMap',
+  'trim', 'trimStart', 'trimEnd', 'split', 'replace', 'replaceAll', 'startsWith',
+  'endsWith', 'toLowerCase', 'toUpperCase', 'localeCompare', 'match', 'matchAll',
+  'search', 'charAt', 'charCodeAt', 'substring', 'substr', 'padStart', 'padEnd',
+  'exec', 'test', 'has', 'get', 'set', 'add', 'delete', 'clear', 'values', 'keys',
+  'entries', 'click', 'focus', 'blur', 'getAttribute', 'setAttribute',
+  'querySelector', 'querySelectorAll', 'dispatchEvent', 'addEventListener',
+  'removeEventListener', 'scrollIntoView', 'toISOString', 'getTime', 'bind',
+  'call', 'apply', 'then', 'catch', 'finally', 'resolve', 'reject',
+])
+
+/** 能作为调用发起者/目标的函数类符号种类。 */
+const CALLABLE_KINDS = new Set(['function', 'method'])
+
+/**
+ * 高频控制流/声明关键字：它们后面的 `(` 不是用户函数调用。
+ * 仅做粗过滤（漏掉的关键字因解析阶段要求"命中真实定义"也不会建边）。
+ */
+const NON_CALL_KEYWORDS = new Set([
+  'if', 'for', 'while', 'switch', 'catch', 'return', 'throw', 'do', 'else',
+  'function', 'def', 'class', 'new', 'typeof', 'instanceof', 'void', 'delete',
+  'await', 'yield', 'super', 'async', 'try', 'finally', 'with', 'case',
+  'match', 'when', 'elif', 'except', 'lambda', 'import', 'export', 'require',
+])
+
+/**
+ * 遮蔽注释与字符串内容（保持字符位置与换行，便于按行号扫描）。
+ * 支持 `//`、块注释、`#` 行注释（仅当该行此前只有空白，避免误伤 JS
+ * 私有字段 `#x`）、单/双引号与反引号模板（含转义）。
+ * @param {string} text - 源码全文。
+ * @returns {string[]} 与源码行等长的遮蔽后行数组（遮蔽字符替换为空格）。
+ */
+function maskSources(text) {
+  const lines = []
+  let line = ''
+  let mode = 'code' // code | line | block | single | double | backtick
+  let blockDepth = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    const next = text[i + 1]
+    if (ch === '\n') {
+      lines.push(line)
+      line = ''
+      // 单行注释与普通引号在行尾结束；块注释与模板字符串可跨行
+      if (mode === 'line' || mode === 'single' || mode === 'double') mode = 'code'
+      continue
+    }
+    if (mode === 'line') { line += ' '; continue }
+    if (mode === 'block') {
+      if (ch === '/' && next === '*') { line += '  '; i += 1; blockDepth += 1; continue }
+      if (ch === '*' && next === '/') {
+        line += '  '; i += 1; blockDepth -= 1
+        if (blockDepth <= 0) mode = 'code'
+        continue
+      }
+      line += ' '
+      continue
+    }
+    if (mode === 'single' || mode === 'double' || mode === 'backtick') {
+      const quote = mode === 'single' ? '\'' : mode === 'double' ? '"' : '`'
+      if (ch === '\\') { line += '  '; i += 1; continue }
+      if (ch === quote) { line += ' '; mode = 'code'; continue }
+      line += ' '
+      continue
+    }
+    // code 模式
+    if (ch === '/' && next === '/') { line += '  '; i += 1; mode = 'line'; continue }
+    if (ch === '/' && next === '*') { line += '  '; i += 1; mode = 'block'; blockDepth = 1; continue }
+    // `#` 行注释：仅当本行此前只有空白（Python/Ruby/Shell 注释在行首或缩进后）
+    if (ch === '#' && line.trim() === '') { line += ' '; mode = 'line'; continue }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      line += ' '
+      mode = ch === '\'' ? 'single' : ch === '"' ? 'double' : 'backtick'
+      continue
+    }
+    line += ch
+  }
+  lines.push(line)
+  return lines
+}
+
+/**
+ * 从源码轻量提取类继承声明（不解析完整 AST）。
+ * 只取高置信语法：`extends` 关键字（JS/TS/Java/PHP/Dart/Scala/GDScript）
+ * 与 Python 的 `class B(A):`。C#/Kotlin/Swift 的 `:` 语法按语言保守处理
+ * （见下方各分支），接口/协议不误判为祖先。遮蔽后的行参与匹配，注释与
+ * 字符串不会误提。
+ * @param {string} text - 源码全文。
+ * @param {string} [lang] - 语言 id（csharp/kotlin/swift 时启用冒号语法）。
+ * @returns {Array<{name:string, base:string}>} 去重后的（子类，父类）对。
+ */
+const SWIFT_PROTOCOL_SUFFIXES = ['Protocol', 'Delegate', 'DataSource', 'Convertible', 'Representable']
+
+export function extractClassInheritance(text, lang = '') {
+  if (typeof text !== 'string' || text.length === 0) return []
+  const out = []
+  const seen = new Set()
+  /** @param {string} name @param {string} base */
+  const add = (name, base) => {
+    if (!name || !base || name === base) return
+    const key = `${name}\u0000${base}`
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ name, base })
+  }
+  for (const line of maskSources(text)) {
+    const reExtends = /\bclass\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$]*)/g
+    let match = reExtends.exec(line)
+    while (match !== null) {
+      add(match[1], match[2])
+      match = reExtends.exec(line)
+    }
+    const rePython = /^\s*class\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*\)\s*:/g
+    match = rePython.exec(line)
+    while (match !== null) {
+      add(match[1], match[2])
+      match = rePython.exec(line)
+    }
+    if (lang === 'csharp') {
+      // C#：`class B : A, IFoo`。只取第一个基础项，且按 I+大写 的接口约定排除
+      const reCSharp = /^\s*(?:(?:public|internal|private|protected|static|sealed|abstract|partial|readonly|unsafe|file|new)\s+)*(?:class|record|struct)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)/g
+      match = reCSharp.exec(line)
+      while (match !== null) {
+        if (!/^I[A-Z]/.test(match[2])) add(match[1], match[2])
+        match = reCSharp.exec(line)
+      }
+    } else if (lang === 'kotlin') {
+      // Kotlin：`class B : A()` 才是基类（带构造括号）；接口无括号
+      const reKotlin = /^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|enum|annotation|value|inline|expect|actual|external)\s+)*class\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)\s*\(/g
+      match = reKotlin.exec(line)
+      while (match !== null) {
+        add(match[1], match[2].slice(match[2].lastIndexOf('.') + 1))
+        match = reKotlin.exec(line)
+      }
+    } else if (lang === 'swift') {
+      // Swift：`class B: A, P`。只取 class/actor 的第一个基础项，排除常见协议名
+      const reSwift = /^\s*(?:(?:public|internal|private|fileprivate|open|final|abstract|required|convenience|override)\s+)*(?:class|actor)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)/g
+      match = reSwift.exec(line)
+      while (match !== null) {
+        if (!SWIFT_PROTOCOL_SUFFIXES.some(suffix => match[2].endsWith(suffix))) {
+          add(match[1], match[2])
+        }
+        match = reSwift.exec(line)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * 从遮蔽后的源码行提取"变量名 → 类名"的高置信映射，用于把
+ * `svc.method()` 这类限定符收窄到 `new Service()`/类型标注声明的类。
+ * 只识别两种显式模式（赋值 new、类型标注），不猜测工厂返回或跨文件绑定。
+ * @param {string[]} lines - 遮蔽后的源码行数组。
+ * @returns {Map<string, string>} 变量名 → 类名。
+ */
+function extractReceiverTypes(lines) {
+  /** @type {Map<string, string>} */
+  const types = new Map()
+  for (const line of lines) {
+    // `svc = new Service()`（含 const/let/var/final 前缀，前缀由 \b 跳过）
+    const reNew = /\b([A-Za-z_$][\w$]*)\s*=\s*new\s+([A-Za-z_$][\w$]*)/g
+    let match = reNew.exec(line)
+    while (match !== null) {
+      if (!NON_CALL_KEYWORDS.has(match[1])) types.set(match[1], match[2])
+      match = reNew.exec(line)
+    }
+    // `svc: Service = …` / `private svc: Service;`
+    const reAnnotated = /\b([A-Za-z_$][\w$]*)\s*:\s*([A-Z][A-Za-z_$][\w$]*)\s*(?:=|;)/g
+    match = reAnnotated.exec(line)
+    while (match !== null) {
+      if (!NON_CALL_KEYWORDS.has(match[1])) types.set(match[1], match[2])
+      match = reAnnotated.exec(line)
+    }
+  }
+  return types
+}
+
+/**
+ * 从源码文本提取调用点，并归属到包含它的最近（最内层）函数/方法符号。
+ * 同时记录限定符（receiver）、调用方所属类的 parent，以及变量名推断出的
+ * 类型，供归因阶段收窄同名方法候选。
+ * @param {string} text - 源码全文。
+ * @param {object[]} symbols - 该文件已提取的符号（含 line/endLine/kind/parent）。
+ * @returns {Array<{name:string, line:number, owner:string|null,
+ *   ownerParent:string, receiver:string, receiverType?:string}>} 有界调用点。
+ */
+export function extractCallSites(text, symbols) {
+  if (typeof text !== 'string' || text.length === 0) return []
+  const masked = maskSources(text)
+  const receiverTypes = extractReceiverTypes(masked)
+  const callables = (Array.isArray(symbols) ? symbols : []).filter(sym =>
+    sym && CALLABLE_KINDS.has(sym.kind) && typeof sym.name === 'string'
+    && Number.isInteger(sym.line) && Number.isInteger(sym.endLine))
+  const sites = []
+  for (let i = 0; i < masked.length && sites.length < MAX_CALL_SITES_PER_FILE; i += 1) {
+    const ownerLine = i + 1
+    // 最近（起始行最大）的包含函数：嵌套闭包归属到内层
+    let owner = null
+    let ownerParent = ''
+    let ownerStart = -1
+    for (const sym of callables) {
+      if (sym.line <= ownerLine && ownerLine <= sym.endLine && sym.line > ownerStart) {
+        owner = sym.name
+        ownerParent = typeof sym.parent === 'string' ? sym.parent : ''
+        ownerStart = sym.line
+      }
+    }
+    // 定义行上的 `name(` 是签名，不是调用
+    const definedHere = new Set(callables.filter(sym => sym.line === ownerLine).map(sym => sym.name))
+    // 捕获可选限定符：`this.method()` / `obj.method()` / 裸 `method()`
+    const pattern = /\b(?:([A-Za-z_$][\w$]*)\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/g
+    let match = pattern.exec(masked[i])
+    while (match !== null) {
+      const receiver = match[1] ?? ''
+      const name = match[2]
+      if (!NON_CALL_KEYWORDS.has(name) && !definedHere.has(name)) {
+        sites.push({
+          name, line: ownerLine, owner, ownerParent, receiver,
+          ...(receiver && receiverTypes.has(receiver) ? { receiverType: receiverTypes.get(receiver) } : {}),
+        })
+        if (sites.length >= MAX_CALL_SITES_PER_FILE) break
+      }
+      match = pattern.exec(masked[i])
+    }
+  }
+  return sites
+}
+
+/**
+ * 用调用点的限定符与 owner 的 parent 收窄同名方法候选。
+ * 只在候选多于一个时调用；收窄无果时原样返回，由歧义规则决定是否建边。
+ * @param {Array<{path:string, line:number, parent?:string}>} candidates - 同名定义。
+ * @param {{receiver?:string, ownerParent?:string, receiverType?:string}} site - 调用点。
+ * @param {Map<string, string>} inheritance - 类名 → 父类名（唯一定义才入表）。
+ * @returns {Array<{path:string, line:number, parent?:string}>} 收窄后的候选。
+ */
+function narrowByParent(candidates, site, inheritance) {
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  const ownerParent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
+  const receiverType = typeof site.receiverType === 'string' ? site.receiverType : ''
+  // Python/Ruby 用 self，JS/Java/C#/Kotlin/Swift 用 this/super
+  if (receiver === 'this' || receiver === 'super' || receiver === 'self') {
+    if (!ownerParent) return candidates
+    // 最近优先的继承链；super 跳过自身类，从父类开始找
+    const chain = []
+    const seen = new Set()
+    let current = ownerParent
+    while (current && !seen.has(current) && chain.length < MAX_INHERIT_DEPTH) {
+      seen.add(current)
+      chain.push(current)
+      current = inheritance.get(current) ?? ''
+    }
+    const levels = receiver === 'super' ? chain.slice(1) : chain
+    for (const cls of levels) {
+      const atLevel = candidates.filter(candidate => candidate.parent === cls)
+      if (atLevel.length > 0) return atLevel
+    }
+    return candidates
+  }
+  if (receiver) {
+    // 类名限定，或变量经 `new Foo()`/类型标注推断出的类：两者都先尝试
+    const narrowed = candidates.filter(candidate => candidate.parent === receiver
+      || (receiverType !== '' && candidate.parent === receiverType))
+    return narrowed.length > 0 ? narrowed : candidates
+  }
+  return candidates
+}
+
+/**
+ * 判断一个没有本仓库定义的调用点是否属于已知外部 API。
+ * 保守：只有命中明确的模块对象、全局函数或在无定义时命中内置原型方法名
+ * 才算外部；其余仍计入 unresolved（真正的召回缺口，不假装覆盖）。
+ * @param {{name:string, receiver?:string}} site - 调用点。
+ * @returns {boolean} 是否为已知外部调用。
+ */
+function isExternalCall(site) {
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  if (receiver && EXTERNAL_RECEIVERS.has(receiver)) return true
+  if (!receiver && EXTERNAL_GLOBALS.has(site.name)) return true
+  return EXTERNAL_METHODS.has(site.name)
+}
+
+/**
+ * 把调用点解析到仓库内唯一定义，产出调用边。
+ * @param {object[]} files - 索引文件条目（含 path/symbols/callSites）。
+ * @returns {{calls: object[], truncated: boolean, ambiguous: number,
+ *   unresolved: number, external: number}}
+ *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
+ *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
+ */
+export function buildCallEdges(files) {
+  const entries = Array.isArray(files) ? files : []
+  /** @type {Map<string, Array<{path:string, line:number, parent?:string}>} */
+  const definitions = new Map()
+  for (const file of entries) {
+    if (!file || typeof file.path !== 'string') continue
+    for (const sym of file.symbols ?? []) {
+      if (!sym || !CALLABLE_KINDS.has(sym.kind) || typeof sym.name !== 'string') continue
+      const list = definitions.get(sym.name) ?? []
+      list.push({
+        path: file.path,
+        line: sym.line,
+        ...(typeof sym.parent === 'string' ? { parent: sym.parent } : {}),
+      })
+      definitions.set(sym.name, list)
+    }
+  }
+  // 轻量继承图：只收同名类恰好一条声明的基类，歧义整类不猜
+  /** @type {Map<string, string[]>} */
+  const inheritanceCandidates = new Map()
+  for (const file of entries) {
+    for (const rel of file.classInheritance ?? []) {
+      if (!rel || typeof rel.name !== 'string' || typeof rel.base !== 'string') continue
+      const list = inheritanceCandidates.get(rel.name) ?? []
+      list.push(rel.base)
+      inheritanceCandidates.set(rel.name, list)
+    }
+  }
+  // 基类必须在仓库内有 class 定义：外部接口/第三方基类没有本地方法可归因，
+  // 把它当祖先只会制造误报
+  const classNames = new Set()
+  for (const file of entries) {
+    for (const sym of file.symbols ?? []) {
+      if (sym && sym.kind === 'class' && typeof sym.name === 'string') classNames.add(sym.name)
+    }
+  }
+  /** @type {Map<string, string>} */
+  const inheritance = new Map()
+  for (const [name, bases] of inheritanceCandidates) {
+    if (bases.length === 1 && classNames.has(bases[0])) inheritance.set(name, bases[0])
+  }
+  const calls = []
+  let ambiguous = 0
+  let unresolved = 0
+  let external = 0
+  let truncated = false
+  for (const file of entries) {
+    if (!file || typeof file.path !== 'string') continue
+    for (const site of file.callSites ?? []) {
+      const candidates = definitions.get(site.name) ?? []
+      const local = candidates.filter(candidate => candidate.path === file.path)
+      // 本地定义优先；但 super.method() 必须跳过本类的同名定义，
+      // 从父类链解析，因此该情形直接用全局候选交给 narrowByParent
+      const isSuper = site.receiver === 'super'
+      let pool = (!isSuper && local.length > 0) ? local : candidates
+      if (pool.length > 1) {
+        const narrowed = narrowByParent(pool, site, inheritance)
+        if (narrowed.length > 0 && narrowed.length < pool.length) pool = narrowed
+      }
+      const target = pool.length === 1 ? pool[0] : null
+      if (!target) {
+        if (candidates.length === 0) {
+          if (isExternalCall(site)) external += 1
+          else unresolved += 1
+        } else ambiguous += 1
+        continue
+      }
+      if (calls.length >= MAX_CALL_EDGES_TOTAL) { truncated = true; break }
+      calls.push({
+        from: file.path,
+        fromSymbol: typeof site.owner === 'string' ? site.owner : null,
+        line: site.line,
+        to: target.path,
+        toSymbol: site.name,
+      })
+    }
+    if (truncated) break
+  }
+  calls.sort((a, b) => (a.from === b.from ? 0 : a.from < b.from ? -1 : 1)
+    || (a.line ?? 0) - (b.line ?? 0)
+    || (a.to === b.to ? 0 : a.to < b.to ? -1 : 1))
+  return { calls, truncated, ambiguous, unresolved, external }
+}
+
+/**
+ * 查"谁调用了 path#symbol"（调用方视角的入边）。
+ * @param {object[]} calls - 索引的 calls 数组。
+ * @param {string} path - 定义所在文件。
+ * @param {string} symbol - 函数/方法名。
+ * @returns {Array<{path:string, symbol:string, line:number}>} 有界调用方（空串=模块顶层）。
+ */
+export function callersFor(calls, path, symbol) {
+  const byLine = new Map()
+  for (const edge of Array.isArray(calls) ? calls : []) {
+    if (edge?.to !== path || edge.toSymbol !== symbol || typeof edge.from !== 'string') continue
+    const key = `${edge.from}\0${edge.fromSymbol ?? ''}\0${edge.line ?? 0}`
+    if (!byLine.has(key)) {
+      byLine.set(key, {
+        path: edge.from,
+        // 空串表示模块顶层调用（避免 schema 引入 nullable 联合类型）
+        symbol: typeof edge.fromSymbol === 'string' ? edge.fromSymbol : '',
+        line: Number.isInteger(edge.line) ? edge.line : 0,
+      })
+    }
+  }
+  return [...byLine.values()]
+    .sort((a, b) => (a.path === b.path ? 0 : a.path < b.path ? -1 : 1) || a.line - b.line)
+    .slice(0, MAX_CALL_EDGES_PER_QUERY)
+}
+
+/**
+ * 查"path#symbol 调用了谁"（调用方视角的出边）。
+ * @param {object[]} calls - 索引的 calls 数组。
+ * @param {string} path - 定义所在文件。
+ * @param {string} symbol - 函数/方法名；null/undefined 表示模块顶层调用。
+ * @returns {Array<{path:string, symbol:string, line:number}>} 有界被调方。
+ */
+export function calleesFor(calls, path, symbol) {
+  const byLine = new Map()
+  for (const edge of Array.isArray(calls) ? calls : []) {
+    if (edge?.from !== path || (edge.fromSymbol ?? null) !== (symbol ?? null)
+      || typeof edge.to !== 'string' || typeof edge.toSymbol !== 'string') continue
+    const key = `${edge.to}\0${edge.toSymbol}\0${edge.line ?? 0}`
+    if (!byLine.has(key)) {
+      byLine.set(key, { path: edge.to, symbol: edge.toSymbol, line: Number.isInteger(edge.line) ? edge.line : 0 })
+    }
+  }
+  return [...byLine.values()]
+    .sort((a, b) => (a.path === b.path ? 0 : a.path < b.path ? -1 : 1) || a.line - b.line)
+    .slice(0, MAX_CALL_EDGES_PER_QUERY)
+}
+
+/**
+ * 为一批符号查询结果附加调用图（供 repowiki-cards 消费）。
+ * @param {object[]} calls - 索引的 calls 数组。
+ * @param {Array<{path:string, symbols:object[]}>} matches - 符号查询命中。
+ * @param {number} [symbolLimit] - 展开的匹配文件上限（默认 MAX_QUERY_SYMBOLS）。
+ * @returns {{callGraph: object[], skipped: number, truncated: boolean}}
+ */
+export function collectCallGraph(calls, matches, symbolLimit = MAX_QUERY_SYMBOLS) {
+  const entries = []
+  const list = Array.isArray(matches) ? matches : []
+  const limit = Number.isInteger(symbolLimit) && symbolLimit > 0 ? symbolLimit : MAX_QUERY_SYMBOLS
+  let skipped = 0
+  let truncated = false
+  for (const match of list.slice(0, limit)) {
+    for (const sym of Array.isArray(match.symbols) ? match.symbols : []) {
+      if (!CALLABLE_KINDS.has(sym?.kind)) continue
+      const calledBy = callersFor(calls, match.path, sym.name)
+      const callees = calleesFor(calls, match.path, sym.name)
+      if (calledBy.length >= MAX_CALL_EDGES_PER_QUERY || callees.length >= MAX_CALL_EDGES_PER_QUERY) {
+        truncated = true
+      }
+      entries.push({
+        path: match.path,
+        symbol: sym.name,
+        calledBy,
+        calls: callees,
+      })
+    }
+  }
+  if (list.length > limit) {
+    skipped = list.slice(limit).reduce((sum, match) => sum + (Array.isArray(match.symbols) ? match.symbols.length : 0), 0)
+  }
+  return { callGraph: entries, skipped, truncated }
+}

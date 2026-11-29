@@ -1032,3 +1032,32 @@ test('repowiki-cards execute：命名空间导入作为潜在引用与使用点'
   ], '通配符导入方仍要经词法扫描确认实际使用')
   assert.equal(out.symbolUsages[0].filesScanned, 3, '定义文件 + 两个通配符导入方')
 })
+
+test('repowiki-cards execute：hybrid=true 用 BM25 重排且保持召回边界', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-tool-hybrid-'))
+  nodefs.writeFileSync(path.join(dir, 'a.ts'), 'export function parseConfig() {}\n')
+  nodefs.writeFileSync(path.join(dir, 'b.ts'), 'export function parseTemplate() {}\n')
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const cards = repowikiCardsTool(ctx)
+
+  const plain = await cards.execute({ query: 'parse' }, fakeExec)
+  assert.equal(plain.hybrid, false, '默认关闭混合检索')
+  assert.equal(plain.total, 2)
+
+  const hybrid = await cards.execute({ query: 'parse', hybrid: true }, fakeExec)
+  assert.equal(hybrid.indexed, true)
+  assert.equal(hybrid.hybrid, true)
+  assert.equal(hybrid.total, 2, '混合检索不扩大召回')
+  assert.deepEqual(
+    hybrid.matches.map(match => match.path).sort(),
+    plain.matches.map(match => match.path).sort(),
+  )
+  const rendered = cards.output.render({}, hybrid)[0].text
+  assert.match(rendered, /Ranking: hybrid BM25/, '渲染披露使用的排序方式')
+
+  // 无符号命中时混合检索不凭正文造出结果
+  const noHit = await cards.execute({ query: 'zzzznotfound', hybrid: true }, fakeExec)
+  assert.equal(noHit.hybrid, false)
+  assert.equal(noHit.total, 0)
+})

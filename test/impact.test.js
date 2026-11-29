@@ -572,3 +572,58 @@ test('repowiki-impact：架构上下文（层归属/跨层影响/热点）', asy
   assert.match(rendered, /cross-layer ui → core \(1\)/)
   assert.match(rendered, /hotspots 1/)
 })
+
+test('impact：函数级调用点把调用方计为直接受影响并单独报告 callImpact', () => {
+  const edges = [{ from: 'b.ts', to: 'a.ts', symbols: ['compute'], line: 1 }]
+  const calls = [
+    { from: 'c.ts', fromSymbol: 'run', line: 5, to: 'a.ts', toSymbol: 'compute' },
+    // 同一调用点重复：去重后只算一条证据
+    { from: 'c.ts', fromSymbol: 'run', line: 5, to: 'a.ts', toSymbol: 'compute' },
+    // 不是变更符号：不进入影响面
+    { from: 'a.ts', fromSymbol: 'compute', line: 3, to: 'a.ts', toSymbol: 'helper' },
+  ]
+  const resolved = [{ path: 'a.ts', name: 'compute', kind: 'function', line: 1 }]
+  const withCalls = computeSymbolImpact(edges, resolved, 1, 50, [], calls)
+  assert.equal(withCalls.direct, 2, 'import 方与调用方都是直接受影响')
+  assert.ok(withCalls.impacted.some(item => item.path === 'c.ts' && item.depth === 1))
+  assert.deepEqual(withCalls.callImpact, [
+    { path: 'c.ts', line: 5, symbol: 'compute', caller: 'run', target: 'a.ts' },
+  ])
+  assert.equal(withCalls.callImpactTruncated, false)
+  const without = computeSymbolImpact(edges, resolved, 1, 50, [], [])
+  assert.equal(without.direct, 1)
+  assert.deepEqual(without.callImpact, [], '关闭调用图时完全回退到 import 证据')
+})
+
+test('impact：已解析调用点计入风险因子', () => {
+  const plain = assessRisk({ direct: 0, total: 0, cycles: 0, hubs: [] })
+  const withCalls = assessRisk({ direct: 0, total: 0, cycles: 0, hubs: [], callSites: 8 })
+  assert.ok(withCalls.score > plain.score)
+  assert.ok(withCalls.factors.some(factor => /call site/.test(factor)))
+})
+
+test('impact：符号级工具经独立 calls 报告无 import 的调用方（可关闭）', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-cg-'))
+  nodefs.writeFileSync(path.join(dir, 'a.ts'),
+    'export function compute() { return helper() }\nexport function helper() { return 1 }\n')
+  nodefs.writeFileSync(path.join(dir, 'c.ts'),
+    'import { compute } from "./a"\nexport function run() { return compute() }\n')
+  // d.ts 不导入 compute，但按唯一定义归因仍有一条调用边
+  nodefs.writeFileSync(path.join(dir, 'd.ts'), 'export function run2() { return compute() }\n')
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const tool = repowikiImpactTool(ctx)
+  const args = { paths: ['a.ts'], symbols: ['compute'], includeUsages: false }
+
+  const on = await tool.execute(args, fakeExec)
+  assert.ok(on.callImpact.some(site => site.path === 'd.ts' && site.symbol === 'compute'))
+  assert.ok(on.impacted.some(item => item.path === 'd.ts' && item.depth === 1))
+  assert.ok(on.risk.factors.some(factor => /call site/.test(factor)))
+  const rendered = tool.output.render({}, on)[0].text
+  assert.match(rendered, /call evidence: d\.ts/)
+
+  const off = await tool.execute({ ...args, includeCallGraph: false }, fakeExec)
+  assert.deepEqual(off.callImpact, [])
+  assert.ok(!off.impacted.some(item => item.path === 'd.ts'), '关闭后无 import 的调用方不再受影响')
+  assert.ok(off.impacted.some(item => item.path === 'c.ts'), 'import 方仍正常报告')
+})

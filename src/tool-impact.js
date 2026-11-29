@@ -17,6 +17,7 @@ import {
   cyclesForChanged, hubsForChanged,
   affectedDocs, assessRisk, recommendationsFor,
   MAX_IMPACT_DEPTH, MAX_IMPACT_ENTRIES, MAX_IMPACT_CYCLES, MAX_IMPACT_CYCLE_FILES, MAX_IMPACT_DOCS,
+  MAX_CALL_IMPACT_ENTRIES,
 } from './impact.js'
 import {
   findSymbolUsages, usageImporters, selectUsageFiles,
@@ -66,8 +67,10 @@ const DESCRIPTION = [
   'call sites; set includeUsages=false to skip source reads). The declared layer of the change,',
   'impacted-layer distribution, cross-layer edges and high-complexity hotspots in the changed',
   'files are reported with the same rules as repowiki-status. Impacted files that look like tests',
-  'are listed separately (path heuristics) so the right test files can run first. Read-only and',
-  'deterministic; based on import/use/require edges, not a runtime call graph. Run repowiki-index first.',
+  'are listed separately (path heuristics) so the right test files can run first. In symbol scope,',
+  'the isolated function-level call graph also counts functions that call a changed symbol as direct',
+  'impact (unique-definition attribution, not a runtime call graph; includeCallGraph=false disables it).',
+  'Read-only and deterministic; based on import/use/require edges. Run repowiki-index first.',
 ].join(' ')
 
 /**
@@ -131,6 +134,10 @@ export function repowikiImpactTool(ctx) {
         type: 'boolean',
         description: `In symbol scope, scan direct importers for lexical usage sites (default true; at most ${MAX_USAGE_FILES} files, ${MAX_USAGES_PER_SYMBOL} per symbol, ${MAX_USAGE_ENTRIES} total, plus up to ${MAX_LIBRARY_FILES} same-library Dart part files). These are identifier occurrences, not resolved call sites.`,
       },
+      includeCallGraph: {
+        type: 'boolean',
+        description: 'In symbol scope, also treat callers of a changed symbol as direct impact using the isolated function-level call graph (default true; set false for import evidence only). Attribution requires a unique local definition; ambiguous call sites are never counted.',
+      },
     },
     output: {
       schema: {
@@ -187,6 +194,23 @@ export function repowikiImpactTool(ctx) {
               required: ['path', 'line', 'symbols'],
             },
           },
+          callImpact: {
+            type: 'array',
+            description: 'Resolved function-level call sites targeting the changed symbols (symbol scope only, from the independent calls array).',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string', description: 'File containing the call site.' },
+                line: { type: 'integer' },
+                symbol: { type: 'string', description: 'Changed symbol being called.' },
+                caller: { type: 'string', description: 'Enclosing function, empty for module top level.' },
+                target: { type: 'string', description: 'File defining the called symbol.' },
+              },
+              required: ['path', 'line', 'symbol', 'caller', 'target'],
+            },
+          },
+          callImpactTruncated: { type: 'boolean', description: `True when more than ${MAX_CALL_IMPACT_ENTRIES} call sites target the changed symbols.` },
           conservativeImpactedTotal: { type: 'integer', description: 'Unfiltered file-level impact total, retained as an upper bound in symbol scope.' },
           usages: {
             type: 'array',
@@ -410,6 +434,12 @@ export function repowikiImpactTool(ctx) {
           for (const ref of (value.symbolReferences ?? []).slice(0, 10)) {
             lines.push(`- import evidence: ${ref.path}${ref.line ? `:${ref.line}` : ''} (${ref.symbols.join(', ')})`)
           }
+          const callImpact = value.callImpact ?? []
+          for (const site of callImpact.slice(0, 8)) {
+            lines.push(`- call evidence: ${site.path}${site.line ? `:${site.line}` : ''} (${site.caller || 'module'} → ${site.symbol} in ${site.target})`)
+          }
+          if (callImpact.length > 8) lines.push(`… ${callImpact.length - 8} more call site(s) omitted`)
+          if (value.callImpactTruncated) lines.push(`… call evidence capped at ${MAX_CALL_IMPACT_ENTRIES}`)
           const usages = value.usages ?? []
           if (usages.length > 0) {
             lines.push('Usage evidence (lexical occurrences, not resolved call sites):')
@@ -571,8 +601,12 @@ export function repowikiImpactTool(ctx) {
       const symbolChanges = scope === 'symbol'
         ? resolveSymbolChanges(index, match.matched, symbolInputs, root)
         : { resolved: [], unmatched: [] }
+      // 函数级调用图是独立数组：符号级影响面把"直接调用变更符号的函数"
+      // 也计为直接影响，但它永远不进入 edges，文件级语义保持不变
+      const includeCallGraph = args.includeCallGraph !== false
       const symbolImpact = scope === 'symbol'
-        ? computeSymbolImpact(index.edges ?? [], symbolChanges.resolved, depth, limit, index.files ?? [])
+        ? computeSymbolImpact(index.edges ?? [], symbolChanges.resolved, depth, limit, index.files ?? [],
+          includeCallGraph ? (index.calls ?? []) : [])
         : null
       const impact = symbolImpact ?? fileImpact
 
@@ -664,6 +698,7 @@ export function repowikiImpactTool(ctx) {
       const hubs = hubsForChanged(index.edges ?? [], match.matched)
       const risk = assessRisk({
         direct: impact.direct, total: impact.total, cycles: cycleResult.cycles.length, hubs,
+        callSites: includeCallGraph ? (symbolImpact?.callImpact.length ?? 0) : 0,
       })
       // 架构上下文：改动落在哪个声明层、受影响的层分布、跨层边与热点函数
       const { plan } = await readPlan(fs, root)
@@ -701,6 +736,7 @@ export function repowikiImpactTool(ctx) {
       if (usagesSkippedFiles > usagesUnreadable.length) notes.push(`Usage scan covered ${usagesScanned} importer file(s); the rest were skipped by the ${MAX_USAGE_FILES}-file cap.`)
       if (usagesTruncated) notes.push(`Usage evidence is capped at ${MAX_USAGES_PER_SYMBOL} sites per symbol and ${MAX_USAGE_ENTRIES} in total.`)
       if (impact.testsTruncated) notes.push('Affected test files are capped at 50; the list is incomplete but the impacted totals above remain exact.')
+      if (symbolImpact?.callImpactTruncated) notes.push(`Call evidence is capped at ${MAX_CALL_IMPACT_ENTRIES}; the listed call sites are a subset.`)
       if (impact.truncated) notes.push(`Only the first ${impact.impacted.length} of ${impact.total} impacted files are listed; raise limit or lower depth for detail.`)
       if (cycleResult.truncated) notes.push('More cycle groups touch the change than are listed; inspect repowiki-status cycles.')
       if (docs.wikiTruncated) notes.push(`Only ${docs.wiki.length} wiki citation(s) are listed.`)
@@ -724,6 +760,8 @@ export function repowikiImpactTool(ctx) {
           symbolChanges: symbolChanges.resolved,
           unmatchedSymbols: symbolChanges.unmatched,
           symbolReferences: symbolImpact?.references ?? [],
+          callImpact: symbolImpact?.callImpact ?? [],
+          callImpactTruncated: symbolImpact?.callImpactTruncated ?? false,
           conservativeImpactedTotal: fileImpact.total,
           usages,
           usagesScanned,
@@ -756,7 +794,7 @@ export function repowikiImpactTool(ctx) {
       card: 'generic',
       title: 'Analyze change impact',
       kind: 'search',
-      rawInput: { paths: Array.isArray(args.paths) ? args.paths.join(', ') : String(args.paths ?? ''), symbols: Array.isArray(args.symbols) ? args.symbols.join(', ') : String(args.symbols ?? ''), depth: args.depth ?? 2 },
+      rawInput: { paths: Array.isArray(args.paths) ? args.paths.join(', ') : String(args.paths ?? ''), symbols: Array.isArray(args.symbols) ? args.symbols.join(', ') : String(args.symbols ?? ''), depth: args.depth ?? 2, includeCallGraph: args.includeCallGraph !== false },
     }),
   }
 }

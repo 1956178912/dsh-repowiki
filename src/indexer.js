@@ -12,6 +12,7 @@ import {
 } from './schema.js'
 import { extractSymbols } from './symbols.js'
 import { extractImports, JS_DEFAULT_PREFIX } from './deps.js'
+import { extractCallSites, buildCallEdges, extractClassInheritance } from './callgraph.js'
 import { buildReexportMaps, exportedNamesByFile, resolveReexportOrigins } from './reexports.js'
 import { detectStack } from './stack.js'
 import { moduleOf, buildModules } from './modules.js'
@@ -3152,17 +3153,26 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
   const cached = previousFiles.get(rel)
   let symbols
   let imports
+  let callSites
+  let classInheritance
   let kind
   if (allowReuse && cached && cached.digest === digest && cached.lang === lang
-    && Array.isArray(cached.symbols) && Array.isArray(cached.imports)) {
+    && Array.isArray(cached.symbols) && Array.isArray(cached.imports)
+    && Array.isArray(cached.callSites) && Array.isArray(cached.classInheritance)) {
     // 内容未变：复用旧条目的解析结果（提取是 CPU 大头；读盘省不了）
     symbols = cached.symbols
     imports = cached.imports
+    callSites = cached.callSites
+    classInheritance = cached.classInheritance
     kind = 'reused'
   } else {
     kind = cached ? 'changed' : 'added'
     symbols = extractSymbols(text, lang)
     imports = extractImports(text, lang)
+    // 调用点只依赖源码与符号行范围，无需 AST；与 symbols/imports 一起缓存
+    callSites = extractCallSites(text, symbols)
+    // 轻量继承声明（extends / Python 基类），用于 this/super 沿链归因
+    classInheritance = extractClassInheritance(text, lang)
   }
   return {
     file: {
@@ -3177,6 +3187,8 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
       digest,
       symbols,
       imports,
+      callSites,
+      classInheritance,
     },
     kind,
   }
@@ -3215,6 +3227,8 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
 
   const files = []
   const edges = []
+  // 函数级调用图独立于文件级 edges：既有 PageRank/环/影响面/层检查等
+  // 消费者只读 edges，不会因新增调用边而改变文件级语义。
   // 有界并行读取/解析：worker 从共享游标领取文件，结果写回固定位置，
   // 装配顺序与遍历顺序一致（保证 index.json 可复现、Git diff 稳定）
   const readConcurrency = Number.isInteger(opts.readConcurrency)
@@ -3492,6 +3506,15 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
   // JS 默认导入的临时标记需要目标文件符号表，统一在边排序后解析
   resolveDefaultImportSymbols(edges, files)
 
+  // 调用图在所有文件解析完成后统一解析（需要全局符号表做唯一定义归因）
+  const {
+    calls,
+    truncated: callsTruncated,
+    ambiguous: callsAmbiguous,
+    unresolved: callsUnresolved,
+    external: callsExternal,
+  } = buildCallEdges(files)
+
   // 语言分布（面板与状态工具用；键排序保证 Git diff 稳定）
   const languageCounts = {}
   for (const file of files) languageCounts[file.lang] = (languageCounts[file.lang] ?? 0) + 1
@@ -3518,6 +3541,14 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
       files: files.length,
       symbols: files.reduce((n, f) => n + f.symbols.length, 0),
       edges: edges.length,
+      // 函数级调用图：calls 为唯一定义归因后的边；ambiguous/unresolved 是
+      // 因歧义/未找到而未建边的调用点（诚实披露，不假装全覆盖）
+      calls: calls.length,
+      callsTruncated,
+      callsAmbiguous,
+      callsUnresolved,
+      // 已知外部 API 调用：正确不建边，与真正的召回缺口分开披露
+      callsExternal,
       modules: modules.length,
       languages,
       durationMs: Date.now() - startedAt,
@@ -3542,6 +3573,7 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
     modules,
     files,
     edges,
+    calls,
     ...(git ? { git } : {}),
     ...(ignore.warnings.length > 0 || budget.ignoreWarnings.length > 0 || skipped > 0 || internalWarnings.length > 0
       ? {

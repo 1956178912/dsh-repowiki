@@ -19,6 +19,8 @@ import { rankDocuments } from './search.js'
 import { buildReferenceIndex, referencesFor, importsFor, dependentsFor, MAX_IMPORT_DEPTH, MAX_IMPORT_ENTRIES } from './references.js'
 import { buildWikiReferenceIndex, wikiReferencesFor } from './wiki-references.js'
 import { collectSymbolUsages } from './usages.js'
+import { collectCallGraph } from './callgraph.js'
+import { rankSymbolsHybrid } from './hybrid-search.js'
 import { getLocale } from './spawn.js'
 import { cwdOf } from './util.js'
 
@@ -41,7 +43,14 @@ const DESCRIPTION = [
   'symbols inside their direct named importers, the defining file and up to 10 same-library Dart',
   'part files (identifier-boundary matches; import lines, import blocks, whole-line comments and the',
   'definition range are skipped; bounded by 5 symbols, 20 importer files and 100 sites; unreadable',
-  'files are reported as unknown, never as unused).',
+  'files are reported as unknown, never as unused). Set callGraph=true to add function-level',
+  'callers/callees for matched functions and methods: who calls each symbol and which unique local',
+  'functions it calls (zero-dep lexical call graph, unique-definition attribution only, bounded to',
+  '5 symbols and 20 entries per direction). Unlike references=true (import-level), callGraph resolves',
+  'actual call sites by symbol name; ambiguous or external targets are never invented. Default false.',
+  'Set hybrid=true to re-rank symbol matches with zero-dependency BM25 over name/kind/parent/path/module',
+  'and the file\'s card/wiki/memory body (CJK bigram aware), fused with exact/prefix/substring strength;',
+  'only existing matches are re-ranked, never widened. Default false.',
 ].join(' ')
 
 /**
@@ -147,6 +156,14 @@ export function repowikiCardsTool(ctx) {
         type: 'boolean',
         description: 'Also locate lexical usage sites of matched symbols inside their direct named importers, the defining file, and up to 10 same-library Dart part files (the definition range is excluded). Evidence is lexical (same-name entities and trailing comments cannot be distinguished), covers only languages whose import edges carry named symbols, and is bounded to 5 symbols / 20 importer files / 100 sites. Default false.',
       },
+      callGraph: {
+        type: 'boolean',
+        description: 'Also return function-level callers and callees for matched functions/methods, resolved from the index calls array by unique local definition. Complements references=true (import-level). Bounded to 5 symbols and 20 entries per direction. Default false.',
+      },
+      hybrid: {
+        type: 'boolean',
+        description: 'Re-rank symbol matches with zero-dependency BM25 over symbol name, kind, parent, file path/module and that file\'s card/wiki/memory body (CJK bigram aware), fused with the exact > prefix > substring score. Only existing matches are re-ranked, never widened. Default false.',
+      },
       locale: {
         type: 'string',
         enum: ['zh', 'en'],
@@ -244,6 +261,7 @@ export function repowikiCardsTool(ctx) {
           knowledgeTotal: { type: 'integer' },
           knowledgeTruncated: { type: 'boolean' },
           target: { type: 'string', enum: ['symbols', 'docs', 'all'] },
+          hybrid: { type: 'boolean', description: 'True when hybrid=true actually re-ranked symbol matches with BM25 evidence.' },
           memories: {
             type: 'array',
             items: {
@@ -380,6 +398,49 @@ export function repowikiCardsTool(ctx) {
           symbolUsagesSkipped: { type: 'integer', description: 'Matched symbols not scanned because of the 5-symbol cap.' },
           symbolUsagesSkippedFiles: { type: 'integer', description: 'Importer files not read because of the 20-file cap.' },
           symbolUsagesTruncated: { type: 'boolean', description: 'True when usage sites or importer files hit their caps.' },
+          callGraph: {
+            type: 'array',
+            description: 'Function-level callers/callees for matched functions when callGraph=true.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string', description: 'File that defines the symbol.' },
+                symbol: { type: 'string' },
+                calledBy: {
+                  type: 'array',
+                  description: 'Call sites targeting this symbol (empty symbol means a module-level caller).',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      path: { type: 'string' },
+                      symbol: { type: 'string' },
+                      line: { type: 'integer' },
+                    },
+                    required: ['path', 'symbol', 'line'],
+                  },
+                },
+                calls: {
+                  type: 'array',
+                  description: 'Unique local functions this symbol calls.',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      path: { type: 'string' },
+                      symbol: { type: 'string' },
+                      line: { type: 'integer' },
+                    },
+                    required: ['path', 'symbol', 'line'],
+                  },
+                },
+              },
+              required: ['path', 'symbol', 'calledBy', 'calls'],
+            },
+          },
+          callGraphSkipped: { type: 'integer', description: 'Matched symbols not expanded because of the 5-symbol cap.' },
+          callGraphTruncated: { type: 'boolean', description: 'True when a direction hit the 20-entry call cap.' },
         },
         required: ['indexed', 'matches', 'total', 'truncated', 'offset'],
       },
@@ -407,6 +468,7 @@ export function repowikiCardsTool(ctx) {
         const memoryLine = Array.isArray(value.memories) && value.memories.length > 0
           ? `\nMemory: ${value.memories.map(m => `${m.title}${m.path ? ` (${m.path})` : ''}`).join('; ')}`
           : ''
+        const hybridLine = value.hybrid ? '\nRanking: hybrid BM25' : ''
         const localeLine = value.localeSource === 'fallback'
           ? `\nLocale: ${value.locale} (requested ${value.localeRequested} has no assets)`
           : ''
@@ -422,6 +484,17 @@ export function repowikiCardsTool(ctx) {
         const dependentLines = Array.isArray(value.dependents) && value.dependents.length > 0
           ? `\nDependents:\n${formatEdgeEntries(value.dependents, '←', '⇠')}${value.dependentsTruncated ? '\n… more dependent entries omitted' : ''}`
           : ''
+        const callGraphLines = Array.isArray(value.callGraph) && value.callGraph.length > 0
+          ? `\nCall graph:\n${value.callGraph.slice(0, 10).map((entry) => {
+            const incoming = entry.calledBy.length > 0
+              ? ` ← ${entry.calledBy.slice(0, 5).map(site => `${site.symbol || 'module'}:${site.path}:L${site.line}`).join(', ')}`
+              : ''
+            const outgoing = entry.calls.length > 0
+              ? ` → ${entry.calls.slice(0, 5).map(site => `${site.symbol} (${site.path}:L${site.line})`).join(', ')}`
+              : ''
+            return `- ${entry.symbol} in ${entry.path}${incoming}${outgoing}`
+          }).join('\n')}${value.callGraphTruncated ? '\n… more call entries omitted' : ''}${value.callGraphSkipped > 0 ? `\n… ${value.callGraphSkipped} matched symbol(s) not expanded (cap 5)` : ''}`
+          : ''
         const usageLines = Array.isArray(value.symbolUsages) && value.symbolUsages.length > 0
           ? `\nUsages:\n${value.symbolUsages.map((entry) => {
             const head = `- ${entry.symbol} in ${entry.path} — ${entry.usages.length} site(s) in ${entry.filesScanned} file(s)${entry.importers.length === 0 ? ' (no named importer)' : ''}${entry.truncated ? ' [truncated]' : ''}`
@@ -432,7 +505,7 @@ export function repowikiCardsTool(ctx) {
             return [head, ...sites, ...unreadable].join('\n')
           }).join('\n')}${value.symbolUsagesTruncated ? '\n… more usage sites or importer files omitted' : ''}${value.symbolUsagesSkipped > 0 ? `\n… ${value.symbolUsagesSkipped} matched symbol(s) not scanned (cap 5)` : ''}`
           : ''
-        return [{ type: 'text', text: [...lines, ...knowledgeLines].join('\n') + tail + knowledgeTail + memoryLine + localeLine + referenceLines + wikiLines + importLines + dependentLines + usageLines + (value.hint ? `\n${value.hint}` : '') }]
+        return [{ type: 'text', text: [...lines, ...knowledgeLines].join('\n') + tail + knowledgeTail + memoryLine + hybridLine + localeLine + referenceLines + wikiLines + importLines + dependentLines + usageLines + callGraphLines + (value.hint ? `\n${value.hint}` : '') }]
       },
     },
     async execute(args, _exec) {
@@ -458,7 +531,7 @@ export function repowikiCardsTool(ctx) {
       const offset = typeof args.offset === 'number' && Number.isFinite(args.offset)
         ? Math.max(0, Math.floor(args.offset))
         : 0
-      const { matches, total, truncated } = target === 'docs'
+      let { matches, total, truncated } = target === 'docs'
         ? { matches: [], total: 0, truncated: false }
         : searchIndex(index, {
           query: typeof args.query === 'string' ? args.query : undefined,
@@ -488,6 +561,34 @@ export function repowikiCardsTool(ctx) {
       const readAccepted = async () => {
         if (!acceptedEntries) acceptedEntries = await listMemory(fs, root, locale, 'accepted', true)
         return acceptedEntries
+      }
+
+      // 混合检索：用知识正文/路径/模块给已有符号命中做 BM25 重排（不扩大召回）
+      let hybridUsed = false
+      if (args.hybrid === true && target !== 'docs' && query) {
+        const [cardDocs, wikiDocs, memoryEntries] = await Promise.all([
+          readCardDocuments(fs, root, locale),
+          readWikiDocuments(fs, root, locale),
+          readAccepted(),
+        ])
+        const docs = [
+          ...cardDocs.map(doc => ({ path: doc.path, title: doc.title, body: doc.body ?? '' })),
+          ...wikiDocs.map(doc => ({ path: doc.path, title: doc.title, body: doc.body ?? '' })),
+          ...memoryEntries.map(entry => ({ path: entry.path ?? '', title: entry.title, body: entry.body ?? '' })),
+        ]
+        const ranked = rankSymbolsHybrid(index, query, docs, {
+          kind: typeof args.kind === 'string' ? args.kind : undefined,
+          pathPrefix: typeof args.path === 'string' ? args.path : undefined,
+          module: typeof args.module === 'string' ? args.module : undefined,
+          lang: typeof args.lang === 'string' ? args.lang : undefined,
+          exportedOnly: args.exportedOnly === true,
+          limit,
+          offset,
+        })
+        matches = ranked.matches
+        total = ranked.total
+        truncated = ranked.truncated
+        hybridUsed = ranked.hybrid
       }
 
       // 正文检索（BM25）：卡片 + Wiki + 已采信记忆
@@ -554,6 +655,12 @@ export function repowikiCardsTool(ctx) {
         usageResult = await collectSymbolUsages(fs, root, index.edges ?? [], matches, index.files ?? [])
       }
 
+      // 函数级调用图：与 import 级 references 独立，按仓库内唯一定义归因
+      let callGraphResult = null
+      if (args.callGraph === true) {
+        callGraphResult = collectCallGraph(index.calls ?? [], matches)
+      }
+
       // Wiki 引用反查：命中文件被哪些 Wiki 页面/章节引用
       let wikiReferenceResult = null
       let wikiHint = ''
@@ -600,6 +707,7 @@ export function repowikiCardsTool(ctx) {
         localeRequested: requestedLocale,
         localeSource: localeInfo.source,
         target,
+        hybrid: hybridUsed,
         matches,
         total,
         truncated,
@@ -618,6 +726,11 @@ export function repowikiCardsTool(ctx) {
           symbolUsagesSkippedFiles: usageResult.skippedFiles,
           symbolUsagesTruncated: usageResult.truncated,
         } : {}),
+        ...(callGraphResult ? {
+          callGraph: callGraphResult.callGraph,
+          callGraphSkipped: callGraphResult.skipped,
+          callGraphTruncated: callGraphResult.truncated,
+        } : {}),
         ...(wikiReferenceResult
           ? { wikiReferences: wikiReferenceResult.wikiReferences, wikiReferencesTruncated: wikiReferenceResult.truncated }
           : {}),
@@ -627,7 +740,7 @@ export function repowikiCardsTool(ctx) {
       card: 'generic',
       title: 'Search repository knowledge',
       kind: 'search',
-      rawInput: { query: args.query ?? '', kind: args.kind ?? '', path: args.path ?? '', module: args.module ?? '', lang: args.lang ?? '', exportedOnly: args.exportedOnly ?? false, target: args.target ?? 'symbols', includeMemory: args.includeMemory ?? false, references: args.references ?? false, wikiReferences: args.wikiReferences ?? false, imports: args.imports ?? false, dependents: args.dependents ?? false, usages: args.usages ?? false, depth: args.depth ?? 1, locale: args.locale ?? 'auto' },
+      rawInput: { query: args.query ?? '', kind: args.kind ?? '', path: args.path ?? '', module: args.module ?? '', lang: args.lang ?? '', exportedOnly: args.exportedOnly ?? false, target: args.target ?? 'symbols', includeMemory: args.includeMemory ?? false, references: args.references ?? false, wikiReferences: args.wikiReferences ?? false, imports: args.imports ?? false, dependents: args.dependents ?? false, usages: args.usages ?? false, callGraph: args.callGraph ?? false, hybrid: args.hybrid ?? false, depth: args.depth ?? 1, locale: args.locale ?? 'auto' },
     }),
     presentResult: (_args, result) => {
       // 官方渲染词汇：发现型搜索用 card:'search'，按文件分组显示匹配

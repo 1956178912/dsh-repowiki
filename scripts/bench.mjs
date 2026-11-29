@@ -8,6 +8,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { makeFakeFs } from '../test/fake-fs.mjs'
 import { buildIndex } from '../src/indexer.js'
+import { buildCallEdges } from '../src/callgraph.js'
 
 /**
  * 生成合成仓库。
@@ -20,9 +21,13 @@ function makeSyntheticRepo(count) {
     const sub = `src/mod${i % 20}`
     nodefs.mkdirSync(path.join(dir, sub), { recursive: true })
     const body = [
-      `import { helper${(i + 1) % count} } from '../mod${(i + 1) % 20}/f${(i + 1) % count}'`,
+      `import { fn${(i + 1) % count} } from '../mod${(i + 1) % 20}/f${(i + 1) % count}'`,
       `export function fn${i}(input: number) { return input + ${i} }`,
-      `export class C${i} { method() { return ${i} } }`,
+      `export function use${i}() { return fn${(i + 1) % count}(${i}) }`,
+      `export class C${i} {`,
+      `  method() { return this.m${i}() }`,
+      `  m${i}() { return ${i} }`,
+      '}',
       `export const value${i} = ${i}`,
     ].join('\n')
     nodefs.writeFileSync(path.join(dir, sub, `f${i}.ts`), `${body}\n`)
@@ -43,11 +48,55 @@ async function main() {
     const started = process.hrtime.bigint()
     const doc = await buildIndex(fs, dir, { readConcurrency })
     const ms = Number(process.hrtime.bigint() - started) / 1e6
+    // 增量重建：源码 digest 未变且 parserVersion 一致时复用解析结果，
+    // 调用点也随之复用；warm 数字用来验证大规模下的增量路径。
+    const warmStart = process.hrtime.bigint()
+    const warm = await buildIndex(fs, dir, { readConcurrency, previous: doc })
+    const warmMs = Number(process.hrtime.bigint() - warmStart) / 1e6
     const rss = Math.round(process.memoryUsage().rss / 1024 / 1024)
     console.log(`readConcurrency: ${readConcurrency}`)
-    console.log('| files | symbols | edges | duration (ms) | RSS (MiB) |')
-    console.log('|---|---|---|---|---|')
-    console.log(`| ${doc.stats.files} | ${doc.stats.symbols} | ${doc.stats.edges} | ${ms.toFixed(0)} | ${rss} |`)
+    console.log('| files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |')
+    console.log('|---|---|---|---|---|---|---|---|---|---|')
+    console.log(`| ${doc.stats.files} | ${doc.stats.symbols} | ${doc.stats.edges} | ${doc.stats.calls} | ${doc.stats.callsExternal ?? 0} | ${doc.stats.callsUnresolved} | ${doc.stats.callsAmbiguous} | ${ms.toFixed(0)} | ${warmMs.toFixed(0)} | ${rss} |`)
+    if (warm.stats.calls !== doc.stats.calls) {
+      throw new Error(`incremental call graph drift: ${doc.stats.calls} → ${warm.stats.calls}`)
+    }
+
+    // 继承链归因对照：N 个子类各自调用父类方法 speak()（本类无定义），
+    // 只在携带 classInheritance 时才能沿链归因到唯一父类定义。
+    const subclasses = 200
+    const inheritanceFiles = [
+      {
+        path: 'src/base.ts',
+        symbols: [
+          { name: 'Base', kind: 'class', line: 1, endLine: 3, exported: true },
+          { name: 'speak', kind: 'method', line: 2, endLine: 2, exported: true, parent: 'Base' },
+          // 第二个同名方法制造歧义：没有继承链时无法判断 this.speak() 指向谁
+          { name: 'Other', kind: 'class', line: 5, endLine: 7, exported: true },
+          { name: 'speak', kind: 'method', line: 6, endLine: 6, exported: true, parent: 'Other' },
+        ],
+        callSites: [],
+      },
+      ...Array.from({ length: subclasses }, (_, i) => ({
+        path: `src/c${i}.ts`,
+        symbols: [
+          { name: `C${i}`, kind: 'class', line: 1, endLine: 3, exported: true },
+          { name: 'own', kind: 'method', line: 2, endLine: 2, exported: true, parent: `C${i}` },
+        ],
+        callSites: [{ name: 'speak', line: 2, owner: 'own', ownerParent: `C${i}`, receiver: 'this' }],
+        classInheritance: [{ name: `C${i}`, base: 'Base' }],
+      })),
+    ]
+    const inherited = buildCallEdges(inheritanceFiles)
+    const noInheritance = buildCallEdges(inheritanceFiles.map(file => ({ ...file, classInheritance: [] })))
+    console.log(`\ninheritance chain (${subclasses} subclasses calling inherited method):`)
+    console.log('| mode | calls | unresolved | ambiguous |')
+    console.log('|---|---|---|---|')
+    console.log(`| with classInheritance | ${inherited.calls.length} | ${inherited.unresolved} | ${inherited.ambiguous} |`)
+    console.log(`| without | ${noInheritance.calls.length} | ${noInheritance.unresolved} | ${noInheritance.ambiguous} |`)
+    if (inherited.calls.length !== subclasses) {
+      throw new Error(`inheritance attribution failed: ${inherited.calls.length}/${subclasses}`)
+    }
   } finally {
     nodefs.rmSync(dir, { recursive: true, force: true })
   }

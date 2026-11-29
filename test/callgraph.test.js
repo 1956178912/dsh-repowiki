@@ -1,0 +1,485 @@
+/**
+ * 函数级调用图测试：词法提取、唯一定义归因、查询、与文件级 edges 的隔离。
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as nodefs from 'node:fs'
+import * as path from 'node:path'
+import os from 'node:os'
+import { makeFakeFs } from './fake-fs.mjs'
+import { buildIndex } from '../src/indexer.js'
+import { extractSymbols } from '../src/symbols.js'
+import { readIndex } from '../src/assets.js'
+import {
+  extractCallSites, buildCallEdges, callersFor, calleesFor, collectCallGraph,
+  extractClassInheritance, MAX_CALL_SITES_PER_FILE, MAX_CALL_EDGES_PER_QUERY,
+} from '../src/callgraph.js'
+
+/** 构造临时项目目录：相对路径 → 文件内容。 */
+function makeProject(files) {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-callgraph-'))
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel)
+    nodefs.mkdirSync(path.dirname(abs), { recursive: true })
+    nodefs.writeFileSync(abs, content)
+  }
+  return dir
+}
+
+test('extractCallSites：函数内调用点按行归属到最近的函数', () => {
+  const code = [
+    'function alpha() {',
+    '  function inner() {',
+    '    helper()',
+    '  }',
+    '  helper()',
+    '}',
+    'function helper() {}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'))
+  assert.deepEqual(sites.map(s => [s.name, s.line, s.owner]), [
+    ['helper', 3, 'inner'],
+    ['helper', 5, 'alpha'],
+  ], '嵌套函数归属到内层，外层调用归属到外层')
+})
+
+test('extractCallSites：排除注释、字符串与定义行上的签名括号', () => {
+  const code = [
+    '// helper()',
+    'const text = "helper()"',
+    'function alpha() {',
+    '  /* helper() */ helper()',
+    '}',
+    'function helper() {}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'))
+  assert.deepEqual(sites.map(s => [s.name, s.line]), [['helper', 4]], '只剩真实调用点')
+})
+
+test('extractCallSites：Python def 行排除、普通调用被捕获', () => {
+  const code = [
+    'def alpha():',
+    '    beta(1)',
+    '',
+    'def beta(n):',
+    '    return n',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'python'))
+  assert.deepEqual(sites.map(s => [s.name, s.line, s.owner]), [['beta', 2, 'alpha']])
+})
+
+test('extractCallSites：控制流关键字与未知名字保留为站点但由解析阶段过滤', () => {
+  const code = ['function alpha() {', '  if (ready) {}', '  return value', '}', 'function ready() {}'].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'))
+  assert.deepEqual(sites, [], 'if/return 等关键字不作为调用点')
+})
+
+test('extractCallSites：单文件调用点有界', () => {
+  const lines = ['function alpha() {']
+  for (let i = 0; i < MAX_CALL_SITES_PER_FILE + 20; i += 1) lines.push(`  f${i}()`)
+  lines.push('}')
+  const sites = extractCallSites(lines.join('\n'), extractSymbols(lines.join('\n'), 'javascript'))
+  assert.equal(sites.length, MAX_CALL_SITES_PER_FILE)
+})
+
+test('buildCallEdges：本地唯一定义优先、跨文件唯一归因、歧义/未找到不建边', () => {
+  const fn = (name, line, endLine) => ({ name, kind: 'function', line, endLine, exported: true })
+  const files = [
+    {
+      path: 'a.js',
+      symbols: [fn('alpha', 1, 3), fn('beta', 5, 6)],
+      callSites: [{ name: 'beta', line: 2, owner: 'alpha' }, { name: 'missing', line: 3, owner: 'alpha' }],
+    },
+    {
+      path: 'b.js',
+      symbols: [fn('gamma', 1, 3)],
+      callSites: [
+        { name: 'alpha', line: 2, owner: 'gamma' },
+        { name: 'beta', line: 3, owner: 'gamma' },
+      ],
+    },
+    {
+      path: 'c.js',
+      symbols: [fn('beta', 1, 2)],
+      callSites: [],
+    },
+  ]
+  const { calls, ambiguous, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'a.js', fromSymbol: 'alpha', line: 2, to: 'a.js', toSymbol: 'beta' },
+    { from: 'b.js', fromSymbol: 'gamma', line: 2, to: 'a.js', toSymbol: 'alpha' },
+  ], 'a.js 本地 beta 优先；b.js 跨文件 alpha 唯一；b.js 的 beta 歧义不建边')
+  assert.equal(ambiguous, 1)
+  assert.equal(unresolved, 1)
+})
+
+test('callersFor / calleesFor：按符号归因、去重、排序且有界', () => {
+  const calls = [
+    { from: 'b.js', fromSymbol: 'run', line: 2, to: 'a.js', toSymbol: 'alpha' },
+    { from: 'b.js', fromSymbol: 'run', line: 2, to: 'a.js', toSymbol: 'alpha' },
+    { from: 'c.js', fromSymbol: null, line: 9, to: 'a.js', toSymbol: 'alpha' },
+    { from: 'a.js', fromSymbol: 'alpha', line: 3, to: 'a.js', toSymbol: 'beta' },
+  ]
+  assert.deepEqual(callersFor(calls, 'a.js', 'alpha'), [
+    { path: 'b.js', symbol: 'run', line: 2 },
+    { path: 'c.js', symbol: '', line: 9 },
+  ], '去重后按路径/行排序；模块顶层调用者用空串')
+  assert.deepEqual(calleesFor(calls, 'a.js', 'alpha'), [
+    { path: 'a.js', symbol: 'beta', line: 3 },
+  ])
+  assert.deepEqual(calleesFor(calls, 'a.js', 'nope'), [], '未知符号返回空')
+})
+
+test('callersFor：超过上限时截断', () => {
+  const calls = Array.from({ length: MAX_CALL_EDGES_PER_QUERY + 5 }, (_, i) => ({
+    from: `f${i}.js`, fromSymbol: 'caller', line: i + 1, to: 'a.js', toSymbol: 'target',
+  }))
+  assert.equal(callersFor(calls, 'a.js', 'target').length, MAX_CALL_EDGES_PER_QUERY)
+})
+
+test('collectCallGraph：只展开函数/方法符号并按符号上限跳过', () => {
+  const calls = [
+    { from: 'b.js', fromSymbol: 'run', line: 2, to: 'a.js', toSymbol: 'alpha' },
+    { from: 'a.js', fromSymbol: 'alpha', line: 3, to: 'a.js', toSymbol: 'beta' },
+  ]
+  const matches = [
+    {
+      path: 'a.js',
+      symbols: [
+        { name: 'alpha', kind: 'function', line: 1, endLine: 3, exported: true },
+        { name: 'TYPE', kind: 'class', line: 5, endLine: 6, exported: true },
+      ],
+    },
+    { path: 'x.js', symbols: [{ name: 'other', kind: 'function', line: 1, endLine: 2, exported: true }] },
+    { path: 'y.js', symbols: [{ name: 'extra', kind: 'function', line: 1, endLine: 2, exported: true }] },
+  ]
+  const out = collectCallGraph(calls, matches, 2)
+  assert.deepEqual(out.callGraph.map(e => [e.path, e.symbol]), [['a.js', 'alpha'], ['x.js', 'other']])
+  assert.deepEqual(out.callGraph[0].calledBy, [{ path: 'b.js', symbol: 'run', line: 2 }])
+  assert.deepEqual(out.callGraph[0].calls, [{ path: 'a.js', symbol: 'beta', line: 3 }])
+  assert.equal(out.skipped, 1, '超出展开文件上限的符号数被报告（class TYPE 不计入）')
+})
+
+test('端到端：buildIndex 产出独立 calls，且不污染文件级 edges', async () => {
+  const dir = makeProject({
+    'src/a.js': 'export function alpha() { return beta() }\nexport function beta() { return 1 }\n',
+    'src/b.js': "import { alpha } from './a.js'\nexport function run() { return alpha() }\n",
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.ok(doc.calls.some(e => e.from === 'src/b.js' && e.to === 'src/a.js'
+    && e.fromSymbol === 'run' && e.toSymbol === 'alpha' && e.line === 2), '跨文件调用被归因')
+  assert.ok(doc.calls.some(e => e.from === 'src/a.js' && e.to === 'src/a.js'
+    && e.fromSymbol === 'alpha' && e.toSymbol === 'beta'), '同文件调用被归因')
+  assert.equal(doc.stats.calls, doc.calls.length)
+  assert.ok(doc.files.every(f => Array.isArray(f.callSites)), '每文件存调用点供增量复用')
+  assert.ok(!doc.edges.some(e => e.kind === 'calls'), 'calls 不混入 edges')
+  assert.ok(doc.edges.every(e => typeof e.from === 'string' && typeof e.to === 'string'), '既有边结构不变')
+})
+
+test('端到端：增量复用保留 calls（源码 digest 未变且解析器版本一致）', async () => {
+  const dir = makeProject({
+    'src/a.js': 'export function alpha() { return beta() }\nexport function beta() {}\n',
+  })
+  const fs = makeFakeFs(dir)
+  const first = await buildIndex(fs, dir)
+  const second = await buildIndex(fs, dir, { previous: first })
+  assert.equal(second.stats.reused, 1)
+  assert.deepEqual(second.calls, first.calls, '复用调用点后调用边保持一致')
+})
+
+test('extractCallSites：捕获 this/super/类名限定符与调用方所属类 parent', () => {
+  const code = [
+    'class A {',
+    '  foo() { this.bar(); A.helper() }',
+    '  bar() {}',
+    '}',
+    'class B {',
+    '  baz() { super.bar() }',
+    '}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'))
+  const foo = sites.filter(site => site.owner === 'foo')
+  assert.ok(foo.some(site => site.name === 'bar' && site.receiver === 'this' && site.ownerParent === 'A'))
+  assert.ok(foo.some(site => site.name === 'helper' && site.receiver === 'A'))
+  assert.ok(sites.some(site => site.name === 'bar' && site.receiver === 'super' && site.ownerParent === 'B'))
+})
+
+test('buildCallEdges：类名限定符把跨文件同名方法收窄到该类', () => {
+  const method = (parent, line) => ({ name: 'bar', kind: 'method', line, endLine: line, exported: true, parent })
+  const files = [
+    {
+      path: 'app.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'bar', line: 2, owner: 'run', ownerParent: '', receiver: 'Other' }],
+    },
+    { path: 'base.js', symbols: [method('Base', 1)], callSites: [] },
+    { path: 'other.js', symbols: [method('Other', 1)], callSites: [] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'app.js', fromSymbol: 'run', line: 2, to: 'other.js', toSymbol: 'bar' },
+  ], 'receiver=Other 命中 parent=Other 的唯一候选')
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：收窄无果时保持歧义，不误归因', () => {
+  const method = (parent, line) => ({ name: 'bar', kind: 'method', line, endLine: line, exported: true, parent })
+  const files = [
+    {
+      path: 'app.js',
+      symbols: [{ name: 'foo', kind: 'method', line: 1, endLine: 3, exported: true, parent: 'Unknown' }],
+      callSites: [{ name: 'bar', line: 2, owner: 'foo', ownerParent: 'Unknown', receiver: 'this' }],
+    },
+    { path: 'base.js', symbols: [method('Base', 1)], callSites: [] },
+    { path: 'other.js', symbols: [method('Other', 1)], callSites: [] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [], '没有 parent=Unknown 的候选，保持歧义不建边')
+  assert.equal(ambiguous, 1)
+})
+
+test('旧索引读取：内存补齐空 calls 与 callSites', async () => {
+  const dir = makeProject({})
+  const asset = path.join(dir, '.dsh-repowiki')
+  nodefs.mkdirSync(asset, { recursive: true })
+  nodefs.writeFileSync(path.join(asset, 'index.json'), JSON.stringify({
+    schemaVersion: 6,
+    files: [{ path: 'a.js', lang: 'javascript', symbols: [], imports: [], lines: 1, digest: 'x' }],
+    edges: [],
+    stats: { files: 1, symbols: 0, edges: 0 },
+  }))
+  const doc = await readIndex(makeFakeFs(dir), dir)
+  assert.ok(doc, 'v6 索引仍可读')
+  assert.deepEqual(doc.calls, [])
+  assert.deepEqual(doc.files[0].callSites, [])
+})
+
+test('extractCallSites：从 new 赋值与类型标注推断 receiver 类型', () => {
+  const code = [
+    'function run() {',
+    '  const svc = new Service()',
+    '  let repo: Repository = makeRepo()',
+    '  svc.save()',
+    '  repo.find()',
+    '}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'))
+  const save = sites.find(site => site.name === 'save')
+  assert.ok(save, '捕获 svc.save()')
+  assert.equal(save.receiver, 'svc')
+  assert.equal(save.receiverType, 'Service', 'new 赋值推断出类型')
+  const find = sites.find(site => site.name === 'find')
+  assert.equal(find.receiverType, 'Repository', '类型标注推断出类型')
+})
+
+test('buildCallEdges：变量名 receiver 经 new 推断类型后收窄跨文件同名方法', () => {
+  const method = (parent, line) => ({ name: 'save', kind: 'method', line, endLine: line, exported: true, parent })
+  const files = [
+    {
+      path: 'app.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4, exported: true }],
+      callSites: [{ name: 'save', line: 4, owner: 'run', ownerParent: '', receiver: 'svc', receiverType: 'Service' }],
+    },
+    { path: 'service.js', symbols: [method('Service', 1)], callSites: [] },
+    { path: 'repo.js', symbols: [method('Repository', 1)], callSites: [] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'app.js', fromSymbol: 'run', line: 4, to: 'service.js', toSymbol: 'save' },
+  ], 'svc 推断为 Service，收窄到 service.js#save')
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：已知外部 API 与真正的未解析分开计数', () => {
+  const files = [{
+    path: 'app.js',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 8, exported: true }],
+    callSites: [
+      { name: 'max', line: 2, owner: 'run', ownerParent: '', receiver: 'Math' },
+      { name: 'join', line: 3, owner: 'run', ownerParent: '', receiver: 'path' },
+      { name: 'map', line: 4, owner: 'run', ownerParent: '', receiver: 'items' },
+      { name: 'Number', line: 5, owner: 'run', ownerParent: '', receiver: '' },
+      { name: 'totallyUnknown', line: 6, owner: 'run', ownerParent: '', receiver: '' },
+    ],
+  }]
+  const { calls, external, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [])
+  assert.equal(external, 4, 'Math/path/内置原型方法/全局构造器分流为外部')
+  assert.equal(unresolved, 1, '只有真正未知的名字计入未解析')
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：本仓库同名函数不被外部白名单误标', () => {
+  const files = [
+    {
+      path: 'app.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'get', line: 2, owner: 'run', ownerParent: '', receiver: '' }],
+    },
+    {
+      path: 'util.js',
+      symbols: [{ name: 'get', kind: 'function', line: 1, endLine: 2, exported: true }],
+      callSites: [],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.equal(calls.length, 1, '本仓库 get 正常建边')
+  assert.equal(external, 0, '命中仓库定义时不套用外部白名单')
+})
+
+test('extractClassInheritance：只取高置信 extends / Python 基类声明', () => {
+  const code = [
+    'class Dog extends Animal {}',
+    'class Cat(Animal):',
+    '  pass',
+    '// class Fake extends Ghost {}',
+    'const note = "class Fake2 extends Ghost2"',
+    'interface I extends J {}',
+  ].join('\n')
+  assert.deepEqual(extractClassInheritance(code), [
+    { name: 'Dog', base: 'Animal' },
+    { name: 'Cat', base: 'Animal' },
+  ], '注释、字符串与 interface 不产生类继承声明')
+})
+
+test('buildCallEdges：this.method 在本类无定义时沿父类链归因', () => {
+  const method = (parent, line, name = 'speak') => ({
+    name, kind: 'method', line, endLine: line, exported: true, parent,
+  })
+  const files = [
+    {
+      path: 'dog.js',
+      symbols: [
+        { name: 'Dog', kind: 'class', line: 1, endLine: 3, exported: true },
+        { name: 'bark', kind: 'method', line: 2, endLine: 2, exported: true, parent: 'Dog' },
+      ],
+      callSites: [{ name: 'speak', line: 2, owner: 'bark', ownerParent: 'Dog', receiver: 'this' }],
+      classInheritance: [{ name: 'Dog', base: 'Animal' }],
+    },
+    {
+      path: 'animal.js',
+      symbols: [{ name: 'Animal', kind: 'class', line: 1, endLine: 2, exported: true }, method('Animal', 2)],
+      callSites: [],
+    },
+    { path: 'other.js', symbols: [method('Other', 1)], callSites: [] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'dog.js', fromSymbol: 'bark', line: 2, to: 'animal.js', toSymbol: 'speak' },
+  ], '沿 Dog → Animal 找到唯一 speak 定义')
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：super.method 跳过自身类从父类开始', () => {
+  const speak = (parent, line) => ({ name: 'speak', kind: 'method', line, endLine: line, exported: true, parent })
+  const files = [
+    {
+      path: 'dog.js',
+      symbols: [
+        { name: 'Dog', kind: 'class', line: 1, endLine: 3, exported: true },
+        speak('Dog', 2),
+      ],
+      callSites: [{ name: 'speak', line: 2, owner: 'speak', ownerParent: 'Dog', receiver: 'super' }],
+      classInheritance: [{ name: 'Dog', base: 'Animal' }],
+    },
+    {
+      path: 'animal.js',
+      symbols: [{ name: 'Animal', kind: 'class', line: 1, endLine: 3, exported: true }, speak('Animal', 2)],
+      callSites: [],
+    },
+  ]
+  const { calls } = buildCallEdges(files)
+  assert.ok(calls.some(edge => edge.from === 'dog.js' && edge.to === 'animal.js'),
+    'super.speak() 归因到父类而非自身')
+})
+
+test('buildCallEdges：继承关系歧义时不沿链猜测', () => {
+  const speak = (parent) => ({ name: 'speak', kind: 'method', line: 1, endLine: 1, exported: true, parent })
+  const files = [
+    {
+      path: 'dog.js',
+      symbols: [{ name: 'Dog', kind: 'class', line: 1, endLine: 2, exported: true }],
+      callSites: [{ name: 'speak', line: 2, owner: null, ownerParent: 'Dog', receiver: 'this' }],
+      classInheritance: [{ name: 'Dog', base: 'Animal' }, { name: 'Dog', base: 'Pet' }],
+    },
+    { path: 'animal.js', symbols: [speak('Animal')], callSites: [] },
+    { path: 'pet.js', symbols: [speak('Pet')], callSites: [] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [], '同名类多条继承声明：不猜父类')
+  assert.equal(ambiguous, 1)
+})
+
+test('extractClassInheritance：C#/Kotlin/Swift 冒号语法与接口/协议排除', () => {
+  const cs = [
+    'public class Dog : Animal, IFoo {',
+    '  public void Bark() {}',
+    '}',
+    'public class Cat : IFoo {}',
+  ].join('\n')
+  assert.deepEqual(extractClassInheritance(cs, 'csharp'), [
+    { name: 'Dog', base: 'Animal' },
+  ], 'C# 只取第一个非 I 前缀基础项')
+
+  const kotlin = [
+    'open class Dog : Animal() {',
+    'class Cat : Runnable {',
+  ].join('\n')
+  assert.deepEqual(extractClassInheritance(kotlin, 'kotlin'), [
+    { name: 'Dog', base: 'Animal' },
+  ], 'Kotlin 只取带构造括号的基类，接口无括号')
+
+  const swift = [
+    'public final class UserService: Repository {',
+    'class A: CustomDelegate {}',
+    'protocol P: AnyObject {}',
+  ].join('\n')
+  assert.deepEqual(extractClassInheritance(swift, 'swift'), [
+    { name: 'UserService', base: 'Repository' },
+  ], 'Swift 只取 class/actor 且排除协议后缀')
+})
+
+test('buildCallEdges：基类没有本地 class 定义时不进入继承图', () => {
+  const speak = (parent, line) => ({ name: 'speak', kind: 'method', line, endLine: line, exported: true, parent })
+  const files = [
+    {
+      path: 'app.js',
+      symbols: [{ name: 'Dog', kind: 'class', line: 1, endLine: 2, exported: true }],
+      callSites: [{ name: 'speak', line: 2, owner: null, ownerParent: 'Dog', receiver: 'this' }],
+      classInheritance: [{ name: 'Dog', base: 'ExternalBase' }],
+    },
+    {
+      path: 'ext.js',
+      symbols: [speak('ExternalBase', 1), speak('Other', 3)],
+      callSites: [],
+    },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [], '外部基类没有本地 class 定义，不据此收窄')
+  assert.equal(ambiguous, 1)
+})
+
+test('buildCallEdges：Python/Ruby 的 self.method 沿继承链归因', () => {
+  const speak = (parent, line) => ({ name: 'speak', kind: 'method', line, endLine: line, exported: false, parent })
+  const files = [
+    {
+      path: 'dog.py',
+      symbols: [
+        { name: 'Dog', kind: 'class', line: 1, endLine: 3, exported: false },
+        { name: 'bark', kind: 'method', line: 2, endLine: 2, exported: false, parent: 'Dog' },
+      ],
+      callSites: [{ name: 'speak', line: 2, owner: 'bark', ownerParent: 'Dog', receiver: 'self' }],
+      classInheritance: [{ name: 'Dog', base: 'Animal' }],
+    },
+    {
+      path: 'animal.py',
+      symbols: [{ name: 'Animal', kind: 'class', line: 1, endLine: 3, exported: false }, speak('Animal', 2)],
+      callSites: [],
+    },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.ok(calls.some(edge => edge.from === 'dog.py' && edge.to === 'animal.py'),
+    'self.speak() 沿 Dog → Animal 归因')
+  assert.equal(ambiguous, 0)
+})

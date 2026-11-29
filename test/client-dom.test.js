@@ -484,3 +484,74 @@ test('DOM 集成：架构基线漂移提示（新增循环/架构分/上限）',
   const { container: without } = await mountLoaded({ Page, wf: makeWf({}) })
   assert.ok(!without.textContent.includes('baselineLabel'), '无基线文件时不渲染该行')
 })
+
+test('DOM 集成：函数级调用图区段与真实 click 深链', async () => {
+  const card = (path, title, digest) => [
+    '---',
+    JSON.stringify({ schemaVersion: 1, path, lang: 'javascript', locale: 'en', title, tags: [],
+      manuallyEdited: false, sourceDigest: digest, generatedAt: 'now' }),
+    '---', `# ${title}\n`,
+  ].join('\n')
+  const files = {
+    '.dsh-repowiki/index.json': JSON.stringify({
+      schemaVersion: 7, generatedAt: 'now',
+      stats: { files: 2, symbols: 2, edges: 0, calls: 2 },
+      stack: { technologies: [] }, modules: [],
+      files: [
+        { path: 'a.js', lang: 'javascript', digest: 'a', symbols: [{ name: 'x', kind: 'function', line: 1, endLine: 1, exported: true }], imports: [] },
+        { path: 'b.js', lang: 'javascript', digest: 'b', symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 1, exported: true }], imports: [] },
+      ],
+      edges: [],
+      calls: [
+        { from: 'b.js', fromSymbol: 'run', line: 2, to: 'a.js', toSymbol: 'x' },
+        { from: 'a.js', fromSymbol: 'x', line: 3, to: 'b.js', toSymbol: 'run' },
+      ],
+    }),
+    '.dsh-repowiki/knowledge/en/a.md': card('a.js', 'A 卡片', 'a'),
+    '.dsh-repowiki/knowledge/en/b.md': card('b.js', 'B 卡片', 'b'),
+  }
+  const dirs = new Set(['.dsh-repowiki/knowledge', '.dsh-repowiki/knowledge/en'])
+  const wf = {
+    async read(_sid, rel, range) {
+      const text = files[rel]
+      if (text === undefined) return { ok: false, error: { code: 'workspace-file/not-found', message: 'not found' } }
+      const lines = text.split('\n')
+      const offset = range?.offset ?? 1
+      const slice = lines.slice(offset - 1, offset - 1 + 5000)
+      return { ok: true, value: { text: slice.join('\n'), lines: slice.length, offset, eof: true } }
+    },
+    async list(_sid, rel) {
+      if (rel !== '.dsh-repowiki' && !dirs.has(rel)) {
+        return { ok: false, error: { code: 'workspace-file/not-found', message: 'not found' } }
+      }
+      const names = new Set()
+      for (const d of dirs) if (d.startsWith(`${rel}/`)) names.add(d.slice(rel.length + 1).split('/')[0])
+      for (const f of Object.keys(files)) if (f.startsWith(`${rel}/`)) names.add(f.slice(rel.length + 1).split('/')[0])
+      return { ok: true, value: { path: rel, entries: [...names].map(name => ({
+        name, type: files[`${rel}/${name}`] !== undefined ? 'file' : 'directory',
+      })), truncated: false } }
+    },
+  }
+  const { container } = await mountLoaded({ Page, wf })
+  const tile = cardTilesOf(container).find(b => b.getAttribute('aria-label') === 'A 卡片')
+  assert.ok(tile, '应渲染 A 卡片')
+  await act(async () => {
+    tile.click()
+    await new Promise((r) => setTimeout(r, 30))
+  })
+  const region = container.querySelector('[role="region"]')
+  const text = region?.textContent ?? ''
+  assert.ok(text.includes('detailCalledBy'), '展示调用方区段')
+  assert.ok(text.includes('detailCalls'), '展示被调区段')
+  assert.ok(text.includes('run → x'), '展示调用方函数与目标符号')
+
+  const link = [...(region?.querySelectorAll('button') ?? [])]
+    .find(b => (b.textContent ?? '').includes('b.js:L2'))
+  assert.ok(link, '调用方文件 chip 存在')
+  await act(async () => {
+    link.click()
+    await new Promise((r) => setTimeout(r, 30))
+  })
+  const after = container.querySelector('[role="region"]')?.textContent ?? ''
+  assert.ok(after.includes('B 卡片'), '点击调用方 chip 跳转到其文件详情')
+})
