@@ -20,8 +20,9 @@
  *   导入与多来源再导出没有本地绑定证据，不参与收窄。
  * - 注释与字符串被遮蔽；定义行上的签名括号被排除。Python 关键字（`in`/
  *   `is`/`not` 等）后的括号不是调用；按语言过滤，不影响 JS 同名合法函数。
- * - 已知外部 API 分流按语言匹配：Python 内置函数与标准库/fixture receiver
- *   只在仓库无同名定义时计为 external，不建边也不假装覆盖。
+ * - 已知外部 API 分流按语言匹配：Python 内置函数、内置/标准库方法与
+ *   标准库/fixture receiver 只在仓库无同名定义时计为 external，不建边也
+ *   不假装覆盖。
  * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
  *   它调用了谁"，而非完备的静态调用分析。
  */
@@ -115,6 +116,32 @@ const PYTHON_MODULE_RECEIVERS = new Set([
   'signal', 'socket', 'sqlite3', 'statistics', 'string', 'struct', 'subprocess',
   'sys', 'tarfile', 'tempfile', 'textwrap', 'threading', 'time', 'traceback',
   'types', 'typing', 'unittest', 'urllib', 'uuid', 'warnings', 'xml', 'zipfile',
+])
+
+/**
+ * Python 内置/标准库/测试框架方法名：真实仓库中 `lines.append()`、
+ * `path.write_text()`、`pytest.mark.parametrize()` 等调用点占未解析的大头，
+ * 但它们不可能指向本仓库定义。只在仓库**没有任何同名定义**时归入 external，
+ * 与既有的 JS 原型方法白名单同样保守：本地定义的同名方法绝不误标。
+ */
+const PYTHON_BUILTIN_METHODS = new Set([
+  // 容器与序列
+  'append', 'extend', 'insert', 'remove', 'pop', 'clear', 'copy', 'count',
+  'index', 'reverse', 'sort', 'setdefault', 'popitem', 'fromkeys',
+  // 字符串/字节
+  'strip', 'lstrip', 'rstrip', 'join', 'split', 'splitlines', 'startswith',
+  'endswith', 'replace', 'find', 'rfind', 'lower', 'upper', 'casefold',
+  'title', 'capitalize', 'encode', 'decode', 'isdigit', 'isalpha',
+  'isalnum', 'isspace', 'zfill', 'center', 'ljust', 'rjust', 'partition',
+  'rpartition', 'translate', 'removeprefix', 'removesuffix',
+  // pathlib / 文件与哈希
+  'write_text', 'read_text', 'write_bytes', 'read_bytes', 'exists',
+  'is_file', 'is_dir', 'resolve', 'rglob', 'glob', 'iterdir', 'mkdir',
+  'rmdir', 'unlink', 'rename', 'as_posix', 'relative_to', 'with_suffix',
+  'with_name', 'hexdigest', 'digest',
+  // argparse / pytest / unittest / signal 等框架 API
+  'add_argument', 'parametrize', 'assertEqual', 'MagicMock', 'CliRunner',
+  'patch', 'killpg', 'getpgid',
 ])
 
 /**
@@ -397,11 +424,13 @@ function narrowByParent(candidates, site, inheritance) {
  * @param {string} [lang] - 语言 id；python 时启用 Python 白名单。
  * @returns {boolean} 是否为已知外部调用。
  */
-function isExternalCall(site, lang = '') {
+export function isExternalCall(site, lang = '') {
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
   if (lang === 'python') {
     if (receiver && PYTHON_MODULE_RECEIVERS.has(receiver)) return true
     if (!receiver && PYTHON_BUILTINS.has(site.name)) return true
+    // 内置方法既可能带 receiver（lines.append）也可能 bare（导入的 patch）
+    if (PYTHON_BUILTIN_METHODS.has(site.name)) return true
   }
   if (receiver && EXTERNAL_RECEIVERS.has(receiver)) return true
   if (!receiver && EXTERNAL_GLOBALS.has(site.name)) return true

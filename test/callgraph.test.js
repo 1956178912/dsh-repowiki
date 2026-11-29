@@ -640,8 +640,8 @@ test('buildCallEdges：Python 模块 receiver 算外部，局部变量不算', (
     ],
   }]
   const { external, unresolved } = buildCallEdges(files)
-  assert.equal(external, 2, 'json/monkeypatch 是已知外部')
-  assert.equal(unresolved, 2, 'lines 是局部变量，custom/append 都不猜')
+  assert.equal(external, 3, 'json/monkeypatch 是已知外部，append 是 Python 内置方法')
+  assert.equal(unresolved, 1, 'lines 是局部变量，custom 不猜')
 })
 
 test('buildCallEdges：仓库定义同名 Python 内置名时不误标 external', () => {
@@ -736,4 +736,57 @@ test('buildCallEdges：barrel 多来源再导出不猜测', () => {
   const { calls, ambiguous } = buildCallEdges(files, edges)
   assert.deepEqual(calls, [], '两个来源同名导出，保持歧义不建边')
   assert.equal(ambiguous, 1)
+})
+
+test('buildCallEdges：Python 内置方法按语言归入 external', () => {
+  const files = [{
+    path: 'task.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 5 }],
+    callSites: [
+      { name: 'append', line: 2, owner: 'run', receiver: 'items' },
+      { name: 'write_text', line: 3, owner: 'run', receiver: 'target' },
+      { name: 'patch', line: 4, owner: 'run' },
+      { name: 'rglob', line: 5, owner: 'run', receiver: 'root' },
+    ],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [], '外部方法不建边')
+  assert.equal(external, 4)
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：Python 内置方法遇到同名本地定义时仍按本地归因', () => {
+  const files = [
+    {
+      path: 'helper.py',
+      lang: 'python',
+      symbols: [{ name: 'append', kind: 'function', line: 1, endLine: 2 }],
+      callSites: [],
+    },
+    {
+      path: 'task.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'append', line: 2, owner: 'run', receiver: 'items' }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'task.py', fromSymbol: 'run', line: 2, to: 'helper.py', toSymbol: 'append' },
+  ], '仓库定义了 append 就不再是外部 API')
+  assert.equal(external, 0)
+})
+
+test('buildCallEdges：JS 中的 rglob 不套用 Python 方法白名单', () => {
+  const files = [{
+    path: 'task.js',
+    lang: 'javascript',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+    callSites: [{ name: 'rglob', line: 2, owner: 'run', receiver: 'root' }],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [])
+  assert.equal(external, 0)
+  assert.equal(unresolved, 1)
 })

@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.290.0] - 2026-11-29
+
+- **Python 内置方法分流**：`callsExternal` 现在也识别 Python 容器/字符串/
+  pathlib 方法与常见框架 API（`append`/`strip`/`write_text`/`add_argument`/
+  `parametrize`/`MagicMock` 等）。"无同名定义"守卫不变——仓库若定义了
+  `append` 仍按本地归因；其他语言不受影响。`isExternalCall` 导出供分析与
+  基准复用；解析器 v38 重算派生调用统计。
+- **实测收益**：`callsUnresolved` AITester 18,071 → 8,460、
+  skillspector 4,824 → 3,034；`callsExternal` 分别 26,320 → 35,931 与
+  4,458 → 6,248。本仓库为 JavaScript，统计基本不变。
+- **测试**：897 例通过（LANG=en）；新增 3 例覆盖方法分流、本地定义守卫与
+  JS 非回归；合成基准混合内置函数/模块 receiver/方法，200/200 归入 external。
+
 ## [0.289.0] - 2026-11-29
 
 - **状态与面板披露调用覆盖**：`repowiki-status` 新增 `index.callGraph`

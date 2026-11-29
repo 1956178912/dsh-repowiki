@@ -136,18 +136,22 @@ async function main() {
       throw new Error(`import attribution failed: ${withImports.calls.length}/${aliasedCalls}`)
     }
 
-    // Python 外部调用分流：内置函数与标准库 receiver 不应留在 unresolved
+    // Python 外部调用分流：内置函数、标准库 receiver 与内置方法都不应留在 unresolved
     const pyCalls = 200
     const pyFiles = [{
       path: 'src/task.py',
       lang: 'python',
       symbols: [{ name: 'run', kind: 'function', line: 1, endLine: pyCalls + 2 }],
-      callSites: Array.from({ length: pyCalls }, (_, i) => i % 2
-        ? { name: 'len', line: i + 2, owner: 'run' }
-        : { name: 'dumps', line: i + 2, owner: 'run', receiver: 'json' }),
+      callSites: Array.from({ length: pyCalls }, (_, i) => {
+        const line = i + 2
+        if (i % 4 === 0) return { name: 'len', line, owner: 'run' }
+        if (i % 4 === 1) return { name: 'append', line, owner: 'run', receiver: 'items' }
+        if (i % 4 === 2) return { name: 'dumps', line, owner: 'run', receiver: 'json' }
+        return { name: 'write_text', line, owner: 'run', receiver: 'target' }
+      }),
     }]
     const python = buildCallEdges(pyFiles)
-    console.log(`\npython external split (${pyCalls} builtin/module calls):`)
+    console.log(`\npython external split (${pyCalls} builtin/module/method calls):`)
     console.log('| external | unresolved | ambiguous |')
     console.log('|---|---|---|')
     console.log(`| ${python.external} | ${python.unresolved} | ${python.ambiguous} |`)

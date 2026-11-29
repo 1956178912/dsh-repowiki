@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.290.0] - 2026-11-29
+
+### Added
+
+- **Python built-in method split**: `callsExternal` now also recognises Python
+  container/string/pathlib methods and common framework APIs (`append`,
+  `strip`, `write_text`, `add_argument`, `parametrize`, `MagicMock`, …). The
+  "no local definition with that name" guard is unchanged, so a repository
+  that defines `append` keeps attributing calls to it; other languages are
+  unaffected. `isExternalCall` is exported for analysis/benchmark reuse.
+  Parser v38 re-computes derived call statistics.
+- **Measured gain**: `callsUnresolved` drops 18,071 → 8,460 (AITester) and
+  4,824 → 3,034 (skillspector); `callsExternal` rises 26,320 → 35,931 and
+  4,458 → 6,248. This JavaScript repository is unchanged.
+
+### Tests
+
+- 897 cases pass (LANG=en); 3 new cases cover method classification, the
+  local-definition guard and JS non-regression. The synthetic benchmark now
+  mixes builtins, module receivers and methods (200/200 external, 0 unresolved).
+
 ## [0.289.0] - 2026-11-29
 
 ### Added
