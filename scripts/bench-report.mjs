@@ -1,0 +1,136 @@
+/**
+ * 调用图累计基准报告（dev-only，零依赖）：复用 bench.mjs 与 bench-real.mjs
+ * 的输出，结合 docs/checkpoints 记录的历史里程碑，生成一份可复现的
+ * docs/benchmarks-callgraph.md。
+ *
+ * 用法：node scripts/bench-report.mjs [真实仓库目录 ...]
+ * 不传目录时只索引当前仓库。报告不含时间戳；耗时与本机 I/O 相关，逐次
+ * 运行会有波动，结论应看计数而非毫秒数。
+ */
+
+import { spawnSync } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import * as path from 'node:path'
+import { INDEX_PARSER_VERSION } from '../src/schema.js'
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+
+/**
+ * 从基准输出中提取「说明行 + 紧随其后的 Markdown 表格」块。
+ * @param {string} output - 基准脚本 stdout。
+ * @returns {Array<{title:string, lines:string[]}>} 有序块。
+ */
+export function collectBlocks(output) {
+  const blocks = []
+  let title = ''
+  let lines = []
+  for (const line of String(output).split('\n')) {
+    if (line.startsWith('|')) {
+      lines.push(line)
+      continue
+    }
+    if (lines.length > 0) {
+      blocks.push({ title: title.trim(), lines })
+      lines = []
+      title = ''
+    }
+    if (line.trim() && !line.startsWith('>')) title = line.trim()
+  }
+  if (lines.length > 0) blocks.push({ title: title.trim(), lines })
+  return blocks
+}
+
+/** 历史里程碑（来自 docs/checkpoints，跨版本/跨机器，仅作趋势参考）。 */
+export const HISTORY = [
+  ['v0.285.0', '多语言继承 + 真实仓库基准', '40,964', '10,140', '8,283', '668'],
+  ['v0.286.0', '导入绑定感知归因', '40,550', '9,980', '8,279', '632'],
+  ['v0.287.0', 'Python 内置/模块分流', '18,073', '10,003', '4,824', '632'],
+  ['v0.288.0', 'barrel 唯一来源归因', '18,071', '9,996', '4,824', '632'],
+  ['v0.289.0', '状态与面板披露', '18,071', '9,996', '4,824', '632'],
+  ['v0.290.0', 'Python 内置方法分流', '8,460', '9,996', '3,034', '632'],
+  ['v0.291.0', '全符号守卫 + 标准库类型', '7,050', '9,996', '2,779', '632'],
+]
+
+/**
+ * 组装报告正文。
+ * @param {{version:string, parserVersion:number, repos:string[],
+ *   synthetic:string, real:string}} input - 版本、目录与两组基准输出。
+ * @returns {string} Markdown 报告。
+ */
+export function buildReport({ version, parserVersion, repos, synthetic, real }) {
+  const syntheticBlocks = collectBlocks(synthetic)
+  const realBlocks = collectBlocks(real)
+  const renderBlocks = blocks => blocks.map(block => [
+    ...(block.title ? [`### ${block.title}`, ''] : []),
+    ...block.lines,
+    '',
+  ].join('\n')).join('\n')
+  return [
+    '# 调用图基准报告',
+    '',
+    `- 版本：v${version}（索引 schema v8，解析器 v${parserVersion}）`,
+    `- 生成命令：\`node scripts/bench-report.mjs ${repos.join(' ')}\`（或 \`npm run bench:report -- <目录 ...>\`）`,
+    '- 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。',
+    '',
+    '## 历史里程碑（趋势参考）',
+    '',
+    '下表数字来自各阶段检查点，跨越不同版本与运行时刻，仅用于观察趋势；',
+    '严格对比请使用下方"当前复测"的同一轮输出。',
+    '',
+    '| 版本 | 变更 | AITester unresolved | AITester ambiguous | skillspector unresolved | skillspector ambiguous |',
+    '|---|---|---|---|---|---|',
+    ...HISTORY.map(row => `| ${row.join(' | ')} |`),
+    '',
+    '## 当前合成基准',
+    '',
+    '由 `node scripts/bench.mjs 1000` 生成：前四个场景分别验证继承链、',
+    '导入绑定、Python 外部分流与 barrel 再导出归因。',
+    '',
+    renderBlocks(syntheticBlocks),
+    '## 当前真实仓库基准',
+    '',
+    `索引目录：${repos.map(repo => `\`${repo}\``).join('、')}。`,
+    '三组对照分别为完整归因、清空继承声明与不提供导入绑定；',
+    'calls 受全库 20,000 上限约束，不能据此判断收益。',
+    '',
+    renderBlocks(realBlocks),
+    '## 语义边界',
+    '',
+    '- 调用图是精度优先的词法归因，不是完整 AST/类型分析；多候选不建边。',
+    '- external 只表示已知外部 API，不代表"已确认无调用"；unresolved 才是真实召回缺口。',
+    '- 真实仓库索引耗时包含本机 I/O，跨机器数字不可直接比较。',
+    '',
+  ].join('\n')
+}
+
+/**
+ * 直接入口。
+ * @returns {void}
+ */
+function main() {
+  const repos = process.argv.slice(2)
+  const targets = repos.length > 0 ? repos : [process.cwd()]
+  const run = (script, args) => {
+    const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], {
+      cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+    })
+    if (result.status !== 0) {
+      throw new Error(`${script} failed: ${result.stderr ?? result.stdout ?? 'unknown error'}`)
+    }
+    return result.stdout
+  }
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  const report = buildReport({
+    version: pkg.version,
+    parserVersion: INDEX_PARSER_VERSION,
+    repos: targets,
+    synthetic: run('bench.mjs', ['1000']),
+    real: run('bench-real.mjs', targets),
+  })
+  const out = path.join(ROOT, 'docs', 'benchmarks-callgraph.md')
+  writeFileSync(out, report)
+  console.log(`wrote ${out}`)
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()

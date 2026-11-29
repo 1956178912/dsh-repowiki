@@ -5,6 +5,18 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.292.0] - 2026-11-29
+
+### Added
+
+- **Reproducible call-graph benchmark report**: `npm run bench:report -- <dirs>`
+  runs the existing synthetic and real-repo benchmarks and writes
+  `docs/benchmarks-callgraph.md` with the v0.285–v0.291 milestone trend plus
+  the current run's tables. No timestamps; timings are explicitly marked as
+  machine-dependent. Dev-only, no runtime/schema/parser change.
+- **Report unit tests**: block extraction and report structure are covered by
+  two new cases.
+
 ## [0.291.0] - 2026-11-29
 
 ### Fixed

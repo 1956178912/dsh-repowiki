@@ -1,5 +1,9 @@
 # 性能基准
 
+函数级调用图的累计演进与真实仓库对照见
+[`docs/benchmarks-callgraph.md`](benchmarks-callgraph.md)，由
+`npm run bench:report -- <目录 ...>` 生成。
+
 ## 方法
 
 `scripts/bench.mjs` 生成合成 TypeScript 仓库（每文件 4 个符号 + 1 条 import），
