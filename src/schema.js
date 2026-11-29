@@ -93,8 +93,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
  *       同名候选；解析规则未变，但派生调用边语义变化，旧缓存需重算。
  *  v36：Python 调用点排除关键字伪调用（`in`/`is`/`not` 等），外部调用分流
  *       按语言匹配内置函数与标准库/fixture receiver；旧的 callSites 缓存
- *       需重提取与重分类。 */
-export const INDEX_PARSER_VERSION = 36
+ *       需重提取与重分类。
+ *  v37：导入绑定感知归因沿再导出链解析唯一来源；解析规则未变，但派生
+ *       调用边语义变化，旧缓存需重算。 */
+export const INDEX_PARSER_VERSION = 37
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

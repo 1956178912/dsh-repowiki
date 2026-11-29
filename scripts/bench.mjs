@@ -154,6 +154,34 @@ async function main() {
     if (python.external !== pyCalls || python.unresolved !== 0) {
       throw new Error(`python external split failed: ${python.external}/${pyCalls}, unresolved ${python.unresolved}`)
     }
+
+    // Barrel 再导出对照：别名调用经唯一 barrel 来源归因，两个同名定义制造歧义
+    const barrelCalls = 200
+    const shared = path => ({ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true, path })
+    const barrelFiles = [
+      { path: 'src/impl.ts', symbols: [shared('impl')], callSites: [] },
+      { path: 'src/decoy.ts', symbols: [shared('decoy')], callSites: [] },
+      { path: 'src/barrel.ts', symbols: [], callSites: [] },
+      {
+        path: 'src/use.ts',
+        symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 220, exported: true }],
+        callSites: Array.from({ length: barrelCalls }, (_, i) => ({ name: 'local', line: i + 2, owner: 'run' })),
+      },
+    ]
+    const barrelEdges = [
+      { from: 'src/barrel.ts', to: 'src/impl.ts', kind: 'export-from', symbols: ['shared'] },
+      { from: 'src/use.ts', to: 'src/barrel.ts', kind: 'import', symbols: ['shared'], aliases: [{ from: 'shared', to: 'local' }] },
+    ]
+    const withBarrel = buildCallEdges(barrelFiles, barrelEdges)
+    const noBarrel = buildCallEdges(barrelFiles)
+    console.log(`\nbarrel attribution (${barrelCalls} aliased calls through a re-export):`)
+    console.log('| mode | calls | unresolved | ambiguous |')
+    console.log('|---|---|---|---|')
+    console.log(`| with barrel resolution | ${withBarrel.calls.length} | ${withBarrel.unresolved} | ${withBarrel.ambiguous} |`)
+    console.log(`| without | ${noBarrel.calls.length} | ${noBarrel.unresolved} | ${noBarrel.ambiguous} |`)
+    if (withBarrel.calls.length !== barrelCalls) {
+      throw new Error(`barrel attribution failed: ${withBarrel.calls.length}/${barrelCalls}`)
+    }
   } finally {
     nodefs.rmSync(dir, { recursive: true, force: true })
   }

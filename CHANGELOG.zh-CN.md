@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.288.0] - 2026-11-29
+
+- **Barrel 感知的导入绑定**：具名导入指向再导出 barrel 时，`buildImportBindings`
+  复用既有 `resolveReexportOrigins` 链，在来源唯一时把绑定延伸到真实定义文件与
+  原始符号名（含本地别名）；多来源或解析失败仍保留边目标，绝不把歧义猜掉。
+  解析器 v37 重算派生调用边。
+- **实测效果诚实偏小**：AITester `callsAmbiguous` 10,003 → 9,996、
+  `callsUnresolved` 18,073 → 18,071；skillspector 不变。受控 barrel 场景
+  200/200 归因，无导入证据时 0/200。本轮修改了本仓库自身源码，自索引计数
+  随之变化，因此不用它做前后对比。
+- **测试**：893 例通过（LANG=en）；新增 3 例覆盖 barrel 唯一来源、别名经
+  barrel 归因与多来源歧义拒绝。
+
 ## [0.287.0] - 2026-11-29
 
 - **按语言的 Python 外部调用分流**：`callsExternal` 现在识别 Python 内置函数

@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.288.0] - 2026-11-29
+
+### Added
+
+- **Barrel-aware import bindings**: when an explicit named import points at a
+  re-export barrel, `buildImportBindings` now uses the existing
+  `resolveReexportOrigins` chain and extends the binding to the unique origin
+  file and original symbol name — including through local aliases. Multiple
+  origins or unresolvable chains keep the plain edge target, so ambiguity is
+  never guessed away. Parser v37 re-computes derived call edges.
+- **Measured effect**: real-repo gains are small but honest: AITester
+  `callsAmbiguous` 10,003 → 9,996 and `callsUnresolved` 18,073 → 18,071;
+  skillspector is unchanged. A controlled 200-call barrel scenario attributes
+  200/200 through the re-export and 0/200 without import evidence. Changes to
+  this repository's own source during the phase shift its self-index counts,
+  so those numbers are not used as a before/after comparison.
+
+### Tests
+
+- 893 cases pass (LANG=en); 3 new cases cover unique barrel origin, aliased
+  calls through a barrel and multi-origin ambiguity refusal.
+
 ## [0.287.0] - 2026-11-29
 
 ### Added

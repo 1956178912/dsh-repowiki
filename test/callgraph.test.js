@@ -678,3 +678,62 @@ test('buildCallEdges：JS 中的 len 不套用 Python 内置白名单', () => {
   assert.equal(external, 0)
   assert.equal(unresolved, 1)
 })
+
+test('buildImportBindings：barrel 具名再沿唯一来源延伸到真实定义文件', () => {
+  const bindings = buildImportBindings([
+    { from: 'barrel.js', to: 'impl.js', kind: 'export-from', symbols: ['shared'] },
+    { from: 'use.js', to: 'barrel.js', kind: 'import', symbols: ['shared'], aliases: [{ from: 'shared', to: 'local' }] },
+  ], [
+    { path: 'impl.js', symbols: [{ name: 'shared', kind: 'function', exported: true }] },
+  ])
+  const entry = bindings.get('use.js')?.get('local')
+  assert.deepEqual([...entry.paths], ['impl.js'], '绑定目标从 barrel 延伸到 impl.js')
+  assert.deepEqual([...entry.names], ['shared'])
+})
+
+test('buildCallEdges：经 barrel 的别名导入仍能归因到唯一定义', () => {
+  const shared = path => ({ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true, path })
+  const files = [
+    { path: 'impl.js', symbols: [shared('impl.js')], callSites: [] },
+    { path: 'decoy.js', symbols: [shared('decoy.js')], callSites: [] },
+    { path: 'barrel.js', symbols: [], callSites: [] },
+    {
+      path: 'use.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'local', line: 2, owner: 'run', receiver: '' }],
+    },
+  ]
+  const edges = [
+    { from: 'barrel.js', to: 'impl.js', kind: 'export-from', symbols: ['shared'] },
+    { from: 'use.js', to: 'barrel.js', kind: 'import', symbols: ['shared'], aliases: [{ from: 'shared', to: 'local' }] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'use.js', fromSymbol: 'run', line: 2, to: 'impl.js', toSymbol: 'shared' },
+  ], 'barrel 唯一来源归因到真实定义')
+  assert.equal(unresolved, 0)
+  const withoutEdges = buildCallEdges(files)
+  assert.equal(withoutEdges.unresolved, 1, '无导入证据时 local() 仍是未解析')
+})
+
+test('buildCallEdges：barrel 多来源再导出不猜测', () => {
+  const shared = path => ({ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true, path })
+  const files = [
+    { path: 'impl.js', symbols: [shared('impl.js')], callSites: [] },
+    { path: 'decoy.js', symbols: [shared('decoy.js')], callSites: [] },
+    { path: 'barrel.js', symbols: [], callSites: [] },
+    {
+      path: 'use.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'shared', line: 2, owner: 'run', receiver: '' }],
+    },
+  ]
+  const edges = [
+    { from: 'barrel.js', to: 'impl.js', kind: 'export-from', symbols: ['shared'] },
+    { from: 'barrel.js', to: 'decoy.js', kind: 'export-from', symbols: ['shared'] },
+    { from: 'use.js', to: 'barrel.js', kind: 'import', symbols: ['shared'] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [], '两个来源同名导出，保持歧义不建边')
+  assert.equal(ambiguous, 1)
+})

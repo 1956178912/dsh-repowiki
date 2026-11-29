@@ -15,8 +15,9 @@
  *   收窄候选；`this.method()`/`super.method()` 在本类无定义时沿轻量继承链
  *   按最近类解析（`super` 从父类开始），收窄无果时保持原候选集合（宁漏不错）。
  * - 裸调用还可用已有文件级依赖边的显式导入绑定（含 `foo as bar` 本地别名）
- *   按目标文件收窄；限定调用按 receiver 类型对应的类定义文件收窄。再导出
- *   别名与通配导入没有本地绑定证据，不参与收窄。
+ *   按目标文件收窄；限定调用按 receiver 类型对应的类定义文件收窄。导入
+ *   指向 barrel 时，只有再导出链解析出唯一来源才延伸到真实定义文件；通配
+ *   导入与多来源再导出没有本地绑定证据，不参与收窄。
  * - 注释与字符串被遮蔽；定义行上的签名括号被排除。Python 关键字（`in`/
  *   `is`/`not` 等）后的括号不是调用；按语言过滤，不影响 JS 同名合法函数。
  * - 已知外部 API 分流按语言匹配：Python 内置函数与标准库/fixture receiver
@@ -24,6 +25,8 @@
  * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
  *   它调用了谁"，而非完备的静态调用分析。
  */
+
+import { buildReexportMaps, exportedNamesByFile, resolveReexportOrigins } from './reexports.js'
 
 /** 单文件最多记录的调用点（超限截断，防止异常文件膨胀索引）。 */
 export const MAX_CALL_SITES_PER_FILE = 500
@@ -413,16 +416,33 @@ function isExternalCall(site, lang = '') {
  * 的本地绑定，因此跳过；通配符导入没有本地名证据，同样跳过。一个本地名
  * 若从多个目标导入，保留所有可能目标（仍是候选收窄，而不是猜测唯一来源）。
  * 别名还记录原始导出名：本地调用 `bar()` 由此可找到 `foo` 的定义候选。
+ * 导入指向 barrel 时，若现有再导出链解析出**唯一**来源，则把绑定延伸到
+ * 真实定义文件与原名；多来源或解析失败保持边目标，不猜测。
  *
  * @param {Array<{from?:string, to?:string, kind?:string,
  *   symbols?:string[], aliases?:Array<{from?:string, to?:string}>}>} [edges]
  *   索引的文件级依赖边。
+ * @param {Array<object>} [files] - 索引文件，提供再导出链解析所需的符号表。
  * @returns {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>}
  *   每文件每本地名的可能目标文件与原始导出名。
  */
-export function buildImportBindings(edges) {
+export function buildImportBindings(edges, files = []) {
   /** @type {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} */
   const bindings = new Map()
+  const list = Array.isArray(files) ? files : []
+  const maps = list.length > 0 ? buildReexportMaps(edges, list) : null
+  const definitions = list.length > 0 ? exportedNamesByFile(list) : null
+  /** @type {Map<string, Array<{path:string, name:string}>>} */
+  const originCache = new Map()
+  /** @param {string} barrel @param {string} name */
+  const originsFor = (barrel, name) => {
+    if (!maps || !definitions) return []
+    const key = `${barrel}\u0000${name}`
+    if (originCache.has(key)) return originCache.get(key)
+    const origins = resolveReexportOrigins(barrel, name, maps, definitions)
+    originCache.set(key, origins)
+    return origins
+  }
   for (const edge of Array.isArray(edges) ? edges : []) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     // 再导出边的 aliases 描述 barrel 的导出名，不是本文件的调用绑定
@@ -436,8 +456,16 @@ export function buildImportBindings(edges) {
         bindings.set(edge.from, locals)
       }
       const entry = locals.get(local) ?? { paths: new Set(), names: new Set() }
-      entry.paths.add(edge.to)
-      entry.names.add(original)
+      const origins = originsFor(edge.to, original)
+      if (origins.length === 1) {
+        // 唯一来源：barrel 仅是通道，真正定义可能位于下游文件
+        entry.paths.add(origins[0].path)
+        entry.names.add(origins[0].name)
+      } else {
+        // 多来源/解析失败：保留边目标与原名，不扩大候选
+        entry.paths.add(edge.to)
+        entry.names.add(original)
+      }
       locals.set(local, entry)
     }
     const aliases = Array.isArray(edge.aliases) ? edge.aliases : []
@@ -548,7 +576,7 @@ export function buildCallEdges(files, edges) {
   for (const [name, bases] of inheritanceCandidates) {
     if (bases.length === 1 && classNames.has(bases[0])) inheritance.set(name, bases[0])
   }
-  const importBindings = buildImportBindings(edges)
+  const importBindings = buildImportBindings(edges, entries)
   const calls = []
   let ambiguous = 0
   let unresolved = 0
