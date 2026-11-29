@@ -5,6 +5,32 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.286.0] - 2026-11-29
+
+### Added
+
+- **Import-binding-aware call attribution**: `buildCallEdges` now consumes
+  `index.edges` explicit named imports and local aliases (`import { foo as bar }`,
+  `use Foo as Bar`, `from x import y as z`, …). Bare calls can resolve through
+  the alias to the original symbol name and are narrowed to the imported
+  target file; qualified/receiver-type calls narrow to the class definition
+  file when that class is actually declared there. Re-export aliases, wildcard
+  imports and `this`/`super`/`self` chains are deliberately excluded — only
+  explicit local bindings narrow existing candidates, never widen recall.
+  Parser v35 re-computes derived call edges from cached call sites.
+- **Real-repo attribution comparison**: `node scripts/bench-real.mjs <dirs>` now
+  reports calls/ambiguous/unresolved with and without import bindings, using a
+  separate inheritance comparison so gains are not double-counted.
+
+### Tests
+
+- 885 cases pass (LANG=en); 5 new cases cover binding extraction, alias and
+  receiver-type attribution, local-definition precedence and re-export
+  exclusion. Real repositories: `callsAmbiguous` 10,140 → 9,980 (AITester),
+  668 → 632 (skillspector), 867 → 795 (this repo); `callsUnresolved` 40,964 →
+  40,550 on AITester. `npm run bench -- 1000` asserts 200/200 aliased calls
+  attributed with bindings vs 0/200 without.
+
 ## [0.285.0] - 2026-11-28
 
 ### Added

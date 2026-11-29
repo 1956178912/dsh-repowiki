@@ -1,7 +1,7 @@
-# 方案覆盖率报告：修订版方案 ↔ 实现（v0.278.0）
+# 方案覆盖率报告：修订版方案 ↔ 实现（v0.286.0）
 
 - 依据：`方案评审与修订版-v1.md`（§6 修订版方案、§10.3 升级韧性、§11.5 速查表）
-- 核对对象：本仓库当前实现（v0.278.0）；测试 841/841（`LANG=en` 与 `LANG=zh` 双环境）；`npm run coverage:check` 汇总行覆盖 98.11%、分支 87.8%、函数 95.52%（多次运行波动约 0.2pp，源于定时器/取消分支的调度次序；全量口径）
+- 核对对象：本仓库当前实现（v0.286.0）；测试 885/885（`LANG=en` 与 `LANG=zh` 双环境）；`npm run coverage:check` 汇总行覆盖 96.75%、分支 88.70%、函数 95.41%（多次运行波动约 0.2pp，源于定时器/取消分支的调度次序；全量口径）
 - 图例：✅ 按方案实现 ｜ ⚠️ 有据偏离（评审中已决策）｜ ❌ 未做（后置/不做）
 
 ## 1. §6.1 架构：一个 bundle，资产层
@@ -13,7 +13,7 @@
 | 资产目录 `<cwd>/.dsh-repowiki/` | ✅ | `src/schema.js` `ASSET_DIR`；全部读写经 `ctx.fs` |
 | `knowledge/{locale}/` 只生成当前 locale | ✅ | `getLocale(ctx)`（`src/spawn.js`）；工具 `locale` 参数可显式覆盖 |
 | `wiki/{locale}/` | ✅ | `WIKI_DIR`；`wikiPath` + `writeWiki`；模块页写入 `wiki/{locale}/modules/` |
-| `index.json` 符号表 + 依赖边 + 技术栈 + 函数级调用图 | ✅ | `src/indexer.js`（`INDEX_SCHEMA_VERSION=8`、sha256-12 digest、增量复用 `stats.reused`、`.gitignore` 子集）、`src/callgraph.js`（词法调用点 + 唯一定义归因的独立 `calls`，`receiver`/`ownerParent`/`receiverType` 收窄同名方法、`classInheritance` 解析 `this`/`super`/`self` 沿链调用（含 C#/Kotlin/Swift 冒号语法与接口排除），与 `edges` 隔离；符号级影响面经 `repowiki-impact` 消费，面板详情以可点击深链展示）、`src/stack.js`（技术栈扫描）、`src/symbols.js`（依赖边）、`src/modules.js`（模块树） |
+| `index.json` 符号表 + 依赖边 + 技术栈 + 函数级调用图 | ✅ | `src/indexer.js`（`INDEX_SCHEMA_VERSION=8`、sha256-12 digest、增量复用 `stats.reused`、`.gitignore` 子集）、`src/callgraph.js`（词法调用点 + 唯一定义归因的独立 `calls`，`receiver`/`ownerParent`/`receiverType` 收窄同名方法、`classInheritance` 解析 `this`/`super`/`self` 沿链调用（含 C#/Kotlin/Swift 冒号语法与接口排除），显式导入绑定（含本地别名）按目标文件收窄同名候选，与 `edges` 隔离但复用其导入证据；符号级影响面经 `repowiki-impact` 消费，面板详情以可点击深链展示）、`src/stack.js`（技术栈扫描）、`src/symbols.js`（依赖边）、`src/modules.js`（模块树） |
 | 零依赖混合检索（符号 + 知识正文） | ✅ | `src/hybrid-search.js`（`buildSymbolDocuments`/`rankSymbolsHybrid`：符号名/种类/宿主 + 路径/模块 + 卡片/Wiki/记忆正文的 BM25 与精确/前缀/子串强度融合，CJK bigram，只重排已有候选不扩大召回），`repowiki-cards hybrid=true` 接入，`npm run bench:search` 提供真实仓库基线与召回一致性断言 |
 | `state.json`（待审/孤儿/manuallyEdited 标记） | ⚠️ | **未设 state.json**：`manuallyEdited` 直接写卡片 frontmatter（随 Git 共享、无需维护额外状态文件）；孤儿卡由 extract 的 `orphaned` 计数报告（不删除）。决策见 `docs/checkpoints/phase-3b.md` |
 | `wiki-plan.yaml` 项目级规划 | ✅ | `src/config.js` `readPlan`：`exclude`/`maxCardsPerRun`/复杂度阈值，缺文件降级默认值（§11.4 成本字段，YAML 解析为自写极简读取器，零依赖） |
@@ -70,7 +70,7 @@
 | 5 | 配置走 patch 层、警惕整体替换 | ✅ | `cordis.patch.yml` 只含插件注册行；`wiki-plan.yaml` 项目级随 Git |
 | 6 | LLM 子任务一律 outputSchema 约束 | ✅ | `src/card-schema.js`/wiki schema；`runSubagent` 强制 |
 | 7 | 不碰保留与实验机制 | ✅ | 未用 `appendPluginRecord`/`Session.append`/`@Remote` |
-| 8 | 升级回归门禁（代码改↔Wiki 跟、dsh 变↔冒烟跑） | ✅ | 自动化部分已落地：`.github/workflows/tests.yml` 在 Linux/macOS（阻塞）与 Windows（canary）× Node 22/24 上跑 lint、typecheck、密钥扫描、`node --test test/*.test.js`（773/773，含 LLM 执行路径契约回归、多 locale、有界并发与重试、运行快照、行号级反向引用、Wiki 引用反查/跳转与引用完整性、行号越界与内容漂移、保守导出审计、模块耦合指标、架构分层违规检查、重复代码检测、圈复杂度估算、坏相对导入、可配置分析阈值、含新信号的健康分、45 语言提取（含 Elixir/Lua/Zig/Gleam/Shell/R/Julia/Nim/OCaml/Haskell/Erlang/Solidity/Clojure/HCL/Groovy/PowerShell/Fortran/Perl/Pascal/Nix/VB.NET/Tcl/F#/Ada/Verilog/SystemVerilog/Objective-C/MATLAB/Astro/GDScript）、符号级影响证据与词法使用点、barrel 再导出链的引用/使用点解析、受影响测试路由、PageRank 核心文件与 repo map 兜底、符号锚点上下文包、面板核心文件 chip 与引用问题徽章、真实 React+jsdom 的 DOM 事件回归与故障注入降级链、并发锁接线、打包与版本一致性守卫），架构侧的循环/分层/坏导入/重复/复杂度/架构分由 `verify:arch` 基线棘轮独立拦截（`verify-arch` job 自证通过→新增循环失败），并通过 `scripts/check-coverage.mjs` 卡门禁（行 ≥95 / 分支 ≥85 / 函数 ≥85）；CodeQL + `npm audit` + SBOM 独立工作流。dsh 版本变更侧的回归另有 `npm run verify:host` 解析本机 app.asar 核对 --dsw-* 令牌漂移，UI 侧仍靠安装验证流程（remove→install→GUI 冒烟），无 CI 可跑 dsh 本身 |
+| 8 | 升级回归门禁（代码改↔Wiki 跟、dsh 变↔冒烟跑） | ✅ | 自动化部分已落地：`.github/workflows/tests.yml` 在 Linux/macOS（阻塞）与 Windows（canary）× Node 22/24 上跑 lint、typecheck、密钥扫描、`node --test test/*.test.js`（885/885，含 LLM 执行路径契约回归、多 locale、有界并发与重试、运行快照、行号级反向引用、Wiki 引用反查/跳转与引用完整性、行号越界与内容漂移、保守导出审计、模块耦合指标、架构分层违规检查、重复代码检测、圈复杂度估算、坏相对导入、可配置分析阈值、含新信号的健康分、45 语言提取（含 Elixir/Lua/Zig/Gleam/Shell/R/Julia/Nim/OCaml/Haskell/Erlang/Solidity/Clojure/HCL/Groovy/PowerShell/Fortran/Perl/Pascal/Nix/VB.NET/Tcl/F#/Ada/Verilog/SystemVerilog/Objective-C/MATLAB/Astro/GDScript）、符号级影响证据与词法使用点、barrel 再导出链的引用/使用点解析、受影响测试路由、PageRank 核心文件与 repo map 兜底、符号锚点上下文包、面板核心文件 chip 与引用问题徽章、真实 React+jsdom 的 DOM 事件回归与故障注入降级链、并发锁接线、打包与版本一致性守卫），架构侧的循环/分层/坏导入/重复/复杂度/架构分由 `verify:arch` 基线棘轮独立拦截（`verify-arch` job 自证通过→新增循环失败），并通过 `scripts/check-coverage.mjs` 卡门禁（行 ≥95 / 分支 ≥85 / 函数 ≥85）；CodeQL + `npm audit` + SBOM 独立工作流。dsh 版本变更侧的回归另有 `npm run verify:host` 解析本机 app.asar 核对 --dsw-* 令牌漂移，UI 侧仍靠安装验证流程（remove→install→GUI 冒烟），无 CI 可跑 dsh 本身 |
 | 9 | `disabled: !!js` 条件禁用 | ⚠️ | 方案 §11.2-2.2 已降级为 execute 内早退（主实现），未用方言 |
 
 ## 5. §11.4 成本与 .gitignore
@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| 导入绑定感知的调用归因 | 显式具名导入与本地别名把同名候选收窄到导入目标文件；别名经原符号名、receiver 类型经导入类声明文件定位，再导出别名/通配导入/`this`/`super`/`self` 不参与；真实仓库歧义调用 AITester 10,140→9,980、本仓库 867→795；解析器 v35 | v0.286.0 |
 | LLM 执行路径契约级桩 | spawn activation 契约、写卡/跳过/人工保护/失败上报 | v0.19.0 |
 | 真实 React 18 + jsdom 事件回归 | 真实 click/change/keydown 驱动面板 | v0.17.0 |
 | 故障注入降级链 | ErrorBoundary 正向验证 + 各失败分支 | v0.20.0 |

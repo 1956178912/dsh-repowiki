@@ -32,8 +32,14 @@ async function benchmark(dir) {
   const doc = await buildIndex(fs, abs)
   const ms = elapsed(started)
   const inheritancePairs = doc.files.reduce((n, file) => n + (file.classInheritance ?? []).length, 0)
-  // 对照：同一批调用点，清空继承声明后重新归因
-  const stripped = buildCallEdges(doc.files.map(file => ({ ...file, classInheritance: [] })))
+  // 三组对照使用同一批调用点：完整归因 / 清空继承声明 / 不提供导入绑定。
+  // 继承与导入两组各自独立，避免把导入收益误记到继承收益上。
+  const withInheritance = buildCallEdges(doc.files, doc.edges)
+  const stripped = buildCallEdges(doc.files.map(file => ({ ...file, classInheritance: [] })), doc.edges)
+  const noImports = buildCallEdges(doc.files, [])
+  if (doc.stats.calls !== withInheritance.calls.length) {
+    throw new Error(`index/callgraph drift: ${doc.stats.calls} → ${withInheritance.calls.length}`)
+  }
   const langs = Object.entries(doc.stats.languages ?? {})
     .sort((a, b) => b[1] - a[1])
     .slice(0, 5)
@@ -50,6 +56,9 @@ async function benchmark(dir) {
     unresolved: doc.stats.callsUnresolved,
     strippedUnresolved: stripped.unresolved,
     strippedCalls: stripped.calls.length,
+    noImportCalls: noImports.calls.length,
+    noImportAmbiguous: noImports.ambiguous,
+    noImportUnresolved: noImports.unresolved,
     inheritancePairs,
     langs,
     ms,
@@ -70,6 +79,11 @@ async function main() {
   console.log('|---|---|---|---|---|')
   for (const row of rows) {
     console.log(`| ${row.dir} | ${row.calls} | ${row.strippedCalls} | ${row.unresolved} | ${row.strippedUnresolved} |`)
+  }
+  console.log('\n| repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |')
+  console.log('|---|---|---|---|---|---|---|')
+  for (const row of rows) {
+    console.log(`| ${row.dir} | ${row.calls} | ${row.noImportCalls} | ${row.ambiguous} | ${row.noImportAmbiguous} | ${row.unresolved} | ${row.noImportUnresolved} |`)
   }
 }
 

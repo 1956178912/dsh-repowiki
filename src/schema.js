@@ -88,8 +88,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
  *       在本类无定义时沿父类链按最近类归因。
  *  v34：C#/Kotlin/Swift 的 `:` 继承语法按语言保守提取（接口/协议排除），
  *       继承图只接受本仓库有 class 定义的基类；Python/Ruby 的 self 与
- *       this/super 一同沿类链归因。 */
-export const INDEX_PARSER_VERSION = 34
+ *       this/super 一同沿类链归因。
+ *  v35：调用图归因使用文件级依赖边的显式导入绑定（含本地别名）收窄
+ *       同名候选；解析规则未变，但派生调用边语义变化，旧缓存需重算。 */
+export const INDEX_PARSER_VERSION = 35
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

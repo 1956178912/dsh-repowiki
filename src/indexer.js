@@ -3513,7 +3513,7 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
     ambiguous: callsAmbiguous,
     unresolved: callsUnresolved,
     external: callsExternal,
-  } = buildCallEdges(files)
+  } = buildCallEdges(files, edges)
 
   // 语言分布（面板与状态工具用；键排序保证 Git diff 稳定）
   const languageCounts = {}

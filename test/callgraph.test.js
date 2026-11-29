@@ -12,8 +12,8 @@ import { buildIndex } from '../src/indexer.js'
 import { extractSymbols } from '../src/symbols.js'
 import { readIndex } from '../src/assets.js'
 import {
-  extractCallSites, buildCallEdges, callersFor, calleesFor, collectCallGraph,
-  extractClassInheritance, MAX_CALL_SITES_PER_FILE, MAX_CALL_EDGES_PER_QUERY,
+  extractCallSites, buildCallEdges, buildImportBindings, callersFor, calleesFor,
+  collectCallGraph, extractClassInheritance, MAX_CALL_SITES_PER_FILE, MAX_CALL_EDGES_PER_QUERY,
 } from '../src/callgraph.js'
 
 /** 构造临时项目目录：相对路径 → 文件内容。 */
@@ -482,4 +482,107 @@ test('buildCallEdges：Python/Ruby 的 self.method 沿继承链归因', () => {
   assert.ok(calls.some(edge => edge.from === 'dog.py' && edge.to === 'animal.py'),
     'self.speak() 沿 Dog → Animal 归因')
   assert.equal(ambiguous, 0)
+})
+
+test('buildImportBindings：具名导入与本地别名登记，再导出/通配不产生本地绑定', () => {
+  const bindings = buildImportBindings([
+    { from: 'b.js', to: 'a.js', kind: 'import', symbols: ['foo', '*'], aliases: [{ from: 'foo', to: 'bar' }] },
+    { from: 'b.js', to: 'barrel.js', kind: 'export-from', symbols: ['foo'], aliases: [{ from: 'foo', to: 'hidden' }] },
+    { from: 'c.js', to: 'x.js', kind: 'import', symbols: ['*'] },
+  ])
+  assert.deepEqual([...bindings.get('b.js').keys()].sort(), ['bar', 'foo'])
+  assert.deepEqual([...bindings.get('b.js').get('bar').paths], ['a.js'])
+  assert.deepEqual([...bindings.get('b.js').get('bar').names], ['foo'])
+  assert.equal(bindings.has('c.js'), false, '通配符导入没有本地绑定名')
+})
+
+test('buildCallEdges：导入别名按原始名与来源文件收窄歧义调用', () => {
+  const shared = path => ({ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true, path })
+  const files = [
+    { path: 'a.js', symbols: [shared('a.js')], callSites: [] },
+    { path: 'other.js', symbols: [shared('other.js')], callSites: [] },
+    {
+      path: 'b.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4, exported: true }],
+      callSites: [
+        { name: 'bar', line: 2, owner: 'run', receiver: '' },
+        { name: 'shared', line: 3, owner: 'run', receiver: '' },
+      ],
+    },
+  ]
+  const edges = [
+    { from: 'b.js', to: 'a.js', kind: 'import', symbols: ['shared'], aliases: [{ from: 'shared', to: 'bar' }] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'b.js', fromSymbol: 'run', line: 2, to: 'a.js', toSymbol: 'shared' },
+    { from: 'b.js', fromSymbol: 'run', line: 3, to: 'a.js', toSymbol: 'shared' },
+  ], '本地别名 bar() 与原名 shared() 都归因到被导入的定义')
+  assert.equal(ambiguous, 0)
+  const withoutImports = buildCallEdges(files)
+  assert.deepEqual(withoutImports.calls, [], '没有导入证据时保持歧义')
+  assert.equal(withoutImports.ambiguous, 1, 'shared() 两个同名定义仍歧义')
+  assert.equal(withoutImports.unresolved, 1, 'bar() 没有同名定义，计入未解析')
+})
+
+test('buildCallEdges：receiver 类型按导入类定义文件收窄同名方法', () => {
+  const method = parent => ({ name: 'configure', kind: 'method', line: 2, endLine: 2, parent, exported: true })
+  const service = { name: 'Service', kind: 'class', line: 1, endLine: 4, exported: true }
+  const files = [
+    { path: 'svcA.ts', symbols: [service, method('Service')], callSites: [] },
+    { path: 'svcB.ts', symbols: [service, method('Service')], callSites: [] },
+    {
+      path: 'app.ts',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 5, exported: true }],
+      callSites: [{ name: 'configure', line: 3, owner: 'run', receiver: 'svc', receiverType: 'Service' }],
+    },
+  ]
+  const edges = [{ from: 'app.ts', to: 'svcA.ts', kind: 'import', symbols: ['Service'] }]
+  const { calls, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'app.ts', fromSymbol: 'run', line: 3, to: 'svcA.ts', toSymbol: 'configure' },
+  ])
+  assert.equal(ambiguous, 0)
+  assert.equal(buildCallEdges(files).ambiguous, 1, '无导入证据时两个 Service.configure 仍歧义')
+})
+
+test('buildCallEdges：本文件定义优先于同名导入绑定', () => {
+  const files = [
+    {
+      path: 'a.js',
+      symbols: [{ name: 'foo', kind: 'function', line: 1, endLine: 2, exported: true }],
+      callSites: [],
+    },
+    {
+      path: 'b.js',
+      symbols: [
+        { name: 'run', kind: 'function', line: 1, endLine: 3, exported: true },
+        { name: 'foo', kind: 'function', line: 5, endLine: 6, exported: true },
+      ],
+      callSites: [{ name: 'foo', line: 2, owner: 'run', receiver: '' }],
+    },
+  ]
+  const { calls } = buildCallEdges(files, [{ from: 'b.js', to: 'a.js', kind: 'import', symbols: ['foo'] }])
+  assert.deepEqual(calls, [
+    { from: 'b.js', fromSymbol: 'run', line: 2, to: 'b.js', toSymbol: 'foo' },
+  ], '局部定义仍优先，导入绑定不覆盖')
+})
+
+test('buildCallEdges：再导出别名不作为调用方本地绑定', () => {
+  const fn = name => ({ name: name === 'run' ? 'run' : 'shared', kind: 'function', line: 1, endLine: 2, exported: true })
+  const files = [
+    { path: 'a.js', symbols: [fn('shared')], callSites: [] },
+    { path: 'other.js', symbols: [fn('shared')], callSites: [] },
+    {
+      path: 'barrel.js',
+      symbols: [fn('run')],
+      callSites: [{ name: 'hidden', line: 2, owner: 'run', receiver: '' }],
+    },
+  ]
+  const edges = [
+    { from: 'barrel.js', to: 'a.js', kind: 'export-from', symbols: ['shared'], aliases: [{ from: 'shared', to: 'hidden' }] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [])
+  assert.equal(unresolved, 1, '再导出的 hidden 不是本文件可见的调用绑定')
 })

@@ -14,6 +14,9 @@
  *   按调用方所在类的 parent，类名或经 `new Foo()`/类型标注推断的变量类型）
  *   收窄候选；`this.method()`/`super.method()` 在本类无定义时沿轻量继承链
  *   按最近类解析（`super` 从父类开始），收窄无果时保持原候选集合（宁漏不错）。
+ * - 裸调用还可用已有文件级依赖边的显式导入绑定（含 `foo as bar` 本地别名）
+ *   按目标文件收窄；限定调用按 receiver 类型对应的类定义文件收窄。再导出
+ *   别名与通配导入没有本地绑定证据，不参与收窄。
  * - 注释与字符串被遮蔽；定义行上的签名括号被排除。
  * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
  *   它调用了谁"，而非完备的静态调用分析。
@@ -345,16 +348,102 @@ function isExternalCall(site) {
 }
 
 /**
+ * 用文件级依赖边建立「调用方文件 → 本地绑定名 → 可能的目标文件」映射。
+ *
+ * 只取显式的具名导入与别名（`import { foo as bar }`、`use Foo as Bar`、
+ * `from x import y as z` 等），再导出边上的 aliases 是导出名映射而非导入方
+ * 的本地绑定，因此跳过；通配符导入没有本地名证据，同样跳过。一个本地名
+ * 若从多个目标导入，保留所有可能目标（仍是候选收窄，而不是猜测唯一来源）。
+ * 别名还记录原始导出名：本地调用 `bar()` 由此可找到 `foo` 的定义候选。
+ *
+ * @param {Array<{from?:string, to?:string, kind?:string,
+ *   symbols?:string[], aliases?:Array<{from?:string, to?:string}>}>} [edges]
+ *   索引的文件级依赖边。
+ * @returns {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>}
+ *   每文件每本地名的可能目标文件与原始导出名。
+ */
+export function buildImportBindings(edges) {
+  /** @type {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} */
+  const bindings = new Map()
+  for (const edge of Array.isArray(edges) ? edges : []) {
+    if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
+    // 再导出边的 aliases 描述 barrel 的导出名，不是本文件的调用绑定
+    if (edge.kind === 'export-from' || edge.kind === 'reexport') continue
+    let locals = bindings.get(edge.from)
+    /** @param {unknown} local @param {string} original */
+    const add = (local, original) => {
+      if (typeof local !== 'string' || !local || local === '*' || local.startsWith('default:')) return
+      if (!locals) {
+        locals = new Map()
+        bindings.set(edge.from, locals)
+      }
+      const entry = locals.get(local) ?? { paths: new Set(), names: new Set() }
+      entry.paths.add(edge.to)
+      entry.names.add(original)
+      locals.set(local, entry)
+    }
+    const aliases = Array.isArray(edge.aliases) ? edge.aliases : []
+    for (const name of Array.isArray(edge.symbols) ? edge.symbols : []) {
+      if (typeof name !== 'string' || !name || name === '*' || name.startsWith('default:')) continue
+      add(name, name)
+      for (const alias of aliases) {
+        if (alias && alias.from === name) add(alias.to, name)
+      }
+    }
+  }
+  return bindings
+}
+
+/**
+ * 按导入来源收窄同名候选：bare call 用被调用名，限定调用用 receiver 类型或
+ * receiver 本身对应的类。收窄失败一律保留原候选，由歧义规则拒绝建边。
+ * @param {Array<{path:string, line:number, parent?:string, name?:string}>} candidates - 同名定义。
+ * @param {{name:string, receiver?:string, receiverType?:string}} site - 调用点。
+ * @param {Map<string, {paths:Set<string>, names:Set<string>}>|undefined} bindings
+ *   本文件的导入绑定。
+ * @param {Map<string, Set<string>>} classPaths - 类名 → 声明该类的文件路径。
+ * @returns {Array<{path:string, line:number, parent?:string, name?:string}>} 收窄后的候选。
+ */
+function narrowByImports(candidates, site, bindings, classPaths) {
+  if (!bindings || bindings.size === 0) return candidates
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  const selfCall = receiver === 'this' || receiver === 'super' || receiver === 'self'
+  // this/super/self 由继承链处理；命名空间/外部对象调用也没有可靠的导入绑定名
+  if (selfCall) return candidates
+  const hints = receiver
+    ? [typeof site.receiverType === 'string' && site.receiverType ? site.receiverType : receiver]
+    : [site.name]
+  for (const hint of hints) {
+    const entry = bindings.get(hint)
+    if (!entry || entry.paths.size === 0) continue
+    let narrowed
+    if (!receiver) {
+      narrowed = candidates.filter(candidate => entry.paths.has(candidate.path))
+    } else {
+      // 类必须确实在导入目标文件中声明，避免把 barrel 的间接再导出误判成定义
+      const declared = classPaths.get(hint)
+      if (!declared) continue
+      const allowed = new Set([...entry.paths].filter(target => declared.has(target)))
+      if (allowed.size === 0) continue
+      narrowed = candidates.filter(candidate => candidate.parent === hint && allowed.has(candidate.path))
+    }
+    if (narrowed.length > 0 && narrowed.length < candidates.length) return narrowed
+  }
+  return candidates
+}
+
+/**
  * 把调用点解析到仓库内唯一定义，产出调用边。
  * @param {object[]} files - 索引文件条目（含 path/symbols/callSites）。
+ * @param {Array<object>} [edges] - 文件级依赖边，用于导入绑定感知的候选收窄。
  * @returns {{calls: object[], truncated: boolean, ambiguous: number,
  *   unresolved: number, external: number}}
  *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
  *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
  */
-export function buildCallEdges(files) {
+export function buildCallEdges(files, edges) {
   const entries = Array.isArray(files) ? files : []
-  /** @type {Map<string, Array<{path:string, line:number, parent?:string}>} */
+  /** @type {Map<string, Array<{path:string, line:number, parent?:string, name:string}>} */
   const definitions = new Map()
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
@@ -364,6 +453,7 @@ export function buildCallEdges(files) {
       list.push({
         path: file.path,
         line: sym.line,
+        name: sym.name,
         ...(typeof sym.parent === 'string' ? { parent: sym.parent } : {}),
       })
       definitions.set(sym.name, list)
@@ -383,9 +473,16 @@ export function buildCallEdges(files) {
   // 基类必须在仓库内有 class 定义：外部接口/第三方基类没有本地方法可归因，
   // 把它当祖先只会制造误报
   const classNames = new Set()
+  /** @type {Map<string, Set<string>>} */
+  const classPaths = new Map()
   for (const file of entries) {
     for (const sym of file.symbols ?? []) {
-      if (sym && sym.kind === 'class' && typeof sym.name === 'string') classNames.add(sym.name)
+      if (sym && sym.kind === 'class' && typeof sym.name === 'string') {
+        classNames.add(sym.name)
+        const paths = classPaths.get(sym.name) ?? new Set()
+        paths.add(file.path)
+        classPaths.set(sym.name, paths)
+      }
     }
   }
   /** @type {Map<string, string>} */
@@ -393,6 +490,7 @@ export function buildCallEdges(files) {
   for (const [name, bases] of inheritanceCandidates) {
     if (bases.length === 1 && classNames.has(bases[0])) inheritance.set(name, bases[0])
   }
+  const importBindings = buildImportBindings(edges)
   const calls = []
   let ambiguous = 0
   let unresolved = 0
@@ -400,16 +498,30 @@ export function buildCallEdges(files) {
   let truncated = false
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
+    const fileBindings = importBindings.get(file.path)
     for (const site of file.callSites ?? []) {
-      const candidates = definitions.get(site.name) ?? []
+      const candidates = [...(definitions.get(site.name) ?? [])]
+      // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
+      const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+      const binding = receiver ? undefined : fileBindings?.get(site.name)
+      if (binding) {
+        for (const original of binding.names) {
+          if (original === site.name) continue
+          candidates.push(...(definitions.get(original) ?? []))
+        }
+      }
       const local = candidates.filter(candidate => candidate.path === file.path)
       // 本地定义优先；但 super.method() 必须跳过本类的同名定义，
       // 从父类链解析，因此该情形直接用全局候选交给 narrowByParent
       const isSuper = site.receiver === 'super'
       let pool = (!isSuper && local.length > 0) ? local : candidates
       if (pool.length > 1) {
-        const narrowed = narrowByParent(pool, site, inheritance)
-        if (narrowed.length > 0 && narrowed.length < pool.length) pool = narrowed
+        const byParent = narrowByParent(pool, site, inheritance)
+        if (byParent.length > 0 && byParent.length < pool.length) pool = byParent
+      }
+      if (pool.length > 1 && importBindings.size > 0) {
+        const byImport = narrowByImports(pool, site, fileBindings, classPaths)
+        if (byImport.length > 0 && byImport.length < pool.length) pool = byImport
       }
       const target = pool.length === 1 ? pool[0] : null
       if (!target) {
@@ -425,7 +537,8 @@ export function buildCallEdges(files) {
         fromSymbol: typeof site.owner === 'string' ? site.owner : null,
         line: site.line,
         to: target.path,
-        toSymbol: site.name,
+        // 导入别名下调用名是本地绑定名，边仍指向定义文件的真实符号名
+        toSymbol: target.name ?? site.name,
       })
     }
     if (truncated) break

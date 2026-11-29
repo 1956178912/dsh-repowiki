@@ -97,6 +97,44 @@ async function main() {
     if (inherited.calls.length !== subclasses) {
       throw new Error(`inheritance attribution failed: ${inherited.calls.length}/${subclasses}`)
     }
+
+    // 导入绑定归因对照：本地别名 local() 调用被导入的 shared()，仓库里另有
+    // 同名定义制造歧义；只有携带显式 import 证据时才能全部归因。
+    const aliasedCalls = 200
+    const importFiles = [
+      {
+        path: 'src/impl.ts',
+        symbols: [{ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true }],
+        callSites: [],
+      },
+      {
+        path: 'src/decoy.ts',
+        symbols: [{ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true }],
+        callSites: [],
+      },
+      {
+        path: 'src/use.ts',
+        symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 220, exported: true }],
+        callSites: Array.from({ length: aliasedCalls }, (_, i) => ({ name: 'local', line: i + 2, owner: 'run' })),
+      },
+    ]
+    const importEdges = [{
+      from: 'src/use.ts',
+      to: 'src/impl.ts',
+      kind: 'import',
+      symbols: ['shared'],
+      aliases: [{ from: 'shared', to: 'local' }],
+    }]
+    const withImports = buildCallEdges(importFiles, importEdges)
+    const noImports = buildCallEdges(importFiles)
+    console.log(`\nimport-binding attribution (${aliasedCalls} aliased calls):`)
+    console.log('| mode | calls | unresolved | ambiguous |')
+    console.log('|---|---|---|---|')
+    console.log(`| with import bindings | ${withImports.calls.length} | ${withImports.unresolved} | ${withImports.ambiguous} |`)
+    console.log(`| without | ${noImports.calls.length} | ${noImports.unresolved} | ${noImports.ambiguous} |`)
+    if (withImports.calls.length !== aliasedCalls) {
+      throw new Error(`import attribution failed: ${withImports.calls.length}/${aliasedCalls}`)
+    }
   } finally {
     nodefs.rmSync(dir, { recursive: true, force: true })
   }
