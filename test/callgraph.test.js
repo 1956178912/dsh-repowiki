@@ -791,6 +791,26 @@ test('buildCallEdges：JS 中的 rglob 不套用 Python 方法白名单', () => 
   assert.equal(unresolved, 1)
 })
 
+test('extractCallSites：Shell heredoc 内的内嵌代码不产生调用点', () => {
+  const code = [
+    'run() {',
+    "  python3 - <<'PY'",
+    'print(len(items))',
+    'Path(target).write_text("x")',
+    'PY',
+    '  helper()',
+    '}',
+    'function helper() {}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'shell'), 'shell')
+  assert.deepEqual(sites.map(s => [s.name, s.line]), [['helper', 6]],
+    'heredoc 内的 Python 调用被整段屏蔽，heredoc 外的 Shell 调用保留')
+
+  const js = ['function f() {', '  helper()', '}', 'function helper() {}'].join('\n')
+  const jsSites = extractCallSites(js, extractSymbols(js, 'javascript'))
+  assert.deepEqual(jsSites.map(s => s.name), ['helper'], '非 Shell 语言不受 heredoc 扫描影响')
+})
+
 test('buildCallEdges：Python 标准库类型构造归入 external', () => {
   const files = [{
     path: 'task.py',

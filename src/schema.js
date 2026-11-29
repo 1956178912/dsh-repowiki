@@ -99,8 +99,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
  *  v38：Python 内置/标准库/测试框架方法在无同名定义时归入 external；
  *       解析规则未变，但派生调用边统计变化，旧缓存需重算。
  *  v39：外部调用守卫覆盖所有符号名（含本地 class/type），并在守卫通过后
- *       把 Python 标准库类型构造归入 external；派生统计重算。 */
-export const INDEX_PARSER_VERSION = 39
+ *       把 Python 标准库类型构造归入 external；派生统计重算。
+ *  v40：Shell 调用点提取屏蔽 heredoc 内容，内嵌 Python/JSON 不再产生
+ *       虚假调用点；旧 callSites 缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 40
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

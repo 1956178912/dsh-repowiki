@@ -20,6 +20,8 @@
  *   导入与多来源再导出没有本地绑定证据，不参与收窄。
  * - 注释与字符串被遮蔽；定义行上的签名括号被排除。Python 关键字（`in`/
  *   `is`/`not` 等）后的括号不是调用；按语言过滤，不影响 JS 同名合法函数。
+ * - Shell 的 heredoc 内容整段屏蔽：内嵌 Python/JSON 不是 Shell 调用，避免
+ *   制造虚假调用点。
  * - 已知外部 API 分流按语言匹配：Python 内置函数、内置/标准库方法、标准库
  *   类型与 fixture receiver 只在仓库无同名**符号**（含 class/type）时计为
  *   external，不建边也不假装覆盖。
@@ -28,6 +30,7 @@
  */
 
 import { buildReexportMaps, exportedNamesByFile, resolveReexportOrigins } from './reexports.js'
+import { shellScan } from './symbols.js'
 
 /** 单文件最多记录的调用点（超限截断，防止异常文件膨胀索引）。 */
 export const MAX_CALL_SITES_PER_FILE = 500
@@ -350,7 +353,11 @@ export function extractCallSites(text, symbols, lang = '') {
   const keywords = lang === 'python'
     ? new Set([...NON_CALL_KEYWORDS, ...PYTHON_NON_CALL_KEYWORDS])
     : NON_CALL_KEYWORDS
-  const masked = maskSources(text)
+  // Shell 的 heredoc 内容常是内嵌 Python/JSON/配置，不是 Shell 调用；
+  // 复用符号提取器的 heredoc/引号/注释扫描，避免把整段内嵌代码当成调用点。
+  const masked = lang === 'shell'
+    ? shellScan(text.split('\n')).map(line => line.masked)
+    : maskSources(text)
   const receiverTypes = extractReceiverTypes(masked)
   const callables = (Array.isArray(symbols) ? symbols : []).filter(sym =>
     sym && CALLABLE_KINDS.has(sym.kind) && typeof sym.name === 'string'

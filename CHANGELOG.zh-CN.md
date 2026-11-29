@@ -3,6 +3,16 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.293.0] - 2026-11-29
+
+- **Shell heredoc 调用点修复**：调用点提取复用 Shell 扫描器的 heredoc/引号/
+  注释屏蔽，`<<'EOF'` 内嵌的 Python/JSON 不再产生虚假 Shell 调用点；heredoc
+  外的真实 Shell 调用不变，非 Shell 语言不受影响。解析器 v40 重提取缓存。
+- **实测效果**：AITester `callsUnresolved` 7,050 → 4,783（约 2,300 条
+  shell 内嵌"调用"本就不是 Shell 调用）；skillspector 不变。基准报告已用
+  新里程碑重新生成。
+- **测试**：903 例通过（LANG=en）；新增 1 例覆盖 heredoc 屏蔽与非 Shell 回归。
+
 ## [0.292.0] - 2026-11-29
 
 - **可复现的调用图基准报告**：`npm run bench:report -- <目录 ...>` 复用现有

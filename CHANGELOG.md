@@ -5,6 +5,24 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.293.0] - 2026-11-29
+
+### Fixed
+
+- **Shell heredoc call sites**: call-site extraction now reuses the Shell
+  scanner's heredoc/quote/comment masking, so embedded Python or JSON inside
+  `<<'EOF'` blocks no longer produces fake Shell call sites. Real Shell calls
+  outside heredocs are unchanged, and non-Shell languages are unaffected.
+  Parser v40 re-extracts cached call sites.
+- **Measured effect**: AITester `callsUnresolved` 7,050 → 4,783 (the ~2,300
+  shell-embedded "calls" were never Shell calls); skillspector is unchanged.
+  Benchmark report regenerated with the new milestone.
+
+### Tests
+
+- 903 cases pass (LANG=en); one new case covers heredoc masking and the
+  non-Shell regression.
+
 ## [0.292.0] - 2026-11-29
 
 ### Added
