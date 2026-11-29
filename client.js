@@ -105,6 +105,10 @@ const DICTS = {
     statSymbols: '符号 {n}',
     statCards: '卡片 {n}',
     statDocs: '文档 {n}',
+    statCalls: '调用 {calls} · 外部 {external} · 歧义 {ambiguous} · 未解析 {unresolved}{truncated}',
+    statCallsTruncated: '（已截断）',
+    statCallsUnavailable: '调用统计不可用（需重建索引）',
+    statCallsHint: '调用图为精度优先的词法归因：外部=已知外部 API（正确不建边），歧义=同名候选不猜测，未解析=真实召回缺口；截断表示触及全库上限。',
     statLangs: '语言 {n}',
     statSkipped: '跳过文件 {n}',
     statSkippedHint: '索引时跳过的源文件（不可读或超过单文件上限）',
@@ -240,6 +244,10 @@ const DICTS = {
     statSymbols: 'Symbols {n}',
     statCards: 'Cards {n}',
     statDocs: 'Docs {n}',
+    statCalls: 'Calls {calls} · external {external} · ambiguous {ambiguous} · unresolved {unresolved}{truncated}',
+    statCallsTruncated: ' (truncated)',
+    statCallsUnavailable: 'Call stats unavailable (rebuild the index)',
+    statCallsHint: 'The call graph is precision-first and lexical: external = known API (correctly no edge), ambiguous = same-name candidates not guessed, unresolved = genuine recall gap; truncated means the global edge budget was reached.',
     statLangs: 'Languages {n}',
     statSkipped: 'Skipped {n}',
     statSkippedHint: 'Source files skipped during indexing (unreadable or above the per-file size limit).',
@@ -2462,6 +2470,15 @@ window.__ModuleLoader__.load({
           h('span', null, tt('statSymbols', { n: index.stats?.symbols ?? rows.reduce((a, r) => a + r.symbols, 0) })),
           h('span', null, tt('statCards', { n: cards.length })),
           h('span', null, tt('statDocs', { n: docs })),
+          h('span', { title: t('statCallsHint') }, Number.isInteger(index.stats?.calls)
+            ? tt('statCalls', {
+              calls: index.stats.calls,
+              external: index.stats.callsExternal ?? 0,
+              ambiguous: index.stats.callsAmbiguous ?? 0,
+              unresolved: index.stats.callsUnresolved ?? 0,
+              truncated: index.stats.callsTruncated ? tt('statCallsTruncated') : '',
+            })
+            : t('statCallsUnavailable')),
           languageCount > 0 ? h('span', null, tt('statLangs', { n: languageCount })) : null,
           (index.stats?.skipped ?? 0) > 0
             ? h('span', {

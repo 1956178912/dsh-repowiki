@@ -339,9 +339,23 @@ export function repowikiStatusTool(ctx) {
                 },
                 required: ['files', 'edges'],
               },
+              callGraph: {
+                type: 'object',
+                additionalProperties: false,
+                description: 'Function-level call coverage from index.stats. available=false means the index predates the calls array; counts are zero and must not be read as complete coverage.',
+                properties: {
+                  available: { type: 'boolean' },
+                  calls: { type: 'integer', description: 'Attributed call edges kept in the index (bounded).' },
+                  external: { type: 'integer', description: 'Known external API calls; correctly no edge, not a recall gap.' },
+                  ambiguous: { type: 'integer', description: 'Same-name candidates left unresolved; no edge is guessed.' },
+                  unresolved: { type: 'integer', description: 'Call sites with no local definition and no known external API.' },
+                  truncated: { type: 'boolean', description: 'The global call-edge budget was reached.' },
+                },
+                required: ['available', 'calls', 'external', 'ambiguous', 'unresolved', 'truncated'],
+              },
               generatedAt: { type: 'string' },
             },
-            required: ['exists', 'compatible', 'files', 'symbols', 'modules', 'generatedAt'],
+            required: ['exists', 'compatible', 'files', 'symbols', 'modules', 'callGraph', 'generatedAt'],
           },
           git: {
             type: 'object',
@@ -966,6 +980,11 @@ export function repowikiStatusTool(ctx) {
         text: [
           `Knowledge base: ${value.root} (${value.locale}${value.localeSource === 'fallback' ? `, fallback from ${value.localeRequested}` : ''})`,
           `Index: ${value.index.exists ? `v${value.index.schemaVersion ?? '?'} ${value.index.compatible ? 'compatible' : 'INCOMPATIBLE'}, ${value.index.files} files / ${value.index.symbols} symbols / ${value.index.modules} modules${value.index.parserVersion !== undefined ? ` / parser v${value.index.parserVersion}` : ''}${value.index.skipped ? ` / ${value.index.skipped} skipped` : ''}${value.index.untrusted ? ` / ${value.index.untrusted.files} untrusted path(s), ${value.index.untrusted.edges} edge(s) dropped` : ''}` : 'missing'}`,
+          ...(value.index.exists
+            ? [`Call graph: ${value.index.callGraph.available
+              ? `${value.index.callGraph.calls} call(s), ${value.index.callGraph.external} external, ${value.index.callGraph.ambiguous} ambiguous, ${value.index.callGraph.unresolved} unresolved${value.index.callGraph.truncated ? ' (truncated)' : ''}`
+              : 'not available in this index (rebuild to populate)'}`]
+            : []),
           `Cards: ${value.cards.count} (stale ${value.cards.stale}, orphaned ${value.cards.orphaned})`,
           `Wiki: ${value.wiki.count} page(s), manifest ${value.wiki.manifest ? 'present' : 'missing'}, stale ${value.wiki.stale}${value.wiki.staleReasons ? ` (${value.wiki.staleReasons.join(', ')})` : ''}, failed ${value.wiki.failed}, missing ${value.wiki.missing}, invalid ${value.wiki.invalid}, duplicate ${value.wiki.duplicate}, orphaned ${value.wiki.orphaned}`,
           ...(value.brokenCitations
@@ -1449,6 +1468,14 @@ export function repowikiStatusTool(ctx) {
           ...(index?.untrusted
             ? { untrusted: { files: index.untrusted.files, edges: index.untrusted.edges } }
             : {}),
+          callGraph: {
+            available: Number.isInteger(index?.stats?.calls),
+            calls: index?.stats?.calls ?? 0,
+            external: index?.stats?.callsExternal ?? 0,
+            ambiguous: index?.stats?.callsAmbiguous ?? 0,
+            unresolved: index?.stats?.callsUnresolved ?? 0,
+            truncated: index?.stats?.callsTruncated === true,
+          },
           generatedAt: typeof index?.generatedAt === 'string' ? index.generatedAt : '',
         },
         ...(git ? { git } : {}),

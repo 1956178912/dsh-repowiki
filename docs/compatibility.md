@@ -216,3 +216,4 @@ accept 与 entry 不产符号；记录变体部与 `declare` 块的复杂嵌套�
 3. `npm run verify:host`（本机有 app.asar 时）
 4. 会话内最小冒烟：`repowiki-index` → `repowiki-cards` → `repowiki-status`
 5. GUI 冒烟：面板分组/分页/排序/Wiki 清单/目录锚点/深色模式
+6. 调用覆盖冒烟：`repowiki-status` 的 `index.callGraph`/`Call graph:` 行与面板统计行应在有统计时显示归因/外部/歧义/未解析/截断，旧索引显示"不可用"而非 0 全覆盖（v0.289.0）

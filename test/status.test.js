@@ -31,6 +31,9 @@ test('repowiki-status：空目录降级（不抛错、index missing）', async (
   const out = await repowikiStatusTool(makeCtx(dir)).execute({ locale: 'zh' }, fakeExec)
   assert.equal(out.index.exists, false)
   assert.equal(out.index.compatible, false)
+  assert.deepEqual(out.index.callGraph, {
+    available: false, calls: 0, external: 0, ambiguous: 0, unresolved: 0, truncated: false,
+  }, '缺失索引时调用统计不可用，不能伪装成覆盖完整')
   assert.equal(out.cards.count, 0)
   assert.equal(out.wiki.count, 0)
   assert.equal(out.memory.total, 0)
@@ -272,6 +275,11 @@ test('repowiki-status：完整资产统计（陈旧/孤儿/Wiki 清单/记忆/Gi
   assert.equal(out.index.files, 1)
   assert.equal(out.index.modules, 1)
   assert.deepEqual(out.index.languages, { typescript: 1 })
+  assert.equal(out.index.callGraph.available, true)
+  assert.equal(out.index.callGraph.calls, 0)
+  assert.equal(out.index.callGraph.external, 0)
+  assert.equal(out.index.callGraph.ambiguous, 0)
+  assert.equal(out.index.callGraph.unresolved, 0)
   assert.equal(out.git.branch, 'main')
   assert.equal(out.git.shortCommit, 'ccccccc')
   assert.equal(out.cards.count, 2)
@@ -292,6 +300,7 @@ test('repowiki-status：完整资产统计（陈旧/孤儿/Wiki 清单/记忆/Gi
 
   const rendered = repowikiStatusTool(ctx).output.render({}, out)
   assert.match(rendered[0].text, /Index: v8 compatible/)
+  assert.match(rendered[0].text, /Call graph: 0 call\(s\), 0 external, 0 ambiguous, 0 unresolved/)
   assert.match(rendered[0].text, /Wiki: 2 page\(s\), manifest present/)
   assert.match(rendered[0].text, /Broken citations: 1 path\(s\) in 1 page\(s\)/)
   assert.match(rendered[0].text, /Git: main@ccccccc/)

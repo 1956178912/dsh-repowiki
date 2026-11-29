@@ -5,6 +5,23 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.289.0] - 2026-11-29
+
+### Added
+
+- **Call coverage in status and panel**: `repowiki-status` now returns
+  `index.callGraph` (`available`/`calls`/`external`/`ambiguous`/`unresolved`/
+  `truncated`) and renders a `Call graph:` line; the Repo Wiki overview shows
+  the same bounded counts with a tooltip explaining that external calls are
+  correctly no-edge, ambiguous calls are never guessed, and unresolved calls
+  are genuine gaps. Indexes without call stats are explicitly marked
+  unavailable instead of looking complete. No index schema or parser change.
+
+### Tests
+
+- 894 cases pass (LANG=en); new assertions cover the JSON contract, text
+  rendering and both panel states (stats present / unavailable).
+
 ## [0.288.0] - 2026-11-29
 
 ### Added

@@ -3,6 +3,16 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.289.0] - 2026-11-29
+
+- **状态与面板披露调用覆盖**：`repowiki-status` 新增 `index.callGraph`
+  （`available`/`calls`/`external`/`ambiguous`/`unresolved`/`truncated`）与
+  `Call graph:` 文本行；Repo Wiki 概览展示同一组有界计数，提示外部调用是
+  正确的不建边、歧义不猜测、未解析是真实缺口。旧索引缺统计时明确标注
+  不可用，不伪装成覆盖完整。索引 schema 与解析器版本均未变。
+- **测试**：894 例通过（LANG=en）；新增断言覆盖 JSON 契约、文本渲染与
+  面板"有统计/不可用"两种状态。
+
 ## [0.288.0] - 2026-11-29
 
 - **Barrel 感知的导入绑定**：具名导入指向再导出 barrel 时，`buildImportBindings`

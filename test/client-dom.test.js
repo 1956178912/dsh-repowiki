@@ -47,6 +47,28 @@ test('DOM 集成：真实 React 渲染 + 真实 change 事件装载语料', asyn
     'macOS 顶条留白应走官方 --dsh-frame-top-clearance 令牌')
 })
 
+test('DOM 集成：索引带调用统计时展示 statCalls（含截断标记）', async () => {
+  const wf = makeCorpusWf()
+  const baseRead = wf.read.bind(wf)
+  wf.read = async (sessionId, rel, range, signal) => {
+    const res = await baseRead(sessionId, rel, range, signal)
+    if (res.ok && rel === '.dsh-repowiki/index.json') {
+      const doc = JSON.parse(res.value.text)
+      doc.stats = {
+        ...doc.stats,
+        calls: 12, callsExternal: 3, callsAmbiguous: 4,
+        callsUnresolved: 5, callsTruncated: true,
+      }
+      return { ...res, value: { ...res.value, text: JSON.stringify(doc) } }
+    }
+    return res
+  }
+  const { container } = await mountLoaded({ Page, wf })
+  const text = container.textContent
+  assert.ok(text.includes('statCalls'), '有调用统计时应渲染调用覆盖行')
+  assert.ok(!text.includes('statCallsUnavailable'), '不应再显示不可用提示')
+})
+
 test('DOM 集成：真实 click 事件打开卡片详情（用户动作的端到端复现）', async () => {
   const { container } = await mountLoaded({ Page })
   const tiles = cardTilesOf(container)
@@ -224,6 +246,8 @@ test('DOM 集成：总览行真实点击下钻到单库视图（多工作区）'
     if (singleText.includes('statFiles')) break
   }
   assert.ok(singleText.includes('statFiles'), '下钻后应渲染单库统计')
+  assert.ok(singleText.includes('statCallsUnavailable'),
+    '旧索引没有调用统计时明确标注不可用，不伪装成完整覆盖')
   const stillOverview = [...container.querySelectorAll('button[aria-label]')]
     .some((b) => b.getAttribute('aria-label').includes('有库工作区'))
   assert.ok(!stillOverview, '总览行应被单库视图取代')
