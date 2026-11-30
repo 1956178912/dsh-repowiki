@@ -63,5 +63,5 @@ unresolved 才诚实。
 
 ## 状态
 
-提案归档、未实施；`path.posix.dirname` 一类形态在 v0.307–v0.308 的
-基准里仍计入 unresolved（诚实口径），待下一轮按选项 B 实施。
+已实施（v0.309.0，schema v10 + 解析器 v52）：`path.posix.dirname` 一类形态在 v0.307–v0.308 的
+基准里仍计入 unresolved（诚实口径），v0.309 已按选项 B 实施并验证。

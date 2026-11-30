@@ -45,8 +45,29 @@ test('analyzeCallGraph：两函数互相调用构成一个环分组并给出代�
   assert.equal(group.size, 2)
   assert.deepEqual(group.members.map(m => m.symbol).sort(), ['ping', 'pong'])
   assert.equal(group.path.length, 3, '代表回路首尾同节点')
-  assert.deepEqual(group.path[0], group.path[group.path.length - 1])
+  assert.deepEqual(group.path[0], group.path[group.path.length - 1], '代表回路首尾同节点')
   assert.equal(group.membersTruncated, false)
+})
+
+test('analyzeCallGraph：跨 SCC 边不产生环，闭合分量后的指向不走栈分支', () => {
+  // a↔b 是先访问并闭合的分量；c 是新 DFS 根，c→a 指向已闭合分量（a 已在
+  // index 但不在栈上），c↔d 自成第二个分量。期望恰好两个环分组，
+  // c→a 这条跨分量边不造出第三个环
+  const calls = [
+    call('a.js', 'a', 'a.js', 'b'),
+    call('a.js', 'b', 'a.js', 'a'),
+    call('a.js', 'c', 'a.js', 'a'),
+    call('a.js', 'c', 'a.js', 'd'),
+    call('a.js', 'd', 'a.js', 'c'),
+  ]
+  const out = analyzeCallGraph(calls)
+  assert.equal(out.cycleTotal, 2, '两个独立 SCC，跨分量边不计入环')
+  const symbols = out.cycles.map(g => g.members.map(m => m.symbol).sort())
+  assert.ok(symbols.some(s => s.join() === 'a,b'), '第一个分量 a↔b')
+  assert.ok(symbols.some(s => s.join() === 'c,d'), '第二个分量 c↔d')
+  for (const group of out.cycles) {
+    assert.deepEqual(group.path[0], group.path[group.path.length - 1], '代表回路首尾闭合')
+  }
 })
 
 test('analyzeCallGraph：三节点环、自递归与普通边混合时只报真正的环', () => {
