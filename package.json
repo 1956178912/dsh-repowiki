@@ -1,6 +1,6 @@
 {
   "name": "dsh-repowiki",
-  "version": "0.298.0",
+  "version": "0.299.0",
   "private": true,
   "description": "Symbol-level repository knowledge index, task context packs, impact analysis, cards and wiki for DeepSeek Harness",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "bench": "node scripts/bench.mjs",
     "bench:search": "node scripts/bench-search.mjs",
     "bench:report": "node scripts/bench-report.mjs",
+    "diagnose:calls": "node scripts/diagnose-calls.mjs",
     "release": "node scripts/release.mjs",
     "verify:host": "node scripts/verify-host-tokens.mjs",
     "verify:wiki": "node scripts/verify-wiki.mjs",

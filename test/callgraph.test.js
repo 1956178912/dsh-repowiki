@@ -829,6 +829,76 @@ test('buildCallEdges：Python 内置方法遇到同名本地定义时仍按本�
   assert.equal(external, 0)
 })
 
+test('buildCallEdges：dict 视图、unittest 断言与 logging 级别归入 external', () => {
+  const files = [{
+    path: 'audit.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 9 }],
+    callSites: [
+      { name: 'items', line: 2, owner: 'run', receiver: 'rows' },
+      { name: 'keys', line: 3, owner: 'run', receiver: 'rows' },
+      { name: 'get', line: 4, owner: 'run', receiver: 'rows' },
+      { name: 'assertIsNone', line: 5, owner: 'test_x', receiver: 'self' },
+      { name: 'assert_called_once_with', line: 6, owner: 'test_x', receiver: 'mock' },
+      // logger 变量没有本地类型证据，但 warning 没有同名定义，只能是外部 API
+      { name: 'warning', line: 7, owner: 'run', receiver: 'logger' },
+      // 已知第三方/标准库模块对象
+      { name: 'option', line: 8, owner: 'run', receiver: 'click' },
+      { name: 'import_module', line: 9, owner: 'run', receiver: 'importlib' },
+    ],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [])
+  assert.equal(external, 8)
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：新增方法名遇到同名本地定义时仍按本地归因', () => {
+  const files = [
+    {
+      path: 'helper.py',
+      lang: 'python',
+      symbols: [{ name: 'items', kind: 'function', line: 1, endLine: 2 }],
+      callSites: [],
+    },
+    {
+      path: 'task.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'items', line: 2, owner: 'run', receiver: 'rows' }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files, [])
+  assert.equal(external, 0, '仓库定义了 items 时不会把它当外部')
+  assert.deepEqual(calls, [
+    { from: 'task.py', fromSymbol: 'run', line: 2, to: 'helper.py', toSymbol: 'items' },
+  ])
+})
+
+test('buildCallEdges：诊断收集器只记录 unresolved 调用点', () => {
+  const files = [{
+    path: 'flow.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 6 }],
+    callSites: [
+      { name: 'items', line: 2, owner: 'run', receiver: 'rows' },
+      { name: 'unknown_api', line: 3, owner: 'run', receiver: 'client' },
+      { name: 'other_api', line: 4, owner: 'run' },
+    ],
+  }]
+  /** @type {Array<object>} */
+  const diagnostics = []
+  const result = buildCallEdges(files, [], diagnostics)
+  assert.equal(result.external, 1)
+  assert.equal(result.unresolved, 2)
+  assert.deepEqual(diagnostics, [
+    { path: 'flow.py', line: 3, name: 'unknown_api', receiver: 'client', lang: 'python' },
+    { path: 'flow.py', line: 4, name: 'other_api', receiver: '', lang: 'python' },
+  ])
+  // 不传收集器时行为不变（索引路径零开销）
+  assert.deepEqual(buildCallEdges(files, []), result)
+})
+
 test('buildCallEdges：JS 中的 rglob 不套用 Python 方法白名单', () => {
   const files = [{
     path: 'task.js',

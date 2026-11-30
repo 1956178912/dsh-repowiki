@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| 未解析调用诊断与 Python 外部扩面 | `buildCallEdges` 可选收集器逐条记录 unresolved（索引零开销、明细不入索引），`npm run diagnose:calls` 按名称/接收者/语言/文件聚合；dict 视图与集合操作、unittest/mock 断言族、logging 级别方法、`importlib/click/typer/yaml/httpx/tomllib/mock` 模块对象在无同名定义时归 external；AITester unresolved 2,658→1,464（external 36,407→37,601）、skillspector 1,500→980（6,788→7,308），calls/歧义不变；解析器 v43 | v0.299.0 |
 | 调用爆炸半径与测试收敛 | `repowiki-impact` 符号作用域新增 `callBlast`：按**不同调用方函数**计数（区别于调用点），模块顶层调用只计 site、同函数重复调用只算一次，样本有界、命中单符号调用方上限标 `truncated`；新增 `confinement`（none/tests/production/mixed）只判受影响依赖方，全测试时风险 -10 并渲染文本行；爆炸半径 ≥5 每调用方 +1（上限 20），总分仍 0–100；本仓库实测 `readIndex` 9/17、`assessRisk` 1/6（调用方≠调用点） | v0.298.0 |
 | 导入来源证明 | 非相对导入若无依赖边且顶层模块名不是仓库里的包，则由索引证明其为外部；绑定名（含 `as` 别名与模块 receiver）计 external 且不参与归因，杜绝同名本地函数认领；相对导入与仓库内包不判外部；AITester unresolved 3,051→2,658、skillspector 1,785→1,500（calls/歧义不变）；解析器 v42 | v0.297.0 |
 | 架构页调用结构 | 确定性架构总览新增「调用结构」节：调用中枢（带符号行号引用）、带代表回路的互调用环、递归数与模块顶层调用点，由 `calls` 按需计算、不重索引；最短回路超 8 步只列成员，无 `calls` 整节省略；不进架构基线，避免把结构事实当成退化 | v0.296.0 |

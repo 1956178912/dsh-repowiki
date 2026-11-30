@@ -128,6 +128,8 @@ const PYTHON_MODULE_RECEIVERS = new Set([
   'signal', 'socket', 'sqlite3', 'statistics', 'string', 'struct', 'subprocess',
   'sys', 'tarfile', 'tempfile', 'textwrap', 'threading', 'time', 'traceback',
   'types', 'typing', 'unittest', 'urllib', 'uuid', 'warnings', 'xml', 'zipfile',
+  // 真实仓库里高频、且成员名永远不指向本仓库的模块对象
+  'importlib', 'click', 'typer', 'yaml', 'httpx', 'tomllib', 'mock',
 ])
 
 /**
@@ -137,9 +139,11 @@ const PYTHON_MODULE_RECEIVERS = new Set([
  * 与既有的 JS 原型方法白名单同样保守：本地定义的同名方法绝不误标。
  */
 const PYTHON_BUILTIN_METHODS = new Set([
-  // 容器与序列
+  // 容器与序列（含 dict 视图/集合增删，这些名字在真实仓库里几乎总是内置方法）
   'append', 'extend', 'insert', 'remove', 'pop', 'clear', 'copy', 'count',
   'index', 'reverse', 'sort', 'setdefault', 'popitem', 'fromkeys',
+  'items', 'keys', 'values', 'get', 'update', 'add', 'discard', 'union',
+  'intersection', 'difference', 'issubset', 'issuperset',
   // 字符串/字节
   'strip', 'lstrip', 'rstrip', 'join', 'split', 'splitlines', 'startswith',
   'endswith', 'replace', 'find', 'rfind', 'lower', 'upper', 'casefold',
@@ -154,6 +158,19 @@ const PYTHON_BUILTIN_METHODS = new Set([
   // argparse / pytest / unittest / signal 等框架 API
   'add_argument', 'parametrize', 'assertEqual', 'MagicMock', 'CliRunner',
   'patch', 'killpg', 'getpgid',
+  // unittest/mock 断言族：TestCase 子类里成百上千条，且永远不指向本仓库
+  'assertIn', 'assertNotIn', 'assertIs', 'assertIsNot', 'assertIsNone',
+  'assertIsNotNone', 'assertRaises', 'assertRaisesRegex', 'assertTrue',
+  'assertFalse', 'assertGreater', 'assertLess', 'assertGreaterEqual',
+  'assertLessEqual', 'assertAlmostEqual', 'assertNotEqual', 'assertRegex',
+  'assertNotRegex', 'assertCountEqual', 'assertListEqual', 'assertDictEqual',
+  'assertSetEqual', 'assertTupleEqual', 'assertMultiLineEqual',
+  'assertLogs', 'assertWarns', 'assert_called', 'assert_called_once',
+  'assert_called_with', 'assert_called_once_with', 'assert_not_called',
+  'assert_any_call', 'assert_has_calls', 'assert_not_awaited',
+  'assert_awaited', 'assert_awaited_once', 'assert_awaited_with',
+  // logging 级别方法：logger 变量在仓库里通常没有本地类型证据
+  'debug', 'info', 'warning', 'error', 'critical', 'exception',
 ])
 
 /**
@@ -179,6 +196,25 @@ const PYTHON_NON_CALL_KEYWORDS = new Set([
   'and', 'as', 'assert', 'del', 'from', 'global', 'in', 'is', 'nonlocal',
   'not', 'or', 'pass', 'raise',
 ])
+
+/**
+ * 把一条 unresolved 调用点写入诊断收集器（仅诊断脚本传入数组）。
+ * 索引路径传 null，函数立即返回，调用点本身不做分支。
+ * @param {Array<object>|null} diagnostics - 收集器或 null。
+ * @param {{path:string, lang?:string}} file - 当前索引文件条目。
+ * @param {{line:number, name:string, receiver?:string}} site - 调用点。
+ * @returns {void}
+ */
+function recordUnresolved(diagnostics, file, site) {
+  if (!Array.isArray(diagnostics)) return
+  diagnostics.push({
+    path: file.path,
+    line: site.line,
+    name: site.name,
+    receiver: site.receiver ?? '',
+    lang: file.lang ?? '',
+  })
+}
 
 /** 能作为调用发起者/目标的函数类符号种类。 */
 const CALLABLE_KINDS = new Set(['function', 'method'])
@@ -607,12 +643,15 @@ function narrowByImports(candidates, site, bindings, classPaths) {
  * 唯一类符号（构造边，toSymbol 为类名，语义是实例化该类）。
  * @param {object[]} files - 索引文件条目（含 path/symbols/callSites）。
  * @param {Array<object>} [edges] - 文件级依赖边，用于导入绑定感知的候选收窄。
+ * @param {Array<object>|null} [diagnostics] - 可选的未解析明细收集器（诊断脚本用）；
+ *   传入数组时每发现一个 unresolved 调用点追加 `{path,line,name,receiver,lang}`。
+ *   索引与影响面不传，运行时无额外开销。
  * @returns {{calls: object[], truncated: boolean, ambiguous: number,
  *   unresolved: number, external: number}}
  *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
  *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
  */
-export function buildCallEdges(files, edges) {
+export function buildCallEdges(files, edges, diagnostics = null) {
   const entries = Array.isArray(files) ? files : []
   /** @type {Map<string, Array<{path:string, line:number, parent?:string, name:string}>} */
   const definitions = new Map()
@@ -738,7 +777,10 @@ export function buildCallEdges(files, edges) {
       if (!target) {
         if (candidates.length === 0) {
           if (isExternalCall(site, file.lang, knownNames)) external += 1
-          else unresolved += 1
+          else {
+            unresolved += 1
+            recordUnresolved(diagnostics, file, site)
+          }
         } else ambiguous += 1
         continue
       }

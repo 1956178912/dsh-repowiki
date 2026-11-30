@@ -5,6 +5,41 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.299.0] - 2026-11-30
+
+### Added
+
+- **Unresolved-call diagnostics** (`npm run diagnose:calls -- <dir ...>`, dev-only):
+  `buildCallEdges` accepts an optional diagnostics collector that records each
+  unresolved call site with `{path, line, name, receiver, lang}`; the script
+  aggregates by name, receiver, language and file so the next systematic gap
+  is chosen from data rather than guesswork. Index building never passes the
+  collector, so the runtime path keeps zero overhead and the array stays out
+  of the index.
+- **Python builtin-method coverage extended**: dict views and set operations
+  (`items`, `keys`, `values`, `get`, `update`, `add`, `discard`, …), the full
+  unittest/mock assertion family (`assertIsNone`, `assertRaisesRegex`,
+  `assert_called_once_with`, …) and logging levels (`debug`/`info`/`warning`/
+  `error`/`critical`/`exception`) now classify as external **only when no
+  repository symbol shares the name** — a local definition still wins.
+- **Known module receivers extended**: `importlib`, `click`, `typer`, `yaml`,
+  `httpx`, `tomllib` and `mock` join the module-object list, so
+  `click.option(...)`, `importlib.import_module(...)` and `yaml.safe_load(...)`
+  stop counting as recall gaps.
+
+### Changed
+
+- Index parser version 42 → 43 (one-time rebuild; schema and call-graph
+  semantics unchanged).
+
+Measured on the two Python-heavy corpora, calls and ambiguous counts are
+unchanged while unresolved moves 1:1 into external (the honest bucket):
+AITester 2,658 → 1,464 unresolved / 36,407 → 37,601 external; skillspector
+1,500 → 980 / 6,788 → 7,308. The remaining top names in AITester are
+`_TOKEN_RE.findall(...)`-style regex variables and third-party objects such as
+`loader.exec_module(...)`, i.e. receiver provenance from assignments — the
+next structural gap, deliberately not attempted here.
+
 ## [0.298.0] - 2026-11-30
 
 ### Added

@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.299.0] - 2026-11-30
+
+- **未解析调用诊断**（`npm run diagnose:calls -- <目录 ...>`，dev-only）：
+  `buildCallEdges` 新增可选诊断收集器，逐条记录 unresolved 调用点的
+  `{path, line, name, receiver, lang}`；脚本按名称/接收者/语言/文件聚合，
+  让下一处系统性缺口由数据决定。索引路径不传收集器，运行时零开销，明细也
+  不进索引。
+- **Python 内置方法覆盖扩展**：dict 视图与集合操作（`items/keys/values/get/
+  update/add/discard` 等）、完整 unittest/mock 断言族（`assertIsNone`、
+  `assertRaisesRegex`、`assert_called_once_with` 等）与 logging 级别方法
+  （`debug/info/warning/error/critical/exception`）归入 external，**且仅在
+  仓库没有同名符号时生效**——本地定义仍然优先。
+- **已知模块 receiver 扩展**：`importlib`、`click`、`typer`、`yaml`、
+  `httpx`、`tomllib`、`mock` 加入模块对象清单，`click.option(...)`、
+  `importlib.import_module(...)`、`yaml.safe_load(...)` 不再算召回缺口。
+- 解析器版本 42→43（一次性重建；schema 与调用图语义不变）。两个 Python 语料
+  上 calls/ambiguous 不变，unresolved 1:1 转入 external（诚实桶）：
+  AITester 2,658→1,464 / external 36,407→37,601；skillspector 1,500→980 /
+  6,788→7,308。AITester 剩余头部是 `_TOKEN_RE.findall(...)` 这类正则变量与
+  `loader.exec_module(...)` 这类第三方对象——即"赋值来源推断"，本轮有意不做，
+  留作下一处结构性缺口。
+
 ## [0.298.0] - 2026-11-30
 
 - **调用爆炸半径**：符号作用域（含调用图）新增 `callBlast {callers, sites,

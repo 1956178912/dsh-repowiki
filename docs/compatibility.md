@@ -221,3 +221,4 @@ accept 与 entry 不产符号；记录变体部与 `declare` 块的复杂嵌套�
 8. 架构页冒烟：`repowiki-generate` 产出的架构总览应含「调用结构」节（中枢带 `path#Lx-Ly` 引用、环带代表回路），索引无 `calls` 时该节不出现；`verify:wiki` 对新引用照常校验行号与指纹（v0.296.0）
 9. 外部分类冒烟：`repowiki-status` 的 `Call graph:` 行中 external 应包含"索引外导入"的来源（如 Python 测试文件里的 `patch(...)`、`re.findall(...)`），且这些调用不出现在 calls 里；`classInheritance` 对 `class X(unittest.TestCase)` 应带 `module:'unittest'`（v0.297.0）
 10. 影响半径冒烟：符号作用域 `repowiki-impact` 应输出 `callBlast.callers/sites`（不同调用方函数数 vs 调用点数，如本仓库 `readIndex` 9/17、`assessRisk` 1/6），≥5 时风险因子点名 `caller function(s) depend on changed symbol`；受影响依赖方全是测试时 `confinement.state='tests'`、文本出现 `impact confined to test file(s)` 且风险 -10（v0.298.0）
+11. 未解析诊断冒烟：`npm run diagnose:calls -- <目录>` 应输出总计数与按名称/接收者/语言/文件的前 30 项，且 `unresolved` 与索引 `stats.callsUnresolved` 一致；Python 语料里 `items/keys`、`assertIsNone`、`logger.warning`、`click.option` 应计入 external 而非 unresolved；仓库存在同名定义时不判外部（v0.299.0，解析器 v43，需重建索引）

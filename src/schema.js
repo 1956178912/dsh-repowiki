@@ -105,7 +105,7 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
  *  v41：无函数/方法候选的裸类名调用归因到唯一类符号（构造/实例化边，
  *       toSymbol 为类名），本地优先并经导入绑定收窄；解析规则未变，但
  *       派生调用边语义变化，旧缓存需重算。 */
-export const INDEX_PARSER_VERSION = 42
+export const INDEX_PARSER_VERSION = 43
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
