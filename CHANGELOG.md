@@ -5,6 +5,44 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.302.0] - 2026-11-30
+
+### Fixed
+
+- **Docstring examples were indexed as code**: the shared source masker handled
+  single-line quotes only, so the body of a Python triple-quoted string was
+  scanned as source. Documentation snippets turned into call sites
+  (`pool.acquire()`, `print(...)`, macro examples), which inflated
+  `callsUnresolved`, injected pseudo-bindings into `files[].receiverOrigins`
+  (crowding out the real binding and quietly blocking external proof), recorded
+  `class X(Y):` from a docstring as inheritance, and produced **false call
+  edges** whenever an example name matched a repository symbol. `maskSources`
+  now masks `"""…"""` and `'''…'''` — single-line and multi-line — as one region,
+  and code after the closing quotes still parses normally.
+- **Escaped newlines shifted line numbers**: inside ordinary strings the masker
+  consumed a backslash escape together with the character after it, so a trailing
+  `\` (as in `PROMPT = """\`) swallowed the line break. The masked array ended up
+  shorter than the source, and every call site after that line was reported one
+  (or more) lines early — 981 AITester and 617 skillspector sites sat on a line
+  that did not even contain their name, so card deep links and citations pointed
+  at the wrong place. Escapes no longer consume a line break; the invariant
+  "`site.name` appears on `site.line`" now holds for all 88,228 + 13,432 sites.
+
+### Changed
+
+- Parser v46 (schema stays v9): `callSites`, `classInheritance` and
+  `receiverOrigins` are re-extracted, so existing indexes need a rebuild.
+
+### Measured
+
+| Corpus | `callsUnresolved` | `callsAmbiguous` | module-level call sites | call edges |
+|---|---|---|---|---|
+| AITester | 962 → 606 | 6,686 → 6,655 | 882 → 682 | 20,000 (cap) |
+| skillspector | 596 → 276 | 580 → 557 | 391 → 319 | 4,633 → 4,607 (−26, none added) |
+
+Line-number invariant (`site.name` must appear on `site.line`): AITester
+981 → 0 violations, skillspector 617 → 0.
+
 ## [0.301.0] - 2026-11-30
 
 ### Added

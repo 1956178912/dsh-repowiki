@@ -113,8 +113,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
  *       `_TOKEN_RE = re.compile(...)` 这类外部对象的成员调用归入 external；
  *       Python `import x as y` 的别名也写入 aliases 参与外部证明。旧缓存需重提取。
  *  v45：同作用域多次绑定时记录全部生产者（不是全部一致才保留），并支持
- *       海象赋值与闭包捕获（内层函数复用外层绑定）；旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 45
+ *       海象赋值与闭包捕获（内层函数复用外层绑定）；旧缓存需重提取。
+ *  v46：源码遮蔽补 Python 三引号字符串（docstring / 跨行字符串），文档示例
+ *       里的 `foo()` 不再成为调用点、也不再产生继承声明；旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 46
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

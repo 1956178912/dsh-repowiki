@@ -70,6 +70,40 @@ test('extractCallSites：Python def 行排除、普通调用被捕获', () => {
   assert.deepEqual(sites.map(s => [s.name, s.line, s.owner]), [['beta', 2, 'alpha']])
 })
 
+test('extractCallSites：Python 三引号 docstring / 跨行字符串整体遮蔽', () => {
+  const code = [
+    'def alpha():',
+    '    """示例：',
+    '    pool.acquire()',
+    '    beta("x")',
+    '    """',
+    "    raw = '''",
+    '    beta(1)',
+    "    '''",
+    '    beta(2)',
+    '    """单行 """',
+    '    return beta(3)',
+    '',
+    'def beta(n):',
+    '    return n',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'python'))
+  assert.deepEqual(sites.map(s => [s.name, s.line]), [['beta', 9], ['beta', 11]], 'docstring/跨行字符串里的示例不是调用点，真实调用保留')
+  assert.deepEqual(sites.map(s => s.owner), ['alpha', 'alpha'])
+})
+
+test('extractClassInheritance：docstring 里的 class 声明不算继承', () => {
+  const code = [
+    'class Real(Base):',
+    '    """',
+    '    class Fake(unittest.TestCase):',
+    '    """',
+    '    pass',
+  ].join('\n')
+  const rels = extractClassInheritance(code, 'python')
+  assert.deepEqual(rels.map(rel => [rel.name, rel.base]), [['Real', 'Base']])
+})
+
 test('extractCallSites：控制流关键字与未知名字保留为站点但由解析阶段过滤', () => {
   const code = ['function alpha() {', '  if (ready) {}', '  return value', '}', 'function ready() {}'].join('\n')
   const sites = extractCallSites(code, extractSymbols(code, 'javascript'))

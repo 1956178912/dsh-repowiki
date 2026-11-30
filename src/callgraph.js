@@ -264,22 +264,28 @@ const NON_CALL_KEYWORDS = new Set([
 /**
  * 遮蔽注释与字符串内容（保持字符位置与换行，便于按行号扫描）。
  * 支持 `//`、块注释、`#` 行注释（仅当该行此前只有空白，避免误伤 JS
- * 私有字段 `#x`）、单/双引号与反引号模板（含转义）。
+ * 私有字段 `#x`）、单/双引号与反引号模板（含转义），以及 Python 的
+ * 三引号字符串（`"""…"""` / `'''…'''`，可跨行）。
+ *
+ * 三引号是 docstring 的主要载体：不遮蔽就会把文档示例里的 `foo()`、
+ * `pool.acquire()` 当成真实调用点，既虚增调用数，也会在示例名与仓库符号
+ * 同名时造出假边。三引号字符串从开头直到配对的三个引号都按内容遮掉。
  * @param {string} text - 源码全文。
  * @returns {string[]} 与源码行等长的遮蔽后行数组（遮蔽字符替换为空格）。
  */
 function maskSources(text) {
   const lines = []
   let line = ''
-  let mode = 'code' // code | line | block | single | double | backtick
+  let mode = 'code' // code | line | block | single | double | backtick | triple
   let blockDepth = 0
+  let tripleQuote = ''
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
     const next = text[i + 1]
     if (ch === '\n') {
       lines.push(line)
       line = ''
-      // 单行注释与普通引号在行尾结束；块注释与模板字符串可跨行
+      // 单行注释与普通引号在行尾结束；块注释、模板字符串与三引号可跨行
       if (mode === 'line' || mode === 'single' || mode === 'double') mode = 'code'
       continue
     }
@@ -294,9 +300,19 @@ function maskSources(text) {
       line += ' '
       continue
     }
+    if (mode === 'triple') {
+      if (ch === tripleQuote && next === tripleQuote && text[i + 2] === tripleQuote) {
+        line += '   '; i += 2; mode = 'code'; tripleQuote = ''
+        continue
+      }
+      line += ' '
+      continue
+    }
     if (mode === 'single' || mode === 'double' || mode === 'backtick') {
       const quote = mode === 'single' ? '\'' : mode === 'double' ? '"' : '`'
-      if (ch === '\\') { line += '  '; i += 1; continue }
+      // 转义只吞掉被转义的字符；行尾反斜杠不能连换行一起吞掉，否则遮蔽结果
+      // 比源码少一行，之后所有行号都会偏移（真实仓库里 `"""\` 就踩过这个坑）
+      if (ch === '\\' && next !== '\n') { line += '  '; i += 1; continue }
       if (ch === quote) { line += ' '; mode = 'code'; continue }
       line += ' '
       continue
@@ -306,6 +322,11 @@ function maskSources(text) {
     if (ch === '/' && next === '*') { line += '  '; i += 1; mode = 'block'; blockDepth = 1; continue }
     // `#` 行注释：仅当本行此前只有空白（Python/Ruby/Shell 注释在行首或缩进后）
     if (ch === '#' && line.trim() === '') { line += ' '; mode = 'line'; continue }
+    // 三引号优先于单引号：`"""` 是跨行字符串，不能按两次空字符串处理
+    if ((ch === '"' || ch === '\'') && next === ch && text[i + 2] === ch) {
+      line += '   '; i += 2; mode = 'triple'; tripleQuote = ch
+      continue
+    }
     if (ch === '\'' || ch === '"' || ch === '`') {
       line += ' '
       mode = ch === '\'' ? 'single' : ch === '"' ? 'double' : 'backtick'
