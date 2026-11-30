@@ -431,32 +431,39 @@ function extractReceiverTypes(lines) {
 }
 
 /**
- * 提取函数/方法签名里的形参名，用于阻断"同名形参遮蔽外层赋值"的外部判定。
- * 只识别行内的 `def name(...)` 与 `function name(...)`；多行签名取起始行
- * （参数列表未闭合时取到行尾），方法简写（`name(args) {`）不识别。因此本表
- * 只用于**放弃**判定，不会扩大外部分流范围。
+ * 提取函数/方法签名里的形参名，按作用域名分组，用于阻断"同名形参遮蔽
+ * 外层赋值"的外部判定。只识别行内的 `def name(...)` 与 `function
+ * name(...)`；多行签名取起始行（参数列表未闭合时取到行尾），方法简写
+ * （`name(args) {`）不识别。因此本表只用于**放弃**判定，不会扩大外部分流
+ * 范围。同名作用域（如不同类里的同名方法）合并为一组，宁可多放弃。
  * @param {string[]} lines - 遮蔽后的源码行。
- * @param {object[]} symbols - 文件符号（用于定位签名行）。
+ * @param {object[]} scopes - 作用域符号（用于定位签名行）。
  * @param {string} lang - 语言 id。
- * @returns {Set<string>} 形参名集合。
+ * @returns {Map<string, Set<string>>} 作用域名 → 形参名集合。
  */
-function collectParameterNames(lines, symbols, lang) {
-  const names = new Set()
+function collectScopeParameters(lines, scopes, lang) {
   const pattern = lang === 'python'
     ? /^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(([^)]*)/
     : /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(([^)]*)/
-  for (const sym of Array.isArray(symbols) ? symbols : []) {
+  /** @type {Map<string, Set<string>>} */
+  const byScope = new Map()
+  for (const sym of Array.isArray(scopes) ? scopes : []) {
     if (!sym || !CALLABLE_KINDS.has(sym.kind) || !Number.isInteger(sym.line)) continue
     const signature = lines[sym.line - 1]
     if (typeof signature !== 'string') continue
     const match = pattern.exec(signature)
     if (!match) continue
+    let names = byScope.get(sym.name)
+    if (!names) {
+      names = new Set()
+      byScope.set(sym.name, names)
+    }
     for (const raw of match[1].split(',')) {
       const token = raw.trim().replace(/^\*+/, '').replace(/[:=].*$/, '').trim()
       if (/^[A-Za-z_$][\w$]*$/.test(token)) names.add(token)
     }
   }
-  return names
+  return byScope
 }
 
 /**
@@ -500,6 +507,9 @@ function parseBindings(line, lang) {
     if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
     const assign = /^\s*([A-Za-z_]\w*)(?:\s*:\s*[^=]+?)?\s*=(?!=)\s*(.+)$/.exec(line)
     if (assign) out.push({ name: assign[1], rhs: assign[2].trim() })
+    // 海象赋值 `(m := re.search(...))`：绑定作用域与所在函数相同
+    const walrus = /\(\s*([A-Za-z_]\w*)\s*:=\s*(.+?)\s*\)/.exec(line)
+    if (walrus) out.push({ name: walrus[1], rhs: walrus[2].trim() })
     // for x in expr:（元组目标不取）
     const forIn = /^\s*(?:async\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:\s*$/.exec(line)
     if (forIn) out.push({ name: forIn[1], rhs: forIn[2].trim() })
@@ -523,9 +533,30 @@ function parseBindings(line, lang) {
 }
 
 /**
+ * 判断右侧表达式是否含顶层条件分支（三元 `? :`、`a if c else b`、`or`/`and`
+ * 短路）。这类表达式的取值取决于运行期条件，可能是不同来源的对象，不能当作
+ * "单一调用链"的来源证据。
+ * @param {string} value - 去除 await 后的右侧表达式。
+ * @returns {boolean} 是否含顶层条件分支。
+ */
+function hasTopLevelConditional(value) {
+  let depth = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
+    else if (depth === 0) {
+      if (ch === '?') return true
+      if (/\s/.test(ch) && /^\s+(?:if|else|or|and)\b/.test(value.slice(i))) return true
+    }
+  }
+  return false
+}
+
+/**
  * 从右侧表达式提取"生产者链"：`re.compile(...)` → `re.compile`，
  * `new Service(...)` → `new Service`，`open(...)` → `open`。
- * 只接受调用式右侧；字面量、容器、变量别名等不产生来源证据。
+ * 只接受调用式右侧；字面量、容器、变量别名、条件表达式等不产生来源证据。
  * @param {string} rhs - 右侧表达式。
  * @param {string} lang - 语言 id。
  * @returns {string} 生产者链；无法判定时为空串。
@@ -533,6 +564,7 @@ function parseBindings(line, lang) {
 function producerOf(rhs, lang) {
   const value = typeof rhs === 'string' ? rhs.replace(/^await\s+/, '').trim() : ''
   if (value === '') return ''
+  if (hasTopLevelConditional(value)) return ''
   if (lang !== 'python') {
     const ctor = /^new\s+([A-Za-z_$][\w$]*)/.exec(value)
     if (ctor) return `new ${ctor[1]}`
@@ -556,29 +588,61 @@ function enclosingScope(scopes, line) {
 }
 
 /**
+ * 找到包含指定作用域的最近外层作用域（函数/方法/类）。
+ * @param {object[]} scopes - 作用域符号。
+ * @param {object} scope - 目标作用域。
+ * @returns {object|null} 外层作用域；无则为 null。
+ */
+function enclosingParent(scopes, scope) {
+  let best = null
+  for (const sym of scopes) {
+    if (sym === scope) continue
+    if (sym.line <= scope.line && scope.endLine <= sym.endLine
+      && (best === null || sym.line > best.line)) best = sym
+  }
+  return best
+}
+
+/**
  * 从源码提取 receiver 的来源绑定（结构性证据，供外部判定使用）。
  *
  * 覆盖三类高置信绑定：赋值（`x = re.compile(…)`）、迭代（`for m in
- * pattern.finditer(…)`）、上下文管理器（`with open(…) as f`），以及
- * `self.x`/`this.x` 属性赋值。函数/方法作用域按 (owner, name) 精确匹配，
- * 因此不同函数各自绑定互不污染；模块顶层与类体的来源会被更内层作用域复用，
- * 所以额外要求该名字在整个文件里只出现一次绑定。同一作用域内多次绑定时，
- * 只有全部生产者一致才保留；出现非调用式绑定（来源不明）或同名形参时放弃。
+ * pattern.finditer(…)`）、上下文管理器（`with open(…) as f`）、海象赋值
+ * （`(m := re.search(…))`），以及 `self.x`/`this.x` 属性赋值。函数/方法
+ * 作用域按 (owner, name) 精确匹配，因此不同函数各自绑定互不污染；模块顶层
+ * 与类体的来源会被更内层作用域复用，所以额外要求该名字在整个文件里只出现
+ * 一次绑定。
+ *
+ * 同一作用域内多次绑定时**保留全部生产者**（`producers` 字段）：只要每一次
+ * 绑定都能独立证明来自索引之外，运行期无论走到哪一支都不可能是仓库定义。
+ * 任何一次绑定来源不明（非调用式右值、形参）则整条记录放弃。
+ *
+ * 闭包捕获：内层函数没有自己的绑定、也没有同名形参时，把外层函数里可见的
+ * 绑定搬进内层作用域（`owner` 记为内层函数名），使
+ * `start = threading.Event()` 之后内层线程函数里的 `start.wait()` 可判定。
+ * 只搬运**本文件真正用作 receiver** 的名字，且要求内层作用域名在文件内唯一。
  * @param {string[]} lines - 遮蔽后的源码行数组。
  * @param {object[]} symbols - 文件符号。
  * @param {string} lang - 语言 id（仅 python/javascript/typescript 生效）。
  * @param {Set<string>} [receiverNames] - 本文件出现的 receiver 名（限定提取范围）。
- * @returns {Array<{name:string, producer:string, line:number, owner:string}>}
- *   按名字/行号排序的来源记录；owner 为空串表示模块顶层，类名表示类体属性。
+ * @param {Map<string, Set<string>>} [receiverNamesByScope] - 各作用域实际用作
+ *   receiver 的名字（限定闭包搬运范围，避免把无关绑定搬进内层）。
+ * @returns {Array<{name:string, producer:string, line:number, owner:string,
+ *   producers?:string[]}>} 按名字/行号排序的来源记录；owner 为空串表示模块
+ *   顶层，类名表示类体属性。多次绑定且生产者不同时附带 `producers`。
  */
-export function extractReceiverOrigins(lines, symbols, lang = '', receiverNames = null) {
+export function extractReceiverOrigins(lines, symbols, lang = '', receiverNames = null,
+  receiverNamesByScope = null) {
   if (!ORIGIN_LANGS.has(lang) || !Array.isArray(lines)) return []
   const wanted = receiverNames instanceof Set ? receiverNames : null
   if (wanted && wanted.size === 0) return []
   const scopes = (Array.isArray(symbols) ? symbols : []).filter(sym =>
     sym && SCOPE_KINDS.has(sym.kind) && typeof sym.name === 'string'
     && Number.isInteger(sym.line) && Number.isInteger(sym.endLine))
-  const params = collectParameterNames(lines, scopes, lang)
+  const scopeParams = collectScopeParameters(lines, scopes, lang)
+  /** @type {Set<string>} 文件内任意函数的形参名（模块/类体来源的遮蔽判据） */
+  const anyParam = new Set()
+  for (const names of scopeParams.values()) for (const name of names) anyParam.add(name)
   /** @type {Map<string, number>} 每个名字在整个文件里的绑定次数 */
   const bindingCount = new Map()
   /** @type {Map<string, {name:string, owner:string, kind:string, line:number, producers:string[]}>} */
@@ -605,19 +669,73 @@ export function extractReceiverOrigins(lines, symbols, lang = '', receiverNames 
       record.producers.push(producerOf(binding.rhs, lang))
     }
   }
+  /** 全部绑定都有可判定的调用式生产者（是否外部交由调用图证明阶段判定）。 */
+  const resolvable = record => record.producers.length > 0
+    && record.producers.every(item => typeof item === 'string' && item !== '')
+  /** @type {Array<{name:string, producer:string, line:number, owner:string, producers?:string[]}>} */
   const origins = []
-  for (const record of byScope.values()) {
-    // 同一作用域内多次绑定：来源必须全部一致且可判定，否则不猜
-    const producer = record.producers[0]
-    if (!producer) continue
-    if (record.producers.some(item => item !== producer)) continue
-    if (params.has(record.name)) continue
-    // 函数/方法作用域精确匹配；类体与模块顶层会被其他作用域复用，要求全文件唯一
-    const scoped = record.kind === 'function' || record.kind === 'method'
-    if (!scoped && (bindingCount.get(record.name) ?? 0) !== 1) continue
-    origins.push({ name: record.name, producer, line: record.line, owner: record.owner })
+  /** @param {object} record @param {string} owner */
+  const pushOrigin = (record, owner) => {
+    const producers = [...new Set(record.producers)]
+    const entry = { name: record.name, producer: producers[0], line: record.line, owner }
+    if (producers.length > 1) entry.producers = producers
+    origins.push(entry)
   }
-  origins.sort((a, b) => (a.name === b.name ? 0 : a.name < b.name ? -1 : 1) || a.line - b.line)
+  for (const record of byScope.values()) {
+    if (!resolvable(record)) continue
+    const scoped = record.kind === 'function' || record.kind === 'method'
+    if (scoped) {
+      // 本作用域形参遮蔽同名绑定时不判
+      const params = scopeParams.get(record.owner)
+      if (params && params.has(record.name)) continue
+    } else {
+      // 类体与模块顶层会被其他作用域复用，要求全文件唯一且不被任何形参遮蔽
+      if ((bindingCount.get(record.name) ?? 0) !== 1) continue
+      if (anyParam.has(record.name)) continue
+    }
+    pushOrigin(record, record.owner)
+  }
+  if (wanted) {
+    /** @type {Map<string, number>} 作用域名出现次数（同名作用域无法安全搬运） */
+    const scopeNameCount = new Map()
+    for (const scope of scopes) {
+      if (scope.kind === 'function' || scope.kind === 'method') {
+        scopeNameCount.set(scope.name, (scopeNameCount.get(scope.name) ?? 0) + 1)
+      }
+    }
+    for (const scope of scopes) {
+      if (scope.kind !== 'function' && scope.kind !== 'method') continue
+      if ((scopeNameCount.get(scope.name) ?? 0) !== 1) continue
+      const ownParams = scopeParams.get(scope.name)
+      const prefix = `${scope.name}\u0000`
+      // 只搬运该作用域真正用作 receiver 的名字（调用方给了逐作用域表时）
+      const used = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
+      if (used && used.size === 0) continue
+      for (const name of used ?? wanted) {
+        if (ownParams && ownParams.has(name)) continue
+        // 本作用域已有该名字的绑定（无论是否可判定）→ 外层不可见
+        if (byScope.has(`${prefix}${name}`)) continue
+        let source = null
+        let parent = enclosingParent(scopes, scope)
+        while (parent !== null) {
+          if (parent.kind !== 'function' && parent.kind !== 'method') break
+          const parentParams = scopeParams.get(parent.name)
+          // 外层形参同名 → 外层可见的不是那条绑定，停止上溯
+          if (parentParams && parentParams.has(name)) break
+          const record = byScope.get(`${parent.name}\u0000${name}`)
+          if (record) {
+            // 外层自己绑定了这个名字：可判定就采用，否则不继续往上猜
+            if (resolvable(record)) source = record
+            break
+          }
+          parent = enclosingParent(scopes, parent)
+        }
+        if (source !== null) pushOrigin(source, scope.name)
+      }
+    }
+  }
+  origins.sort((a, b) => (a.name === b.name ? 0 : a.name < b.name ? -1 : 1) || a.line - b.line
+    || (a.owner === b.owner ? 0 : a.owner < b.owner ? -1 : 1))
   return origins
 }
 
@@ -679,8 +797,21 @@ export function extractCalls(text, symbols, lang = '') {
   }
   // 只为本文件真正用作 receiver 的名字提取来源，避免把无关局部分配写进索引
   const receivers = new Set()
-  for (const site of sites) if (site.receiver) receivers.add(site.receiver)
-  const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receivers)
+  /** @type {Map<string, Set<string>>} 作用域名 → 该作用域里用作 receiver 的名字 */
+  const receiversByOwner = new Map()
+  for (const site of sites) {
+    if (!site.receiver) continue
+    receivers.add(site.receiver)
+    const owner = typeof site.owner === 'string' ? site.owner : ''
+    if (!owner) continue
+    let names = receiversByOwner.get(owner)
+    if (!names) {
+      names = new Set()
+      receiversByOwner.set(owner, names)
+    }
+    names.add(site.receiver)
+  }
+  const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receivers, receiversByOwner)
   return { sites, receiverOrigins }
 }
 
@@ -844,6 +975,21 @@ function producerProof(producer, ctx, depth) {
  */
 export function producerIsExternal(producer, lang = '', knownNames, classNames, info) {
   return producerProof(producer, { lang, knownNames, classNames, info, origins: null, owner: '' }, 0)
+}
+
+/**
+ * 判断一条 receiver 来源是否整体来自索引之外。同一作用域内可能有多条绑定
+ * （`match = _A.finditer(...)` 与 `match = _B.finditer(...)` 分别在不同分支），
+ * 只有每一条都能独立证明才成立：运行期走任一支都不可能是仓库定义。
+ * @param {{producer:string, producers?:string[]}} origin - 来源记录。
+ * @param {object} ctx - 判定上下文（同 {@link producerProof}）。
+ * @returns {boolean} 是否可证明来自索引之外。
+ */
+function originIsExternal(origin, ctx) {
+  const producers = Array.isArray(origin.producers) && origin.producers.length > 0
+    ? origin.producers
+    : [origin.producer]
+  return producers.every(producer => producerProof(producer, ctx, 0))
 }
 
 /**
@@ -1045,7 +1191,7 @@ export function buildCallEdges(files, edges, diagnostics = null) {
   // 导入来源证明：索引自己解析不出边的非相对导入，其绑定名属于索引外
   const externalImports = buildExternalImports(entries, edges)
   // 赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询
-  /** @type {Map<string, Map<string, {name:string, producer:string}>>} */
+  /** @type {Map<string, Map<string, {name:string, producer:string, producers:string[]}>>} */
   const receiverOrigins = new Map()
   for (const file of entries) {
     if (!file || typeof file.path !== 'string' || !Array.isArray(file.receiverOrigins)) continue
@@ -1053,7 +1199,11 @@ export function buildCallEdges(files, edges, diagnostics = null) {
     for (const origin of file.receiverOrigins) {
       if (!origin || typeof origin.name !== 'string' || typeof origin.producer !== 'string' || !origin.producer) continue
       const owner = typeof origin.owner === 'string' ? origin.owner : ''
-      map.set(`${owner}\u0000${origin.name}`, { name: origin.name, producer: origin.producer })
+      const producers = Array.isArray(origin.producers)
+        ? origin.producers.filter(item => typeof item === 'string' && item)
+        : [origin.producer]
+      if (producers.length === 0) continue
+      map.set(`${owner}\u0000${origin.name}`, { name: origin.name, producer: origin.producer, producers })
     }
     if (map.size > 0) receiverOrigins.set(file.path, map)
   }
@@ -1088,10 +1238,10 @@ export function buildCallEdges(files, edges, diagnostics = null) {
       if (receiver) {
         const fileOrigins = receiverOrigins.get(file.path)
         const origin = receiverOriginFor(fileOrigins, site)
-        if (origin && producerProof(origin.producer, {
+        if (origin && originIsExternal(origin, {
           lang: file.lang, knownNames, classNames, info: externalInfo,
           origins: fileOrigins, owner: origin.owner,
-        }, 0)) {
+        })) {
           external += 1
           continue
         }

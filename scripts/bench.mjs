@@ -8,7 +8,8 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { makeFakeFs } from '../test/fake-fs.mjs'
 import { buildIndex } from '../src/indexer.js'
-import { buildCallEdges } from '../src/callgraph.js'
+import { buildCallEdges, extractCalls } from '../src/callgraph.js'
+import { extractSymbols } from '../src/symbols.js'
 
 /**
  * 生成合成仓库。
@@ -214,6 +215,47 @@ async function main() {
     console.log(`| without | ${noOrigins.calls.length} | ${noOrigins.external} | ${noOrigins.unresolved} |`)
     if (withOrigins.calls.length !== 0 || withOrigins.external !== originCalls || noOrigins.calls.length !== originCalls) {
       throw new Error(`receiver provenance failed: calls ${withOrigins.calls.length}, external ${withOrigins.external}, baseline calls ${noOrigins.calls.length}`)
+    }
+
+    // 多绑定合取 + 闭包捕获：外层函数里同一名字被两个外部来源反复绑定，内层
+    // 闭包调用其方法；仓库另有一个同名自由函数 group 制造误认领对照
+    const closureCalls = 200
+    const closureCode = [
+      'PATTERN_A = re.compile("a")',
+      'PATTERN_B = re.compile("b")',
+      'def scan(manifest, picks):',
+      '    for match in PATTERN_A.finditer(manifest):',
+      '        picks.append(match)',
+      '    for match in PATTERN_B.finditer(manifest):',
+      '        picks.append(match)',
+      '    def inner(i):',
+      ...Array.from({ length: closureCalls }, (_, i) => `        match.group(${i})`),
+      '    return inner(0)',
+    ].join('\n')
+    const closureSymbols = extractSymbols(closureCode, 'python')
+    const closureExtract = extractCalls(closureCode, closureSymbols, 'python')
+    const closureFile = {
+      path: 'src/scan.py',
+      lang: 'python',
+      symbols: closureSymbols,
+      callSites: closureExtract.sites,
+      receiverOrigins: closureExtract.receiverOrigins,
+    }
+    const decoy = {
+      path: 'src/utils.py',
+      lang: 'python',
+      symbols: [{ name: 'group', kind: 'function', line: 1, endLine: 2 }],
+    }
+    const withClosure = buildCallEdges([closureFile, decoy])
+    const withoutClosure = buildCallEdges([{ ...closureFile, receiverOrigins: [] }, decoy])
+    console.log(`\nclosure capture (${closureCalls} method calls on a receiver bound in the outer function twice):`)
+    console.log('| mode | calls | external | unresolved |')
+    console.log('|---|---|---|---|')
+    console.log(`| with multi-binding + closure | ${withClosure.calls.length} | ${withClosure.external} | ${withClosure.unresolved} |`)
+    console.log(`| without | ${withoutClosure.calls.length} | ${withoutClosure.external} | ${withoutClosure.unresolved} |`)
+    if (withClosure.calls.length !== 1 || withClosure.unresolved !== 0
+      || withClosure.external < closureCalls || withoutClosure.calls.length < closureCalls) {
+      throw new Error(`closure capture failed: calls ${withClosure.calls.length}, external ${withClosure.external}, baseline calls ${withoutClosure.calls.length}`)
     }
   } finally {
     nodefs.rmSync(dir, { recursive: true, force: true })

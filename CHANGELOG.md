@@ -5,6 +5,59 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.301.0] - 2026-11-30
+
+### Added
+
+- **Multi-binding provenance**: a receiver bound more than once in the same
+  scope (`match = _A.finditer(...)` in one branch, `_B.finditer(...)` in another)
+  keeps every producer in a new optional `producers` array. External proof now
+  requires **each** binding to prove an out-of-index producer on its own, so one
+  repository-code branch keeps normal attribution instead of being waved through.
+  Bindings with an unprovable right-hand side (`None`, containers, parameters)
+  still drop the whole record.
+- **Closure capture**: an inner function or nested test helper now sees bindings
+  made in its enclosing function (`barrier = threading.Barrier(2)` → the worker
+  closure's `barrier.wait()`), carried into the inner scope only for names it
+  actually uses as a receiver. A same-name parameter on either side or the inner
+  function's own rebinding blocks the carry, and the enclosing scope name has to
+  be unique in the file.
+- **Walrus assignment** (`(m := re.search(...))`) counts as a binding in the
+  function scope. Conditional right-hand sides (`a if c else b`, `or`/`and`)
+  are rejected outright: the runtime value may come from different producers.
+
+### Fixed
+
+- **Python multi-line signatures truncated the symbol block**: `def f(
+ ...
+
+  ) -> T:` ended the symbol at the closing `)` line, so every body call was
+  attributed to module level and receiver evidence could only be reused when the
+  name was bound once in the whole file. The definition header is now measured by
+  bracket balance (arguments, return annotation, multi-line base lists) before
+  the indentation block is computed; classes with multi-line bases get the same
+  fix. Body calls stay with their function and their provenance stays visible.
+
+### Changed
+
+- Index schema 8 → 9 (`receiverOrigins` entries may carry `producers`), parser
+  44 → 45 (one-time rebuild).
+- `npm run bench` gains a `closure capture` scenario: 200 calls on a receiver
+  bound twice in the outer function resolve to 0 unresolved / 206 external with
+  evidence, versus 201 falsely claimed repository edges without it.
+
+Measured on the Python corpora: AITester unresolved 988 → 962, ambiguous
+6,782 → 6,686, external 40,778 → 40,955; skillspector 678 → 596, ambiguous
+581 → 580, external 7,700 → 7,784, calls 4,634 → 4,633 (60 sites from
+multi-binding/closure, 22 more once the truncated function ranges were fixed).
+Every newly external site is a regex match object (`m.group`/`match.start` from
+`re.finditer`) or a `threading.Barrier`/`Event` closure; no edge was removed.
+Six sites move the other way — into unresolved — and that is the point: the
+truncated ranges used to expose a module-level binding (`subprocess.Popen` for
+the `proc` parameter, `logging.getLogger` for `logger`) to unrelated functions,
+handing them a false external pass. This repository (JS/TS) keeps the same
+call-graph ratios.
+
 ## [0.300.0] - 2026-11-30
 
 ### Added

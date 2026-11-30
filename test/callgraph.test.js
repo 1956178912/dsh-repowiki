@@ -1351,3 +1351,127 @@ test('extractCalls：一次遮蔽同时产出调用点与来源绑定', () => {
   assert.deepEqual(sites.filter(s => s.name === 'findall').map(s => s.receiver), ['TOKEN'])
   assert.deepEqual(receiverOrigins, [{ name: 'TOKEN', producer: 're.compile', line: 2, owner: '' }])
 })
+
+test('extractReceiverOrigins：同作用域多次绑定记录全部生产者', () => {
+  const code = [
+    'def scan(manifest):',
+    '    for match in _A.finditer(manifest):',
+    '        use(match.group(0))',
+    '    for match in _B.finditer(manifest):',
+    '        use(match.group(1))',
+  ].join('\n')
+  const symbols = extractSymbols(code, 'python')
+  const origins = extractReceiverOrigins(code.split('\n'), symbols, 'python', new Set(['match', '_A', '_B']))
+  const match = origins.find(o => o.name === 'match')
+  assert.deepEqual(match.producers, ['_A.finditer', '_B.finditer'], '两次绑定都作为证据保留')
+  assert.equal(match.producer, '_A.finditer', 'producer 保留首个生产者（兼容字段）')
+
+  const literal = [
+    'def scan(manifest):',
+    '    match = _A.finditer(manifest)',
+    '    match = None',
+    '    return match',
+  ].join('\n')
+  assert.deepEqual(extractReceiverOrigins(literal.split('\n'), extractSymbols(literal, 'python'), 'python',
+    new Set(['match'])), [], '出现非调用式绑定（来源不明）时整条记录放弃')
+
+  const twoCalls = [
+    'def scan(manifest):',
+    '    match = _A.finditer(manifest)',
+    '    match = build_match(manifest)',
+    '    return match',
+  ].join('\n')
+  const origin = extractReceiverOrigins(twoCalls.split('\n'), extractSymbols(twoCalls, 'python'), 'python',
+    new Set(['match'])).find(o => o.name === 'match')
+  assert.deepEqual(origin.producers, ['_A.finditer', 'build_match'], '两个调用式产地都记录，是否外部留待证明阶段')
+})
+
+test('buildCallEdges：多绑定全部可证外部才判 external，任一为仓库代码则照常归因', () => {
+  const sites = [
+    { name: 'group', line: 6, owner: 'scan', ownerParent: '', receiver: 'match' },
+    { name: 'start', line: 7, owner: 'scan', ownerParent: '', receiver: 'match' },
+  ]
+  const external = buildCallEdges([
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'scan', kind: 'function', line: 5, endLine: 8 }],
+      receiverOrigins: [
+        { name: '_A', producer: 're.compile', line: 1, owner: '' },
+        { name: '_B', producer: 're.compile', line: 2, owner: '' },
+        { name: 'match', producer: '_A.finditer', producers: ['_A.finditer', '_B.finditer'], line: 5, owner: 'scan' },
+      ],
+      callSites: sites,
+    },
+    { path: 'util.py', lang: 'python', symbols: [{ name: 'group', kind: 'function', line: 1, endLine: 2 }, { name: 'start', kind: 'function', line: 1, endLine: 2 }] },
+  ])
+  assert.equal(external.external, 2, '两条绑定都是正则迭代器，方法调用归入 external')
+
+  const mixed = buildCallEdges([
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'scan', kind: 'function', line: 5, endLine: 8 }],
+      receiverOrigins: [{ name: 'match', producer: 'build_match', producers: ['build_match', '_B.finditer'], line: 5, owner: 'scan' }],
+      callSites: [sites[0]],
+    },
+    { path: 'util.py', lang: 'python', symbols: [{ name: 'group', kind: 'function', line: 1, endLine: 2 }, { name: 'build_match', kind: 'function', line: 1, endLine: 2 }] },
+  ])
+  assert.equal(mixed.external, 0, '其中一次绑定是仓库函数时不判外部')
+  assert.equal(mixed.calls.length, 1, '仍按正常归因建边')
+})
+
+test('extractReceiverOrigins：闭包捕获外层绑定，形参与内层重绑定阻断', () => {
+  const code = [
+    'def test_barrier():',
+    '    barrier = threading.Barrier(2)',
+    '    def worker():',
+    '        barrier.wait()',
+    '    worker()',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['barrier']))
+  assert.deepEqual(origins.filter(o => o.owner === 'worker'),
+    [{ name: 'barrier', producer: 'threading.Barrier', line: 2, owner: 'worker' }],
+    '内层函数复用外层绑定')
+
+  const shadowed = [
+    'def test_barrier():',
+    '    barrier = threading.Barrier(2)',
+    '    def worker(barrier):',
+    '        barrier.wait()',
+  ].join('\n')
+  assert.deepEqual(extractReceiverOrigins(shadowed.split('\n'), extractSymbols(shadowed, 'python'), 'python',
+    new Set(['barrier'])).filter(o => o.owner === 'worker'), [], '内层同名形参阻断捕获')
+
+  const rebound = [
+    'def test_barrier():',
+    '    barrier = threading.Barrier(2)',
+    '    def worker():',
+    '        barrier = _make()',
+    '        barrier.wait()',
+  ].join('\n')
+  const reboundOrigins = extractReceiverOrigins(rebound.split('\n'), extractSymbols(rebound, 'python'), 'python',
+    new Set(['barrier'])).filter(o => o.owner === 'worker')
+  assert.deepEqual(reboundOrigins.map(o => o.producer), ['_make'], '内层自己的绑定阻断捕获，只保留内层产地')
+})
+
+test('extractReceiverOrigins：海象赋值可作来源，条件表达式不可', () => {
+  const walrus = [
+    'def scan(text):',
+    '    if (match := _RE.search(text)) is not None:',
+    '        return match.group(0)',
+  ].join('\n')
+  const origins = extractReceiverOrigins(walrus.split('\n'), extractSymbols(walrus, 'python'), 'python',
+    new Set(['match']))
+  assert.deepEqual(origins, [{ name: 'match', producer: '_RE.search', line: 2, owner: 'scan' }],
+    '海象赋值绑定到所在函数作用域')
+
+  const conditional = [
+    'def scan(flag):',
+    '    match = _RE.search("a") if flag else _EXEC.search("b")',
+    '    return match.group(0)',
+  ].join('\n')
+  assert.deepEqual(extractReceiverOrigins(conditional.split('\n'), extractSymbols(conditional, 'python'),
+    'python', new Set(['match'])), [], '条件表达式取值可能不同，不当作来源证据')
+})

@@ -271,7 +271,7 @@ test('repowiki-status：完整资产统计（陈旧/孤儿/Wiki 清单/记忆/Gi
   const out = await repowikiStatusTool(ctx).execute({ locale: 'zh' }, fakeExec)
   assert.equal(out.index.exists, true)
   assert.equal(out.index.compatible, true)
-  assert.equal(out.index.schemaVersion, 8)
+  assert.equal(out.index.schemaVersion, 9)
   assert.equal(out.index.files, 1)
   assert.equal(out.index.modules, 1)
   assert.deepEqual(out.index.languages, { typescript: 1 })
@@ -299,7 +299,7 @@ test('repowiki-status：完整资产统计（陈旧/孤儿/Wiki 清单/记忆/Gi
   assert.match(out.warnings[0], /do not exist/)
 
   const rendered = repowikiStatusTool(ctx).output.render({}, out)
-  assert.match(rendered[0].text, /Index: v8 compatible/)
+  assert.match(rendered[0].text, /Index: v9 compatible/)
   assert.match(rendered[0].text, /Call graph: 0 call\(s\), 0 external, 0 ambiguous, 0 unresolved/)
   assert.match(rendered[0].text, /Wiki: 2 page\(s\), manifest present/)
   assert.match(rendered[0].text, /Broken citations: 1 path\(s\) in 1 page\(s\)/)

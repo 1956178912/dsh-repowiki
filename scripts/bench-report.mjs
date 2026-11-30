@@ -59,6 +59,7 @@ export const HISTORY = [
   ['v0.298.0', '影响面爆炸半径 + 测试收敛（无解析器变更）', '2,658', '8,628', '1,500', '632'],
   ['v0.299.0', '未解析诊断 + Python 外部扩面', '1,464', '8,628', '980', '632'],
   ['v0.300.0', 'receiver 来源证明（绑定/别名/传递）', '988', '6,782', '678', '581'],
+  ['v0.301.0', '多绑定合取 + 闭包捕获 + 多行签名范围', '962', '6,686', '596', '580'],
 ]
 
 /**
@@ -78,7 +79,7 @@ export function buildReport({ version, parserVersion, repos, synthetic, real }) 
   return [
     '# 调用图基准报告',
     '',
-    `- 版本：v${version}（索引 schema v8，解析器 v${parserVersion}）`,
+    `- 版本：v${version}（索引 schema v9，解析器 v${parserVersion}）`,
     `- 生成命令：\`node scripts/bench-report.mjs ${repos.join(' ')}\`（或 \`npm run bench:report -- <目录 ...>\`）`,
     '- 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。',
     '',

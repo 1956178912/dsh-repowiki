@@ -40,11 +40,14 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      完全隔离，不污染既有依赖图语义）；读取侧兼容 v2–v6，旧索引在内存中
  *      补齐空调用图，下次索引写 v7。
  *  v8：stats.callsExternal 把已知外部 API 调用从 callsUnresolved 中分流，
- *      让"未解析"只代表真正的召回缺口；读取侧兼容 v2–v7。 */
-export const INDEX_SCHEMA_VERSION = 8
+ *      让"未解析"只代表真正的召回缺口；读取侧兼容 v2–v7。
+ *  v9：files[].receiverOrigins 记录同一作用域内的**全部**生产者
+ *      （`producers`，可选字段，仅多次绑定时出现），并允许闭包捕获：内层函数
+ *      复用外层函数的绑定；外部证明要求每条绑定都成立；读取侧兼容 v2–v8。 */
+export const INDEX_SCHEMA_VERSION = 9
 
-/** 读取侧仍可兼容的旧索引版本（v2–v7 → 内存补齐派生字段，下次索引写 v8）。 */
-export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
+/** 读取侧仍可兼容的旧索引版本（v2–v8 → 内存补齐派生字段，下次索引写 v9）。 */
+export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
 
 /** 符号/依赖提取规则版本。解析器修复或语义变化时 +1；与 schemaVersion
  *  独立，用于在源码 digest 未变时也使旧的 files[].symbols/imports 缓存失效。
@@ -108,8 +111,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
  *  v44：新增 files[].receiverOrigins（receiver 的来源绑定：赋值 / for 迭代 /
  *       with 上下文 / self.this 属性，含单层传递回溯），并据此把
  *       `_TOKEN_RE = re.compile(...)` 这类外部对象的成员调用归入 external；
- *       Python `import x as y` 的别名也写入 aliases 参与外部证明。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 44
+ *       Python `import x as y` 的别名也写入 aliases 参与外部证明。旧缓存需重提取。
+ *  v45：同作用域多次绑定时记录全部生产者（不是全部一致才保留），并支持
+ *       海象赋值与闭包捕获（内层函数复用外层绑定）；旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 45
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

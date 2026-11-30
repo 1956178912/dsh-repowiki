@@ -479,6 +479,25 @@ function extractPython(lines) {
     return lines.length
   }
 
+  // 计算"定义头"结束行索引：跨行参数列表 / 基类列表 / 返回注解由括号配平决定。
+  // 单行签名时返回定义行本身（与旧行为一致）；异常未闭合时最多看 40 行。
+  /**
+   * @param {number} startIdx - 定义声明的行索引。
+   * @returns {number} 定义头最后一行的索引（0-based）。
+   */
+  const headerEnd = (startIdx) => {
+    let depth = 0
+    for (let j = startIdx; j < lines.length && j < startIdx + 40; j++) {
+      const text = lines[j]
+      for (const ch of text) {
+        if (ch === '(' || ch === '[' || ch === '{') depth += 1
+        else if (ch === ')' || ch === ']' || ch === '}') depth -= 1
+      }
+      if (depth <= 0) return j
+    }
+    return startIdx
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const trimmed = line.trim()
@@ -491,7 +510,7 @@ function extractPython(lines) {
     // class Name(Base): 或 class Name:
     const cm = /^class\s+(?<name>[A-Za-z_][\w]*)/.exec(trimmed)
     if (cm) {
-      const endLine = blockEnd(i, indent)
+      const endLine = blockEnd(headerEnd(i), indent)
       currentClass = { name: cm.groups.name, line: i + 1, endLine, indent }
       symbols.push({
         name: cm.groups.name,
@@ -512,7 +531,7 @@ function extractPython(lines) {
         name: dm.groups.name,
         kind: inClass ? 'method' : 'function',
         line: i + 1,
-        endLine: blockEnd(i, indent),
+        endLine: blockEnd(headerEnd(i), indent),
         exported: false,
         parent: inClass ? currentClass.name : undefined,
       })

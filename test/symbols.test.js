@@ -123,6 +123,30 @@ test('Python：class/def/async def 与方法归属、缩进块范围', () => {
   assert.ok(byName.Bar.endLine >= byName.ameth.endLine, '类块覆盖其方法')
 })
 
+test('Python：多行签名与多行基类列表不截断函数体', () => {
+  const code = [
+    'def build(',
+    '    name: str,',
+    '    *args,',
+    ') -> "Thing":',
+    '    value = name',
+    '    return value',
+    '',
+    'class K(',
+    '    Base,',
+    '):',
+    '    def run(self, a,',
+    '            b):',
+    '        return a + b',
+  ].join('\n')
+  const syms = extractSymbols(code, 'python')
+  const byName = Object.fromEntries(syms.map(s => [s.name, s]))
+  assert.equal(byName.build.endLine, 7, '跨行参数列表后的函数体范围覆盖 return 行')
+  assert.equal(byName.K.endLine, 13, '跨行基类列表后的类体范围覆盖其方法')
+  assert.equal(byName.run.endLine, 13, '跨行参数列表的方法体范围')
+  assert.equal(byName.run.parent, 'K', '跨行签名仍归属所属类')
+})
+
 test('Python：__all__ 与下划线决定星号导入可见性', () => {
   const code = [
     "__all__ = ['parse', 'Widget']",
