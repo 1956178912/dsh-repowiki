@@ -5,6 +5,33 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.310.0] - 2026-11-30
+
+### Added
+
+- **`import * as ns` local names are now recorded**: JS/TS namespace imports
+  (`import * as path from 'node:path'`) kept only `imported: ['*']` — the local
+  binding `path` was dropped, so receiver-form calls like `nodefs.readFileSync()`
+  and `path.join()` could neither prove the module object nor use the chain root,
+  leaving them in ambiguous/unresolved or even building **false edges to
+  same-named repository definitions**. `imports[]` now carries optional
+  `namespace` (local name), and `buildExternalImports` adds it to `boundModules`,
+  so `nodefs.readFileSync(...)` / `path.posix.join(...)` classify as external
+  (both corpus Python repos unaffected; they don't use the JS import form).
+
+### Changed
+
+- Parser v53 (schema stays v10): module-object attribution changes; existing
+  indexes need a rebuild.
+
+### Measured
+
+Self-index (JS): `callsAmbiguous` 1,296 → 1,282 and **edges −22** — those 22
+edges went from repository same-name definitions (e.g. a repository `join`) to
+external, which is the correct attribution for a `node:path` module call;
+`callsExternal` +38, `callsUnresolved` unchanged. Station accounting balances
+(17,527 sites = 3,786 edges + 1,282 ambiguous + 285 unresolved + 12,174 external).
+
 ## [0.309.0] - 2026-11-30
 
 ### Added

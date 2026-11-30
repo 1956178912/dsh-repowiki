@@ -44,6 +44,27 @@ test('JS：各类 import 形态均可提取', () => {
   assert.equal(refs.filter(r => r.specifier === 'not-a-line').length, 0, '注释行不算')
 })
 
+test('JS：`import * as ns` 记录 namespace 本地名，其他导入形态不记', () => {
+  const code = [
+    "import * as path from 'node:path';",
+    "import * as nodefs from 'node:fs';",
+    "import * as ns from './local';",
+    "import { a } from './named';",
+    "import def from './default';",
+    "import plain from 'node:os';",
+    "export * as ns from './ns';",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  const bySpec = new Map(refs.map(r => [r.specifier, r]))
+  assert.equal(bySpec.get('node:path').namespace, 'path', 'namespace 导入记录本地名')
+  assert.equal(bySpec.get('node:fs').namespace, 'nodefs')
+  assert.equal(bySpec.get('./local').namespace, 'ns', '仓库内 namespace 同样记录（仓库内依赖解析自行决定是否消费）')
+  assert.equal(bySpec.get('./named').namespace, undefined, '具名导入无 namespace')
+  assert.equal(bySpec.get('./default').namespace, undefined, '默认导入无 namespace')
+  assert.equal(bySpec.get('node:os').namespace, undefined, '裸默认导入无 namespace')
+  assert.equal(bySpec.get('./ns').namespace, undefined, 'export * as ns 是导出侧，不记 namespace')
+})
+
 test('JS：多行 import/export-from 保留起始行与具名符号', () => {
   const code = [
     'import {',

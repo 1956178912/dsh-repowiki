@@ -131,6 +131,9 @@ function extractJsImports(lines) {
       const defaultLocal = jsDefaultLocalName(im.groups.clause)
       if (defaultLocal) imported.unshift(`${JS_DEFAULT_PREFIX}${defaultLocal}`)
       const aliases = jsBraceAliases(line)
+      // `import * as ns from 'mod'`：ns 绑定整个模块对象，既不是具名导入也
+      // 不是 default；单独记录本地名，供外部导入证明把 ns 当模块对象
+      const ns = /\*\s+as\s+(?<ns>[A-Za-z_$][\w$]*)/.exec(im.groups.clause)
       result.push({
         specifier: mod,
         line: i + 1,
@@ -138,6 +141,7 @@ function extractJsImports(lines) {
         relative: isJsRelative(mod),
         imported,
         ...(aliases.length > 0 ? { aliases } : {}),
+        ...(ns ? { namespace: ns.groups.ns } : {}),
       })
       i = statementEnd
       continue

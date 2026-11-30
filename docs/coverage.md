@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| namespace 导入本地名入索引 | deps 的 JS/TS 导入提取为 `import * as ns from 'x'` 记录可选 namespace（本地名）；import-provenance 把它计入 boundModules（模块对象绑定），receiver 形态（`nodefs.readFileSync()`、`path.join()`）按外部模块对象判 external 而非滞留歧义或错建仓库同名边；自索引歧义 1,296→1,282、建边 -22（假边移除）、external +38；解析器 v53（需重建索引） | v0.310.0 |
 | 多段 receiver 链根归因 | 提取层捕获完整限定符（`a.b.c(`），receiver 保持末段、多段时新增可选 `receiverChain`（`path.posix`/`mock.patch`）；归因层在末级无证据时降级到链根查外部导入绑定/来源绑定/外部表，self/this/super 链根绝不判外部；AITester unresolved 557→532、skillspector 227→224、自索引 322→285；A/B 隔离证明正则净效应 +17 站点、-38 unresolved 转 external、歧义不变；schema v10（receiverChain 可选，旧索引读取兼容）+ 解析器 v52（需重建索引） | v0.309.0 |
 | 对象字面量方法符号 | extractJsLike 新增字面量方法提取：`const NAME = {`、`const NAME = (args) => ({`、`return {` 三种开启形态（工具工厂 `export function repowikiXxxTool(ctx) { return {…} }` 的 execute 入口此前不进符号表，定义行签名还产生假调用点）；简写/箭头/function 属性三种方法形态按外层名归属、方法体跳过防嵌套误归属，纯数据属性不提取；自索引 callsUnresolved 606→322（execute 291 站点从未解析榜单消失：11 个定义行假调用点被排除、约 280 个 tool.execute() 调用转歧义口径）、99 个方法获 parent 归属、11 个工具入口可查询；解析器 v51（需重建索引） | v0.308.0 |
 | 框架属性生成器与 pydantic 模型族外部分流 | `pytest.mark.skipif/xfail` 与自定义 mark 的 receiver 是 pytest MarkGenerator，无法归因到仓库定义；isExternalCall 新增框架属性生成器表（仓库内无同名 mark 符号时其成员调用计 external，同名时保持 unresolved）；`X.model_validate/model_dump` 在 receiver 是仓库内类、方法名属于 pydantic.BaseModel 时计 external（receiver 非符号时保留）；AITester unresolved 581→557（external 41,415→41,439）、skillspector 261→231（7,989→8,019），skipif/xfail 从两库未解析榜单消失；解析器 v49（需重建索引） | v0.306.0 |

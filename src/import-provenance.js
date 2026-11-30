@@ -64,7 +64,7 @@ export function repoTopModuleNames(files) {
  * 语义误判成本更高，不越界。
  * @param {Array<{path?:string, lang?:string, imports?:Array<{specifier?:string,
  *   line?:number, kind?:string, relative?:boolean, imported?:string[],
- *   aliases?:Array<{from?:string, to?:string}>}>}>} files - 索引文件。
+ *   aliases?:Array<{from?:string, to?:string}>, namespace?:string}>}>} files - 索引文件。
  * @param {Array<{from?:string, line?:number}>} [edges] - 文件级依赖边（导入行也有 line）。
  * @returns {Map<string, ExternalImportInfo>} 文件 → 外部导入绑定。
  */
@@ -110,6 +110,11 @@ export function buildExternalImports(files, edges = []) {
       if (imp.kind === 'import' && importedNames.length === 0) {
         if (aliases.length === 0 && specifier === top) info.boundModules.add(specifier)
         else if (aliases.length === 1 && typeof aliases[0].to === 'string' && aliases[0].to) info.boundModules.add(aliases[0].to)
+      }
+      // `import * as ns`：ns 同样绑定整个模块对象（如 `import * as path
+      // from 'node:path'` 后的 path.join），记入 boundModules
+      if (imp.kind === 'import' && typeof imp.namespace === 'string' && imp.namespace) {
+        info.boundModules.add(imp.namespace)
       }
     }
     if (info.names.size > 0 || info.modules.size > 0) out.set(file.path, info)

@@ -3,6 +3,18 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.310.0] - 2026-11-30
+
+- **`import * as ns` 的本地名入索引**：JS/TS 命名空间导入（`import * as path from 'node:path'`）
+  此前只记 `imported:['*']`，本地名 path 丢失——receiver 形态的 `nodefs.readFileSync()`、
+  `path.join()` 既无法证明模块对象、链根也用不上，滞留歧义/未解析甚至**错建到仓库同名
+  定义**。imports[] 现在携带可选 namespace（本地名），buildExternalImports 把它计入
+  boundModules，receiver 形态按模块对象证据判 external（两大 Python 语料不受影响）。
+- 自索引（JS）：歧义 1,296→1,282、**建边 -22**（这 22 条边原本建到仓库同名定义如
+  本仓库的 join，对外部模块调用而言是错边，转 external 才是正确口径）、external +38、
+  未解析不变；站点守恒成立（17,527 = 3,786 边 + 1,282 歧义 + 285 未解析 + 12,174 外部）。
+- 解析器 v53（schema 仍 v10），需重建索引。
+
 ## [0.309.0] - 2026-11-30
 
 - **多段 receiver 按链根证据归因**（schema v10，提案 `docs/multi-segment-receiver-proposal.md` 选项 B）：

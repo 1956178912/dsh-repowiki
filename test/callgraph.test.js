@@ -1196,6 +1196,27 @@ test('buildCallEdges：多段 receiver 链根的外部证据分流（self 链根
   assert.equal(unresolved, 1, 'self._condition.wait 的链根是 self，保守保留为召回缺口')
 })
 
+test('buildCallEdges：`import * as ns` 的 namespace 名作为模块对象证据', () => {
+  const files = [{
+    path: 'tools.mjs',
+    lang: 'javascript',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+    imports: [
+      { specifier: 'node:fs', line: 1, kind: 'import', relative: false, imported: ['*'], namespace: 'nodefs' },
+      { specifier: 'node:path', line: 2, kind: 'import', relative: false, imported: ['*'], namespace: 'path' },
+    ],
+    callSites: [
+      // 单段 receiver：nodefs 模块对象（namespace 绑定）→ external
+      { name: 'readFileSync', line: 3, owner: 'run', receiver: 'nodefs' },
+      // 多段 receiver：链根 path（namespace 绑定）→ external
+      { name: 'join', line: 4, owner: 'run', receiver: 'posix', receiverChain: 'path.posix' },
+    ],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 2, 'nodefs.readFileSync / path.posix.join 均按模块对象证据判 external')
+  assert.equal(unresolved, 0)
+})
+
 test('buildCallEdges：本地 class 与内置类型同名时不误标 external，且构造归因到类', () => {
   const files = [
     {

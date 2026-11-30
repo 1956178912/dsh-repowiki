@@ -140,8 +140,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       定义行签名还产生假调用点。旧缓存需重提取。
  *  v52：调用点提取捕获多段限定符（`a.b.c(` 的完整链），新增可选
  *       receiverChain 字段（schema v10）；归因层在末级 receiver 无证据
- *       时降级到链根查来源与外部表（self/this/super 链根除外）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 52
+ *       时降级到链根查来源与外部表（self/this/super 链根除外）。旧缓存需重提取。
+ *  v53：JS/TS 导入提取记录 `import * as ns` 的本地名（imports[].namespace），
+ *       外部导入证明把 ns 当模块对象计入 boundModules；receiver 形态的
+ *       `nodefs.readFileSync()`、`path.join()` 不再滞留歧义或错建仓库同名边。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 53
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
