@@ -3,6 +3,25 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.307.0] - 2026-11-30
+
+- **JS/TS 内置构造与 node: 导入外部分流**：JS/TS 语料的未解析榜曾以内置构造为主——
+  `new Set()`、`new Map()`、`new AbortController()`、类型化数组与 Web/Node 全局此前只在
+  receiver 表里，bare 构造调用全部留在 unresolved。EXTERNAL_GLOBALS 现补 ES 集合/异步
+  原语/类型化数组与缓冲/Web API 构造（URL/Headers/Request/Response/Event/TextEncoder…）
+  与 Node Buffer；仓库同名符号仍然优先（仓库自定义 Set 类不受影响）。
+- buildExternalImports 此前只处理 Python（注释明言"JS 模块语义风险更高"）；现在也处理
+  JS/TS，但**只认 `node:` 协议前缀**（`import { spawnSync } from 'node:child_process'`）——
+  Node 内置模块按规范不可能解析到仓库文件，证据零歧义；npm bare specifier
+  （node_modules/路径别名）仍保持 unresolved 不越界。
+- **已知限制**：JS namespace 导入（`import * as path from 'node:path'`）的本地名未入索引，
+  `path.posix.dirname(...)` 这类 receiver 形态暂不覆盖；多级 receiver
+  （`mock.patch.object`、`path.posix.dirname`）按词法归因设计只取末级。
+- skillspector unresolved 231→227（external 8,019→8,026）；AITester 不变（Python 语料）；
+  **自索引（本仓库 JS）700→639**——v0.306–v0.307 合计 1,203→639，564 个内置构造与
+  node: 导入调用点被正确分流。
+- 解析器 v50（schema 仍 v9）：归因变化，callSites 负载不变，需重建索引。
+
 ## [0.306.0] - 2026-11-30
 
 - **pytest MarkGenerator 与 pydantic 模型族从 callsUnresolved 分流**：`pytest.mark.skipif(...)`

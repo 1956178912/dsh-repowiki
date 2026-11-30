@@ -126,8 +126,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
  *       恢复，嵌 heredoc 正文不再泄漏假 Shell 调用点。旧缓存需重提取。
  *  v49：外部分流补 pytest 框架属性生成器（`pytest.mark.skipif/xfail/…`，
  *       仓库内无同名 mark 符号时计 external）与 pydantic 模型族（receiver
- *       是仓库内类、方法名属于 BaseModel 时计 external）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 49
+ *       是仓库内类、方法名属于 BaseModel 时计 external）。旧缓存需重提取。
+ *  v50：JS/TS 外部分流——`new Set()/new Map()/new AbortController()` 等
+ *       ES 内置集合与 Web/Node 全局补入外部构造表；`import { x } from
+ *       'node:…'` 的具名绑定按零歧义的 Node 内置协议计外部导入。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 50
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

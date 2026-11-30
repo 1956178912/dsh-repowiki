@@ -74,12 +74,26 @@ const EXTERNAL_RECEIVERS = new Set([
   'crypto', 'util', 'sys', 'net', 'http', 'ArrayBuffer', 'Uint8Array',
 ])
 
-/** 无 receiver 的已知全局函数/构造器。 */
+/** 无 receiver 的已知全局函数/构造器（含 ES 内置集合与 Node 全局）。 */
 const EXTERNAL_GLOBALS = new Set([
   'Number', 'String', 'Boolean', 'parseInt', 'parseFloat', 'isNaN', 'isFinite',
   'BigInt', 'Symbol', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
   'queueMicrotask', 'encodeURIComponent', 'decodeURIComponent', 'Array', 'Object',
   'Date', 'Math', 'JSON', 'RegExp', 'Error', 'Promise', 'console', 'process',
+  // ES 集合与异步原语：new Set()/new Map()/new AbortController() 不可能指向本仓库
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'AbortController', 'AbortSignal',
+  'Iterator', 'Generator', 'AsyncGenerator', 'FinalizationRegistry', 'WeakRef',
+  // 类型化数组与缓冲
+  'ArrayBuffer', 'SharedArrayBuffer', 'Uint8Array', 'Uint8ClampedArray',
+  'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array',
+  'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'DataView',
+  // Web API（jsdom/浏览器与 Node 18+ 的全局）
+  'URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'Headers', 'Request',
+  'Response', 'FormData', 'Blob', 'File', 'Event', 'CustomEvent', 'EventTarget',
+  'DOMException', 'structuredClone', 'atob', 'btoa', 'performance',
+  'fetch', 'Reflect', 'Proxy', 'Intl',
+  // Node 全局
+  'Buffer',
 ])
 
 /**

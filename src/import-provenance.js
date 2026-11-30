@@ -58,8 +58,10 @@ export function repoTopModuleNames(files) {
 /**
  * 构造每个文件的"外部导入绑定"表。
  *
- * 只处理 Python：其他语言的非相对 specifier 语义（node_modules、包管理器）
- * 与 Python 的绝对导入不同，误判成本更高，本模块不越界。
+ * Python 走完整三重复核（非相对 + 无依赖边 + 顶层名不在仓库）；JS/TS
+ * 额外只接受 `node:` 协议前缀的 specifier——Node 内置模块按规范不可能
+ * 解析到仓库文件，零歧义；npm bare specifier 的 node_modules/路径别名
+ * 语义误判成本更高，不越界。
  * @param {Array<{path?:string, lang?:string, imports?:Array<{specifier?:string,
  *   line?:number, kind?:string, relative?:boolean, imported?:string[],
  *   aliases?:Array<{from?:string, to?:string}>}>}>} files - 索引文件。
@@ -78,13 +80,16 @@ export function buildExternalImports(files, edges = []) {
   /** @type {Map<string, ExternalImportInfo>} */
   const out = new Map()
   for (const file of list) {
-    if (file?.lang !== 'python' || typeof file.path !== 'string') continue
+    const isJs = file?.lang === 'javascript' || file?.lang === 'typescript'
+    if ((file?.lang !== 'python' && !isJs) || typeof file.path !== 'string') continue
     /** @type {ExternalImportInfo} */
     const info = { names: new Set(), modules: new Set(), boundModules: new Set() }
     for (const imp of Array.isArray(file.imports) ? file.imports : []) {
       if (imp?.relative) continue
       const specifier = typeof imp?.specifier === 'string' ? imp.specifier.trim() : ''
       if (!specifier || specifier.startsWith('.') || specifier.startsWith('*')) continue
+      // JS/TS 只认 node: 内置模块协议；其余 bare specifier 不越界
+      if (isJs && !specifier.startsWith('node:')) continue
       // 索引自己解析出了依赖边 → 指向仓库内文件，不能算外部
       if (edgeLines.has(`${file.path}\u0000${Number.isInteger(imp.line) ? imp.line : 0}`)) continue
       const top = specifier.split('.')[0]

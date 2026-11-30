@@ -5,6 +5,52 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.307.0] - 2026-11-30
+
+### Added
+
+- **JS/TS builtins and `node:` imports split out of `callsUnresolved`**: on
+  JavaScript/TypeScript corpora the unresolved list was dominated by built-in
+  constructors — `new Set(...)`, `new Map(...)`, `new AbortController(...)`,
+  typed arrays and Web/Node globals were missing from the bare-call external
+  table (they existed only as *receivers*). `EXTERNAL_GLOBALS` now covers the
+  ES collections, async primitives, typed arrays/buffers, Web API
+  constructors (`URL`, `Headers`, `Request`, `Response`, `Event`,
+  `TextEncoder`, …) and Node's `Buffer`; repository-name precedence still
+  wins (a repository class named `Set` is unaffected).
+- `buildExternalImports` previously only handled Python ("JS module semantics
+  are riskier"); it now also handles JS/TS **but only for `node:` protocol
+  specifiers** (`import { spawnSync } from 'node:child_process'`) — a Node
+  built-in cannot resolve to a repository file, so the evidence is zero-ambiguity
+  while npm bare specifiers (node_modules / path aliases) stay unresolved.
+
+### Known limitation
+
+- JS namespace imports (`import * as path from 'node:path'`) do not record the
+  local binding name in the index, so receiver-form calls like
+  `path.posix.dirname(...)` are not yet split; a future parser version records
+  the namespace alias. Multi-segment receivers (`mock.patch.object`,
+  `path.posix.dirname`) still resolve by their last segment only, per the
+  lexical-attribution design.
+
+### Changed
+
+- Parser v50 (schema stays v9): attribution-only change, `callSites` payloads
+  unchanged; `stats.callsExternal` / `stats.callsUnresolved` shift, so
+  existing indexes need a rebuild.
+
+### Measured
+
+| Corpus | `callsUnresolved` | `callsExternal` |
+|---|---|---|
+| AITester | 557 (no change, Python corpus) | 41,439 |
+| skillspector | 231 → 227 | 8,019 → 8,026 |
+| dsh-repowiki (self, JS) | 700 → 639 | 12,045 → 12,107 |
+
+The self-index is the direct beneficiary: this repository's own JS unresolved
+dropped 1,203 → 639 across v0.306–v0.307 as 564 built-in-constructor and
+`node:`-import call sites were correctly classified.
+
 ## [0.306.0] - 2026-11-30
 
 ### Added
