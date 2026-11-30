@@ -45,3 +45,43 @@ test('每种符号语言都有提示词围栏与面板标签', () => {
       `client.js 的 LANGUAGE_LABELS 缺少 ${lang}`)
   }
 })
+
+test('README 声明的语言数与 SYMBOL_LANGUAGES 一致', () => {
+  // 历史漂移：Astro（v0.276）/GDScript（v0.277）并入 SYMBOL_LANGUAGES 后，
+  // 两份 README 的 "45-language/45 语言" 双边一致地错，没有守卫
+  const n = SYMBOL_LANGUAGES.size
+  const en = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  const zh = readFileSync(path.join(ROOT, 'README.zh-CN.md'), 'utf8')
+  assert.match(en, new RegExp(`${n}-language indexing`),
+    `README.md stage 段应声明 ${n} 种语言（SYMBOL_LANGUAGES.size）`)
+  assert.match(en, new RegExp(`symbol extraction \\(${n} languages`),
+    `README.md 目录树应声明 ${n} 种语言`)
+  assert.match(zh, new RegExp(`零依赖符号索引、${n} 语言`),
+    `README.zh-CN.md stage 段应声明 ${n} 种语言`)
+  assert.match(zh, new RegExp(`符号提取（${n} 语言`),
+    `README.zh-CN.md 目录树应声明 ${n} 种语言`)
+})
+
+test('README 的测试用例数不写死，指向命令输出', () => {
+  // 测试数随每次提交变化，写死必然腐烂（曾停在 535 而实际 971）；
+  // 目录树行只允许引导到 npm test
+  const enLine = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+    .split('\n').find(l => l.startsWith('test/'))
+  const zhLine = readFileSync(path.join(ROOT, 'README.zh-CN.md'), 'utf8')
+    .split('\n').find(l => l.startsWith('test/'))
+  assert.ok(enLine && zhLine, '两份 README 都应有 test/ 目录树行')
+  assert.match(enLine, /npm test/, 'README.md 的 test/ 行应指向 npm test')
+  assert.match(zhLine, /npm test/, 'README.zh-CN.md 的 test/ 行应指向 npm test')
+  assert.doesNotMatch(enLine, /\d+ cases/, 'README.md 不得写死用例数')
+  assert.doesNotMatch(zhLine, /\d+ 用例/, 'README.zh-CN.md 不得写死用例数')
+})
+
+test('docs/runbook.md 不写死索引 schema 版本号', () => {
+  // runbook 是故障排查入口，版本号曾长期停留在"写 v6"而代码已到 v9；
+  // 版本口径以 compatibility.md（由常量守卫）为唯一活表
+  const doc = readFileSync(path.join(ROOT, 'docs/runbook.md'), 'utf8')
+  assert.doesNotMatch(doc, /重建后写 v\d/,
+    'runbook 不得写死 schema 版本，应指向 compatibility.md 与 INDEX_COMPATIBLE_VERSIONS')
+  assert.match(doc, /compatibility\.md/,
+    'runbook 应引导到 docs/compatibility.md 的权威兼容表')
+})

@@ -5,6 +5,41 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.305.0] - 2026-11-30
+
+### Fixed
+
+- **Documentation drift (P0)**: three version/count snapshots had rotted while
+  the code moved on. `README.md`/`README.zh-CN.md` claimed "535 cases" while the
+  suite had grown past 980 — the directory-tree line now points to `npm test`
+  instead of a frozen number. `docs/runbook.md` told readers to rebuild because
+  the index "reads v2–v5, writes v6" while the code reads v2–v8 and writes v9 —
+  it now defers to `docs/compatibility.md` and `INDEX_COMPATIBLE_VERSIONS`.
+  `docs/coverage.md` claimed `INDEX_SCHEMA_VERSION=8` (v2–v7) while the code is
+  at v9 — it now cites the constants.
+- **Language count**: both READMEs said "45-language indexing" although Astro
+  (v0.276) and GDScript (v0.277) had brought `SYMBOL_LANGUAGES` to 47; both now
+  say 47.
+- **Roadmap asymmetry**: the EN roadmap had `React parity (v0.34.0)` with no ZH
+  counterpart, and the ZH roadmap had `主题令牌实证 (v0.21.0)` and
+  `宿主漂移自检 (v0.22.0)` with no EN counterpart (this was the entire 282 vs
+  284 entry gap); the three implemented features are now recorded on both sides.
+- `docs/adr/0007` only tracked the index schema up to v5; a v6–v9 rollup
+  supplements it and points to `compatibility.md` as the living table.
+
+### Added
+
+- Three new `docs-consistency` guards so these cannot rot again: the README
+  language counts must equal `SYMBOL_LANGUAGES.size`; the README `test/` line
+  may not pin a numeric case count (must point to `npm test`); `runbook.md` may
+  not pin a schema version (must point to `compatibility.md`). The
+  schema-version guard that already bound `compatibility.md` is why that file
+  stayed correct while the unguarded ones drifted.
+
+### Changed
+
+- No parser or index change (documentation + guard batch); no rebuild needed.
+
 ## [0.304.0] - 2026-11-30
 
 ### Fixed

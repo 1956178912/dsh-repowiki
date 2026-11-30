@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.305.0] - 2026-11-30
+
+- **修复文档漂移（P0）**：三处版本/计数快照腐烂——两份 README 声称 535 用例（实际
+  已超 980），目录树行改为指向 `npm test` 不再写死；runbook 声称"可读 v2–v5、写 v6"
+  （代码实际兼容 v2–v8、写 v9），改为指向 `compatibility.md` 与
+  `INDEX_COMPATIBLE_VERSIONS`；coverage.md 声称 `INDEX_SCHEMA_VERSION=8`（实际 v9），
+  改为引用代码常量。
+- 两份 README 的"45 语言"更正为 47（Astro v0.276、GDScript v0.277 已并入
+  `SYMBOL_LANGUAGES`）；路线图补齐 3 行不对称（EN 的 React parity v0.34.0 与 ZH 的
+  主题令牌 v0.21.0、宿主漂移 v0.22.0 互补，这正是 282 vs 284 条目差的来源）；
+  ADR-0007 增补 v6–v9 升级纪要并指向 compatibility.md 活表。
+- **新增 3 个 docs-consistency 守卫**：README 语言数必须等于
+  `SYMBOL_LANGUAGES.size`；`test/` 行禁止写死用例数（必须指向 `npm test`）；
+  runbook 禁止写死 schema 版本（必须指向 compatibility.md）。
+- 纯文档与守卫批次，无解析器/索引变更，无需重建索引。
+
 ## [0.304.0] - 2026-11-30
 
 - **修复命令替换嵌套 heredoc 泄漏假调用点**：`PRE_OUT="$("${PY}" - 参数 <<'PY' … PY\n)"`
