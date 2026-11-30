@@ -5,6 +5,21 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.317.0] - 2026-12-01
+
+### Changed
+
+- **Test-only coverage hardening for the context tool**: `src/tool-context.js`
+  had 76.26% branches / 92.31% functions. Three tests close the structural
+  gaps: the pure `render` degradation fallback (no-index and empty-text values
+  produce the documented `No usable index` copy instead of throwing),
+  accepted-memory entries as routing documents (written through the real
+  `writeMemory` so the JSON frontmatter contract is exercised end-to-end),
+  and the symbol-anchor usage scan with an unreadable importer (the `usage
+  unknown for …` relation line). `tool-context.js` now 100% lines /
+  96.15% functions; repository 98.30 / 88.14 / 95.50, 1016 tests green.
+  No source changes; no parser/schema bump.
+
 ## [0.316.0] - 2026-12-01
 
 ### Changed

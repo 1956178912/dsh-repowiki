@@ -14,6 +14,7 @@ import {
 import { repowikiContextTool } from '../src/tool-context.js'
 import { repowikiIndexTool } from '../src/tool-index.js'
 import { repowikiEditTool } from '../src/tool-edit.js'
+import { writeMemory } from '../src/memory.js'
 
 process.env.LANG = 'en'
 
@@ -354,4 +355,42 @@ test('repowiki-context：无索引、空查询与无源码命中均如实降级'
   assert.deepEqual(metadataOnly.unmatched, ['missing.ts'])
   assert.match(metadataOnly.text, /Unmatched anchor paths: missing\.ts/)
   assert.equal(tool.presentCall({ query: 'value' }).rawInput.budget, 12000)
+})
+
+test('repowiki-context：render 对无索引降级值给出兜底文案', () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-context-render-'))
+  const tool = repowikiContextTool(makeCtx(dir))
+  // render 是纯函数：无 hint 时用兜底文案，不抛错
+  assert.match(tool.output.render({}, { indexed: false })[0].text, /No usable index; run repowiki-index first\./)
+  assert.match(tool.output.render({}, { indexed: true, text: '' })[0].text, /No usable index; run repowiki-index first\./)
+})
+
+test('repowiki-context：已采信记忆作为知识文档参与路由', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-context-memory-'))
+  nodefs.writeFileSync(path.join(dir, 'config.ts'), 'export function parseConfig() {}\n')
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  await writeMemory(ctx.fs, dir, {
+    slug: 'parser-convention', locale: 'en',
+    title: 'parseConfig 解析约定',
+    body: 'parseConfig 负责读取并校验配置文件。',
+    tags: ['parser'], status: 'accepted',
+  })
+  const tool = repowikiContextTool(ctx)
+  const out = await tool.execute({ query: 'parseConfig 配置约定' }, fakeExec)
+  assert.ok(out.documents.some(doc => doc.type === 'memory' && /parseConfig/.test(doc.title)), '记忆条目命中文档路由')
+  assert.match(out.text, /parseConfig 负责读取并校验/)
+})
+
+test('repowiki-context：符号锚点的使用点扫描披露不可读 importer', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-context-usage-'))
+  nodefs.writeFileSync(path.join(dir, 'core.ts'), 'export function foo() {}\n')
+  nodefs.writeFileSync(path.join(dir, 'app.ts'), "import { foo } from './core';\nexport function run() { foo(); }\n")
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  // 索引建好后删除 importer：usage 扫描把 app.ts 列为不可读
+  nodefs.unlinkSync(path.join(dir, 'app.ts'))
+  const tool = repowikiContextTool(ctx)
+  const out = await tool.execute({ symbols: ['foo'], usages: true, includeDocs: false }, fakeExec)
+  assert.match(out.text, /usage unknown for foo: app\.ts/, '不可读 importer 如实披露为缺口')
 })

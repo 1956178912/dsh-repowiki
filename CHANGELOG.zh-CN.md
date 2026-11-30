@@ -3,6 +3,14 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.317.0] - 2026-12-01
+
+- **纯测试批次：上下文工具的覆盖加固**：src/tool-context.js 此前分支 76.26/函数 92.31。新增 3 个测试：
+  ①render 纯函数的降级兜底（无索引与空文本值产出文案不抛错）；②已采信记忆作为知识文档参与路由
+  （经真实 writeMemory 写入，JSON frontmatter 契约端到端验证）；③符号锚点使用点扫描的不可读
+  importer 披露（`usage unknown for` 关系行）。tool-context.js 行→100.00、函数 92.31→96.15；
+  全仓 98.30/88.14/95.50，1016 测试全绿。无源码变更，无 parser/schema 变更。
+
 ## [0.316.0] - 2026-12-01
 
 - **纯测试批次：卡片工具的覆盖加固**：src/tool-cards.js 此前没有专门测试，references/imports/dependents/
