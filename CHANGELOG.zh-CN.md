@@ -3,6 +3,15 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.316.0] - 2026-12-01
+
+- **纯测试批次：卡片工具的覆盖加固**：src/tool-cards.js 此前没有专门测试，references/imports/dependents/
+  usages/callGraph/wikiReferences 六个输出参数只被无关角落间接覆盖。新增 test/tool-cards.test.js
+  经真实工具链路（索引 → execute → render）驱动全部六个参数：导入级引用、依赖方、词法使用点、
+  函数级调用图条目结构、wiki 清单缺失降级提示、页面级 wiki 引用与渲染文本。tool-cards.js 行
+  98.30→100、分支 86.44→87.36、函数 78.57→80；全仓 98.28/88.05/95.45，1013 测试全绿。
+  无源码变更，无 parser/schema 变更。
+
 ## [0.315.0] - 2026-12-01
 
 - **纯测试批次：影响面工具的覆盖加固**：src/tool-impact.js 此前分支 68.99/函数 87.10。新增 4 个测试

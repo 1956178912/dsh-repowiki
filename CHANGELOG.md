@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.316.0] - 2026-12-01
+
+### Changed
+
+- **Test-only coverage hardening for the cards tool**: `src/tool-cards.js` had
+  no dedicated tests — `references`/`imports`/`dependents`/`usages`/
+  `callGraph`/`wikiReferences` output parameters were only exercised through
+  unrelated corners. A new `test/tool-cards.test.js` drives all six parameters
+  through the real tool (index → execute → render): import-level references,
+  dependents, lexical usage sites, function-level call graph entry shape, the
+  wiki-manifest degradation hint (no manifest → explicit hint), and a
+  page-level wiki citation with the render text. `tool-cards.js` lines
+  98.30 → 100, branches 86.44 → 87.36, functions 78.57 → 80; repository
+  coverage 98.28 / 88.05 / 95.45, 1013 tests green. No source changes; no
+  parser/schema bump.
+
 ## [0.315.0] - 2026-12-01
 
 ### Changed

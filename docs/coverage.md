@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| 卡片工具覆盖加固 | 纯测试批次：src/tool-cards.js 无专门测试，references/imports/dependents/usages/callGraph/wikiReferences 六个输出参数仅被无关角落覆盖；新增 test/tool-cards.test.js 经真实链路驱动六个参数（导入级引用 referencedBy 结构、依赖方、词法使用点 {path,line,text}、调用图 calledBy 结构、清单缺失降级提示、页面级 wiki 引用 + Wiki citations 渲染）；tool-cards.js 行 98.30→100、分支 86.44→87.36、函数 78.57→80；全仓 98.28/88.05/95.45、1013 测试全绿；无源码变更无 parser bump | v0.316.0 |
 | 影响面工具覆盖加固 | 纯测试批次：tool-impact.js 分支 68.99/函数 87.10 的结构性缺口——presentCall 查询意图卡片、readChangedSources 不可读 catch（索引命中源码已删时热点降级为空）、Dart part 同库兄弟文件的无导入边使用点扫描、三文件循环组的渲染分支（前三个成员+完整代表路径）；tool-impact.js 行 99.23→100.00、函数 87.10→93.55；全仓 98.23/88.05/95.44、1010 测试全绿；无源码变更无 parser bump | v0.315.0 |
 | 混合符号检索分支覆盖加固 | 纯测试批次：hybrid-search.js 行覆盖 100% 但分支 51.67%（防御路径全部单边），新增 4 个测试覆盖非法 documents/index 条目、缺 path/name/kind/lang/module、空正文、allowedPaths 过滤、空分词、负数/非整数 offset、小数 limit、名称强度三档与导出→行号排序规则；hybrid-search.js 分支 51.67→80.95%、全仓分支 87.91→88.03%、1006 测试全绿；无源码变更无 parser bump | v0.314.0 |
 | importlib Loader 协议族分流 | PYTHON_BUILTIN_METHODS 补 exec_module/create_module/load_module（`spec.loader.exec_module(mod)` 动态加载惯用法，AITester 剩余最大单名 38 站点；仓库自定义 Loader 的同名方法由 knownNames 优先拦截并建真实边）；AITester unresolved 441→403、skillspector 不变、歧义不变；解析器 v56（需重建索引） | v0.313.0 |
