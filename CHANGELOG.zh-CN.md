@@ -3,6 +3,14 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.323.0] - 2026-12-01
+
+- **消除唯一的真实跨源重复块**：审计架构基线报告的 11 个重复块——9 个为良性测试样板（import 头、
+  fixture 构造）、1 个为三行 CLI 入口惯用法、1 个为 JSON schema 声明巧合，唯一真实重复是
+  `module-doc.js#moduleHubs` 复制了 `references.js#topDependents` 的 fan-in 聚合（带模块过滤）。
+  提取共享导出 `aggregateFanIn(edges, targetFilter?)` 供 topDependents 与 moduleHubs 复用；
+  重复组 11→10、行为零变化（1037 测试全绿），新增 helper 契约回归测试（去重/自引用/坏边/过滤）。
+
 ## [0.322.0] - 2026-12-01
 
 - **无卡片时确定性架构页保底生成**：repowiki-generate 此前在无知识卡片时于页面流水线之前整体短路

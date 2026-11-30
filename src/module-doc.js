@@ -9,6 +9,7 @@
  */
 
 import { moduleOf } from './modules.js'
+import { aggregateFanIn } from './references.js'
 
 /** 关键符号上限。 */
 const MAX_KEY_SYMBOLS = 12
@@ -83,20 +84,7 @@ function moduleRelations(modulePath, files, edges) {
  */
 function moduleHubs(modulePath, files, edges) {
   const inModule = new Set(files.filter(f => moduleOf(f.path) === modulePath).map(f => f.path))
-  /** @type {Map<string, Set<string>>} */
-  const byTo = new Map()
-  for (const edge of edges) {
-    if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
-    if (edge.from === edge.to) continue
-    if (!inModule.has(edge.to)) continue
-    let set = byTo.get(edge.to)
-    if (!set) {
-      set = new Set()
-      byTo.set(edge.to, set)
-    }
-    set.add(edge.from)
-  }
-  return [...byTo.entries()]
+  return [...aggregateFanIn(edges, to => inModule.has(to)).entries()]
     .map(([path, froms]) => ({ path, dependents: froms.size }))
     .sort((a, b) => b.dependents - a.dependents || a.path.localeCompare(b.path))
     .slice(0, MAX_HUBS)

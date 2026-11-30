@@ -324,12 +324,21 @@ export const MAX_HUB_ENTRIES = 10
  * @param {number} [limit] - 返回条目上限（默认 MAX_HUB_ENTRIES）。
  * @returns {Array<{path:string, dependents:number}>} 按依赖方数量降序排序。
  */
-export function topDependents(edges = [], limit = MAX_HUB_ENTRIES) {
+/**
+ * 聚合文件级 fan-in：每个目标文件收集不同依赖方（from 文件）集合，
+ * 自引用忽略。共享实现：topDependents（全局）与 module-doc 的
+ * moduleHubs（模块内过滤）复用同一聚合口径。
+ * @param {Array<{from?:string, to?:string}>} [edges] - 索引中的依赖边。
+ * @param {(to:string)=>boolean} [targetFilter] - 目标文件过滤（如仅模块内）。
+ * @returns {Map<string, Set<string>>} to → 依赖方集合。
+ */
+export function aggregateFanIn(edges = [], targetFilter) {
   /** @type {Map<string, Set<string>>} */
   const byTo = new Map()
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.from === edge.to) continue
+    if (targetFilter && !targetFilter(edge.to)) continue
     let set = byTo.get(edge.to)
     if (!set) {
       set = new Set()
@@ -337,7 +346,11 @@ export function topDependents(edges = [], limit = MAX_HUB_ENTRIES) {
     }
     set.add(edge.from)
   }
-  return [...byTo.entries()]
+  return byTo
+}
+
+export function topDependents(edges = [], limit = MAX_HUB_ENTRIES) {
+  return [...aggregateFanIn(edges).entries()]
     .map(([path, froms]) => ({ path, dependents: froms.size }))
     .sort((a, b) => b.dependents - a.dependents || a.path.localeCompare(b.path))
     .slice(0, Math.max(1, Math.floor(limit)))

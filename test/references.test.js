@@ -6,6 +6,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildReferenceIndex, referencesFor, importsFor, dependentsFor, topDependents,
+  aggregateFanIn,
   MAX_REFERENCE_ENTRIES, MAX_IMPORT_ENTRIES, MAX_HUB_ENTRIES,
 } from '../src/references.js'
 
@@ -608,3 +609,20 @@ test('topDependents：按不同依赖方数量排名（去重、自引用忽略�
   assert.deepEqual(topDependents([], 10), [])
   assert.equal(MAX_HUB_ENTRIES, 10)
 })
+
+test('aggregateFanIn：共享聚合口径与目标过滤', () => {
+  const edges = [
+    { from: 'a.ts', to: 'lib.ts' },
+    { from: 'b.ts', to: 'lib.ts' },
+    { from: 'a.ts', to: 'lib.ts' },
+    { from: 'lib.ts', to: 'lib.ts' },
+    null,
+    { from: 'c.ts', to: 'mod/x.ts' },
+  ]
+  const all = aggregateFanIn(edges)
+  assert.deepEqual([...all.get('lib.ts')], ['a.ts', 'b.ts'], '同一文件重复 import 去重、自引用忽略、坏边跳过')
+  const filtered = aggregateFanIn(edges, to => to.startsWith('mod/'))
+  assert.ok(filtered.has('mod/x.ts') && !filtered.has('lib.ts'), '目标过滤仅保留模块内目标')
+  assert.deepEqual(aggregateFanIn(), new Map(), '空输入返回空 Map')
+})
+

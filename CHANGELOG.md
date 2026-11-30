@@ -5,6 +5,21 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.323.0] - 2026-12-01
+
+### Changed
+
+- **The one real cross-source duplicate block is gone**: audited the 11
+  duplicate blocks reported by the architecture baseline. Nine are benign
+  test-file boilerplate (import headers, fixture setup), one is a three-line
+  CLI entry idiom, one is a JSON-schema declaration coincidence — and one was
+  real: `module-doc.js#moduleHubs` had copied `references.js#topDependents`
+  fan-in aggregation (with a module filter). The aggregation is now the shared
+  exported `aggregateFanIn(edges, targetFilter?)`, used by both
+  `topDependents` and `moduleHubs`; duplicate groups drop 11 → 10 with zero
+  behavior change (1037 tests green). Regression test added for the helper's
+  dedup/self-reference/bad-edge/filter contract.
+
 ## [0.322.0] - 2026-12-01
 
 ### Changed
