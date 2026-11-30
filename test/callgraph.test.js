@@ -1138,6 +1138,22 @@ test('buildCallEdges：pydantic 模型族归入 external，receiver 非仓库类
   assert.equal(unresolved, 1, 'receiver 非仓库类时不判外部（可能是真实召回缺口）')
 })
 
+test('extractCallSites：对象字面量方法的定义行不产生假调用点', () => {
+  const code = [
+    'export function repowikiIndexTool(ctx) {',
+    '  return {',
+    '    async execute(args, exec) {',
+    '      const fs = ctx.fs',
+    '      return { ok: true }',
+    '    },',
+    '  }',
+    '}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'), 'javascript')
+  // 定义行上的 execute( 不应作为调用点；体内只有 return（关键字被过滤）
+  assert.deepEqual(sites, [], '对象方法的定义行签名（async execute(args, exec) {）不产生假调用点')
+})
+
 test('buildCallEdges：本地 class 与内置类型同名时不误标 external，且构造归因到类', () => {
   const files = [
     {

@@ -97,6 +97,50 @@ test('TS：泛型与修饰符前缀的方法可提取', () => {
   assert.ok(names.includes('value'), 'getter')
 })
 
+test('JS：对象字面量方法提取（工具工厂的 return 形态与 const 形态）', () => {
+  const code = [
+    'export function repowikiIndexTool(ctx) {',
+    '  return {',
+    '    name: \'repowiki-index\',',
+    '    timeoutMs: 30_000,',
+    '    async execute(args, exec) {',
+    '      const fs = ctx.fs',
+    '      return { ok: true }',
+    '    },',
+    '    helper(a) { return a },',
+    '  }',
+    '}',
+    '',
+    'const config = {',
+    '  label: \'x\',',
+    '  nested: { deep: 1 },',
+    '  save() { return 1 },',
+    '  onClick: (e) => e.target,',
+    '  close: function () { return 2 },',
+    '}',
+    '',
+    'const factory = (ctx) => ({',
+    '  build(n) { return n },',
+    '})',
+  ].join('\n')
+  const syms = extractSymbols(code, 'javascript')
+  const byName = new Map(syms.map(s => [s.name, s]))
+  assert.equal(byName.get('repowikiIndexTool').kind, 'function')
+  const execute = byName.get('execute')
+  assert.equal(execute.kind, 'method')
+  assert.equal(execute.parent, 'repowikiIndexTool', 'return 对象的方法归属外层函数名')
+  assert.equal(execute.line, 5)
+  assert.equal(execute.endLine, 8, '方法块体按括号配平')
+  assert.equal(byName.get('helper').parent, 'repowikiIndexTool')
+  // 纯数据属性（label/nested）不是方法；save/onClick/close 三种形态都提取
+  const methods = syms.filter(s => s.kind === 'method').map(s => s.name)
+  assert.deepEqual(methods, ['execute', 'helper', 'save', 'onClick', 'close', 'build'])
+  assert.equal(byName.get('save').parent, 'config')
+  assert.equal(byName.get('build').parent, 'factory')
+  // config 是纯数据容器（右侧不是函数），不作为 function 符号
+  assert.ok(!byName.has('config'))
+})
+
 test('Python：class/def/async def 与方法归属、缩进块范围', () => {
   const code = [
     'class Bar:',

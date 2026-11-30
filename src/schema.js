@@ -129,8 +129,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
  *       是仓库内类、方法名属于 BaseModel 时计 external）。旧缓存需重提取。
  *  v50：JS/TS 外部分流——`new Set()/new Map()/new AbortController()` 等
  *       ES 内置集合与 Web/Node 全局补入外部构造表；`import { x } from
- *       'node:…'` 的具名绑定按零歧义的 Node 内置协议计外部导入。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 50
+ *       'node:…'` 的具名绑定按零歧义的 Node 内置协议计外部导入。旧缓存需重提取。
+ *  v51：JS/TS 符号提取新增对象字面量方法（`const NAME = {`、
+ *       `const NAME = (args) => ({`、`return {` 三种开启形态，归属外层
+ *       变量名/函数名）——工具定义的 `execute` 入口此前完全不进符号表，
+ *       定义行签名还产生假调用点。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 51
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

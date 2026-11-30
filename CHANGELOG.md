@@ -5,6 +5,39 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.308.0] - 2026-11-30
+
+### Added
+
+- **Object-literal methods are now symbols**: `extractJsLike` previously only
+  collected methods inside `class` bodies, so every tool-definition pattern —
+  `export function repowikiXxxTool(ctx) { return { … async execute(args) {…} } }`
+  — lost its primary entry point: the `execute` method was absent from the
+  symbol index (a `repowiki-cards` query for `execute` found nothing) and the
+  definition line's signature produced **phantom call sites**. Object literals
+  opened by `const NAME = {`, `const NAME = (args) => ({` and `return {` now
+  contribute methods (shorthand `name(args) {`, arrow `name: (args) =>`,
+  `name: function (args) {`), attributed to the outer variable/function name,
+  with method bodies skipped so nested local objects don't get mis-attributed.
+  Pure data properties (`label: 'x'`, `nested: { … }`) are untouched.
+
+### Changed
+
+- Parser v51 (schema stays v9): symbol tables and call-site attribution change;
+  existing indexes need a rebuild.
+
+### Measured
+
+On the self-index (this repository, JS): **`callsUnresolved` 606 → 322** — the
+291 `execute` sites leave the unresolved top-N completely: 11 definition-line
+phantoms are excluded by `definedHere`, and the ~280 `tool.execute(...)` calls
+move from "recall gap" to the more accurate **ambiguous** classification
+(`callsAmbiguous` 1,029 → 1,296), because the index can now see the eleven
+`execute` definitions but the lexical receiver (`tool`) cannot decide which.
+99 object methods gain parent attribution (e.g. `workspaces`, `makeStubCtx`,
+`repowikiCardsTool`). AITester and skillspector are unaffected (Python
+corpora); the 11 tool entry points are now queryable symbols.
+
 ## [0.307.0] - 2026-11-30
 
 ### Added

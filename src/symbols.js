@@ -268,12 +268,37 @@ function matchDeclare(line) {
 }
 
 /**
+ * 匹配对象字面量的方法形态：`name(args) {`、`name(args): T {`、
+ * `name: (args) =>`、`name = (args) =>`、`name: function(args) {`。
+ * 纯数据属性（`name: 'x'`、`timeout: 30`、`name: { … }`）不匹配。
+ * @param {string} rest - 去除修饰符后的行内容。
+ * @returns {string|null} 方法名；不是方法形态返回 null。
+ */
+function matchObjectMethod(rest) {
+  // 形态一：name(...) { 或 name(...): T {
+  let m = /^(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={]*)?\{/.exec(rest)
+  if (m) return m.groups.name
+  // 形态二：name = (args) => / name: (args) =>（箭头属性）
+  m = /^(?<name>[A-Za-z_$][\w$]*)\s*[:=]\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/.exec(rest)
+  if (m) return m.groups.name
+  // 形态三：name: function (args) {
+  m = /^(?<name>[A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?function\s*\*?\s*\(/.exec(rest)
+  if (m) return m.groups.name
+  return null
+}
+
+/**
  * 提取 JS/TS 符号。
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
  */
 function extractJsLike(lines) {
   const symbols = []
+  /** 对象字面量上下文：`const NAME = {`、`const NAME = (args) => ({`
+   *  或 `return {` 开启，name 记外层变量名/函数名作为方法归属。 */
+  let objCtx = null
+  /** 最近的外层函数声明：`return {` 对象字面量的归属依据 */
+  let lastFunc = null
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]
     const m = matchDeclare(raw)
@@ -282,17 +307,50 @@ function extractJsLike(lines) {
     const exported = /\bexport\b/.test(m.groups.modifiers) || /^export\s/.test(raw)
     const isDefault = /\bdefault\b/.test(m.groups.modifiers)
 
+    if (lastFunc && i >= lastFunc.end) lastFunc = null
+    // 对象字面量开启：const NAME = { / const NAME = (args) => ({ /
+    // const NAME = async (args) => ({（工具工厂的典型形态）/ return {
+    const om = /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>\s*\(\s*\{\s*$/.exec(raw)
+      || /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?\{/.exec(raw)
+    if (om) objCtx = { name: om.groups.oname, end: findBlockEnd(lines, i) - 1 }
+    else if (/^\s*return\s*\{\s*$/.test(raw) && lastFunc) {
+      objCtx = { name: lastFunc.name, end: findBlockEnd(lines, i) - 1 }
+    }
+    // 对象字面量内的方法：归属开启行的变量名（工具定义的 execute 入口）
+    if (objCtx && i <= objCtx.end) {
+      const methName = matchObjectMethod(rest)
+      if (methName && !JS_METHOD_BLACKLIST.has(methName)) {
+        const blockEnd = findBlockEnd(lines, i)
+        symbols.push({
+          name: methName,
+          kind: 'method',
+          line: i + 1,
+          endLine: Math.min(blockEnd, objCtx.end + 1),
+          exported: false,
+          parent: objCtx.name,
+        })
+        // 跳过方法体，避免体内局部对象字面量的方法被误归属到外层名；
+        // 仅块体（行内有 {）才跳——表达式体（=> x）无块时 findBlockEnd
+        // 走到文件末尾，会误吞后续行
+        if (rest.includes('{') && blockEnd - 1 > i) i = blockEnd - 1
+        continue
+      }
+    }
+    if (objCtx && i > objCtx.end) objCtx = null
+
     // function 声明（含 async/生成器）
     let fm = /^(?:async\s+)?function\s*\*?\s*(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/.exec(rest)
     if (fm) {
+      const endLine = findBlockEnd(lines, i)
       symbols.push({
         name: fm.groups.name,
         kind: 'function',
         line: i + 1,
-        endLine: findBlockEnd(lines, i),
+        endLine,
         exported,
         ...(isDefault ? { default: true } : {}),
       })
+      lastFunc = { name: fm.groups.name, end: endLine }
       continue
     }
 
@@ -373,15 +431,17 @@ function extractJsLike(lines) {
     // 变量声明：仅当右侧是箭头函数或 function 表达式时才视为可索引符号
     const vm = /^(?:const|let|var)\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\s*\*?|\([^)]*\)\s*=>|[\w$]+\s*=>)/.exec(rest)
     if (vm) {
+      const endLine = rest.includes('=>') && !rest.includes('function')
+        ? (rest.trim().endsWith('{') ? findBlockEnd(lines, i) : i + 1)
+        : findBlockEnd(lines, i)
       symbols.push({
         name: vm.groups.name,
         kind: 'function',
         line: i + 1,
-        endLine: rest.includes('=>') && !rest.includes('function')
-          ? (rest.trim().endsWith('{') ? findBlockEnd(lines, i) : i + 1)
-          : findBlockEnd(lines, i),
+        endLine,
         exported,
       })
+      lastFunc = { name: vm.groups.name, end: endLine }
       continue
     }
 

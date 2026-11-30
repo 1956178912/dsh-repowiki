@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.308.0] - 2026-11-30
+
+- **对象字面量方法进入符号表**：extractJsLike 此前只收集 class 体内的方法，工具定义模式
+  `export function repowikiXxxTool(ctx) { return { … async execute(args) {…} } }` 的核心入口
+  execute 完全不进符号（repowiki-cards 查 execute 找不到），定义行签名还产生假调用点。
+  现在三种开启形态（`const NAME = {`、`const NAME = (args) => ({`、`return {`）的字面量方法
+  （简写 `name(args) {`、箭头 `name: (args) =>`、`name: function (args) {`）按外层
+  变量名/函数名归属，方法体被跳过避免嵌套局部对象误归属；纯数据属性不提取。
+- 自索引（本仓库 JS）：**callsUnresolved 606→322**——execute 291 个站点从未解析榜单彻底消失：
+  11 个定义行假调用点被 definedHere 排除，约 280 个 `tool.execute(...)` 调用从"召回缺口"
+  转为更准确的**歧义**口径（callsAmbiguous 1,029→1,296，索引能看到 11 个 execute 定义但词法
+  receiver 无法确定哪个）；99 个对象方法获得 parent 归属。AITester/skillspector 不受影响
+  （Python 语料）；11 个工具入口成为可查询符号。
+- 解析器 v51（schema 仍 v9），需重建索引。
+
 ## [0.307.0] - 2026-11-30
 
 - **JS/TS 内置构造与 node: 导入外部分流**：JS/TS 语料的未解析榜曾以内置构造为主——
