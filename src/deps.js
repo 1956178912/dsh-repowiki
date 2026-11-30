@@ -229,15 +229,18 @@ function extractPythonImports(lines) {
       })
       continue
     }
-    // import a.b.c as d
-    const im = /^import\s+(?<mod>[\w.]+)/.exec(trimmed)
+    // import a.b.c / import a.b as d：模块对象绑定到本地名，别名写入 aliases
+    const im = /^import\s+(?<mod>[\w.]+)(?:\s+as\s+(?<alias>[A-Za-z_]\w*))?/.exec(trimmed)
     if (im) {
+      const mod = im.groups.mod
+      const alias = im.groups.alias
       result.push({
-        specifier: im.groups.mod,
+        specifier: mod,
         line: i + 1,
         kind: 'import',
         relative: false,
         imported: [],
+        ...(alias ? { aliases: [{ from: mod, to: alias }] } : {}),
       })
     }
   }

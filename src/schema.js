@@ -104,8 +104,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8])
  *       虚假调用点；旧 callSites 缓存需重提取。
  *  v41：无函数/方法候选的裸类名调用归因到唯一类符号（构造/实例化边，
  *       toSymbol 为类名），本地优先并经导入绑定收窄；解析规则未变，但
- *       派生调用边语义变化，旧缓存需重算。 */
-export const INDEX_PARSER_VERSION = 43
+ *       派生调用边语义变化，旧缓存需重算。
+ *  v44：新增 files[].receiverOrigins（receiver 的来源绑定：赋值 / for 迭代 /
+ *       with 上下文 / self.this 属性，含单层传递回溯），并据此把
+ *       `_TOKEN_RE = re.compile(...)` 这类外部对象的成员调用归入 external；
+ *       Python `import x as y` 的别名也写入 aliases 参与外部证明。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 44
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

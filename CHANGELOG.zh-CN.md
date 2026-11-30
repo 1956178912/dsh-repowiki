@@ -3,6 +3,27 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.300.0] - 2026-11-30
+
+- **receiver 来源绑定**（`files[].receiverOrigins`）：索引记录调用 receiver 的
+  绑定方式——赋值（`TOKEN = re.compile(...)`）、循环变量（`for match in
+  pattern.finditer(...)`）、上下文管理器（`with open(...) as f`）与
+  `self.x`/`this.x` 属性。记录按作用域匹配；类体与模块绑定仅在该名字全文件
+  只绑定一次时供内层复用，同名形参一律放弃。
+- **据此判定外部**：`TOKEN.findall(...)`、`loader.exec_module(...)` 这类调用在
+  来源可证明为索引外生产者时计入 external，也不再被仓库同名自由函数错误认领。
+  动态生产者（`require/importlib/functools/copy/pickle`）不判外部；仓库同名
+  符号始终优先；来源链可沿本地绑定回溯一层（`pattern = re.compile(...)` →
+  `pattern.finditer(...)`，深度 ≤ 3）。
+- **`import x` / `import x as y`** 绑定的模块对象参与外部证明（`from x import y`
+  不绑定模块名），Python 别名现在写入导入记录。
+- 标准库方法补全（`rsplit`、`isupper`、`expanduser`、`strftime`、`setLevel`、
+  `cache_clear` 等）；解析器 43→44（一次性重建，schema 仍为 v8）。
+- 实测：AITester unresolved 1,464→988、ambiguous 8,628→6,782、external
+  37,601→40,778；skillspector 980→678、632→581、7,308→7,700。精度方面
+  skillspector 移除 23 条指向同名仓库函数的错误边、无新增；AITester 移除
+  232 条（2 万边上限随后纳入后续调用点）。
+
 ## [0.299.0] - 2026-11-30
 
 - **未解析调用诊断**（`npm run diagnose:calls -- <目录 ...>`，dev-only）：

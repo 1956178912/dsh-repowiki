@@ -5,6 +5,48 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.300.0] - 2026-11-30
+
+### Added
+
+- **Receiver provenance** (`files[].receiverOrigins`): the index now records how
+  a receiver used in a call was bound — assignment (`TOKEN = re.compile(...)`),
+  loop variable (`for match in pattern.finditer(...)`),
+  context manager (`with open(...) as f`), and `self.x` / `this.x` attributes.
+  Records are scoped to the enclosing function/method; class-body and module
+  bindings are reused by inner scopes only when the name is bound exactly once
+  in the file, and a same-name parameter suppresses the claim. Extraction keeps
+  only single-expression call producers for names actually used as receivers.
+- **External proof over provenance**: `buildCallEdges` classifies
+  `TOKEN.findall(...)`, `loader.exec_module(...)`, `z3.Solver()`-style calls as
+  external when the binding proves an out-of-index producer. Dynamic producers
+  (`require`, `importlib`, `functools`, `copy`, `pickle`) never count because
+  they can wrap repository code; any repository symbol with the same root name
+  always wins; the chain may follow one local hop
+  (`pattern = re.compile(...)` → `pattern.finditer(...)`, depth ≤ 3). Proven
+  receivers also stop same-named repository free functions from being
+  falsely claimed.
+- **Plain-import module objects**: `import x` / `import x as y` bind a module
+  object whose member calls are external; `from x import y` deliberately does
+  not bind `x`. Python `import … as …` aliases are now recorded so the proof
+  works for `import time as _time`.
+- **Stdlib method coverage**: string/pathlib/datetime/logging/functools names
+  (`rsplit`, `isupper`, `expanduser`, `is_absolute`, `strftime`, `setLevel`,
+  `cache_clear`, …) join the no-definition external bucket.
+
+### Changed
+
+- Index parser version 43 → 44 (one-time rebuild; index schema stays v8).
+
+Measured on the two Python corpora: AITester unresolved 1,464 → 988,
+ambiguous 8,628 → 6,782, external 37,601 → 40,778; skillspector 980 → 678,
+632 → 581, 7,308 → 7,700. Besides honest reclassification, the proof removes
+false edges: in skillspector 23 edges that previously pointed at same-named
+repository functions (`add`, `json`, `stream`, …) are gone and none were added;
+in AITester 232 such edges are removed (the 20,000-edge cap then admits later
+sites into the freed budget). Closing-import `import x` module receivers
+(`openai`, `z3`, `subprocess`) are no longer unresolved.
+
 ## [0.299.0] - 2026-11-30
 
 ### Added

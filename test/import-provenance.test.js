@@ -140,3 +140,42 @@ test('buildCallEdges：带点基类不进本地继承收窄，避免与同名本
   // 本地 Widget 未声明可验证的基类：self.render() 归因到本文件的 Widget
   assert.deepEqual(result.calls.map(call => `${call.to}#${call.toSymbol}`), ['src/app/view.py#render'])
 })
+
+test('buildExternalImports：import x 绑定模块对象，from x import y 不绑定 x', () => {
+  const files = [
+    pyFile('src/app/agent.py', [
+      { specifier: 'openai', line: 2, kind: 'import', relative: false, imported: [] },
+      { specifier: 'z3', line: 3, kind: 'import', relative: false, imported: [] },
+      { specifier: 'unittest.mock', line: 4, kind: 'import', relative: false, imported: ['patch'] },
+    ]),
+  ]
+  const entry = buildExternalImports(files, []).get('src/app/agent.py')
+  assert.ok(entry.boundModules.has('openai'), 'import openai 绑定 openai')
+  assert.ok(entry.boundModules.has('z3'), 'import z3 绑定 z3')
+  assert.equal(entry.boundModules.has('unittest'), false, 'from 导入不绑定模块名')
+})
+
+test('buildCallEdges：import x 的模块对象 receiver 直接证明外部', () => {
+  const files = [
+    pyFile('src/app/agent.py', [
+      { specifier: 'openai', line: 1, kind: 'import', relative: false, imported: [] },
+    ], [{ name: 'run', kind: 'function', line: 3, endLine: 4 }],
+    [{ name: 'chat', line: 4, owner: 'run', receiver: 'openai' }]),
+  ]
+  const result = buildCallEdges(files, [])
+  assert.equal(result.external, 1)
+  assert.equal(result.unresolved, 0)
+  assert.deepEqual(result.calls, [], '外部模块对象上的成员调用不建边')
+})
+
+test('buildCallEdges：import x as y 的别名模块对象参与外部证明', () => {
+  const files = [
+    pyFile('src/app/timer.py', [
+      { specifier: 'time', line: 1, kind: 'import', relative: false, imported: [], aliases: [{ from: 'time', to: '_time' }] },
+    ], [{ name: 'run', kind: 'function', line: 3, endLine: 4 }],
+    [{ name: 'time', line: 4, owner: 'run', receiver: '_time' }]),
+  ]
+  const result = buildCallEdges(files, [])
+  assert.equal(result.external, 1, '别名绑定的模块对象成员调用判外部')
+  assert.equal(result.unresolved, 0)
+})

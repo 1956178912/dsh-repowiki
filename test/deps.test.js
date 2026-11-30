@@ -103,6 +103,8 @@ test('Python：import / from-import / 相对 import', () => {
 
   assert.ok(bySpec.has('os') && !bySpec.get('os').relative)
   assert.ok(bySpec.has('a.b.c'))
+  assert.deepEqual(bySpec.get('a.b.c').aliases, [{ from: 'a.b.c', to: 'abc' }],
+    'import … as 的本地名写入 aliases（供外部绑定证明）')
   assert.deepEqual(bySpec.get('os.path').imported, ['join', 'dirname'], 'as 别名归一为原名')
   assert.ok(bySpec.get('.').relative, 'from . import 相对')
   assert.ok(bySpec.get('..pkg').relative, 'from ..pkg 相对')

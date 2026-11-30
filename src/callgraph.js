@@ -33,6 +33,12 @@
  *   （该行没有依赖边），且 specifier 顶层名不是仓库里的包，则其绑定名
  *   （含 `as` 别名与模块对象 receiver）在本文件里就是索引外绑定，计为
  *   external；相对导入与仓库内包名一律不这样判定。
+ * - 赋值来源证明：receiver 在**本作用域**（函数/方法 → 所属类 → 模块顶层）
+ *   里恰好赋值一次、且右侧是已知外部生产者（`_TOKEN_RE = re.compile(...)`、
+ *    `loader = SourceFileLoader(...)`、`match = re.match(...)`）时，其方法/
+ *   属性调用计为 external。生产者根名命中仓库任何符号、同作用域多次赋值、
+ *   同名形参遮蔽、或动态生产者（`require`/`importlib`/`functools`）时一律
+ *   不判外部。`import x` 绑定的模块对象同理（见 import-provenance）。
  * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
  *   它调用了谁"，而非完备的静态调用分析。
  */
@@ -145,19 +151,25 @@ const PYTHON_BUILTIN_METHODS = new Set([
   'items', 'keys', 'values', 'get', 'update', 'add', 'discard', 'union',
   'intersection', 'difference', 'issubset', 'issuperset',
   // 字符串/字节
-  'strip', 'lstrip', 'rstrip', 'join', 'split', 'splitlines', 'startswith',
+  'strip', 'lstrip', 'rstrip', 'join', 'split', 'rsplit', 'splitlines', 'startswith',
   'endswith', 'replace', 'find', 'rfind', 'lower', 'upper', 'casefold',
   'title', 'capitalize', 'encode', 'decode', 'isdigit', 'isalpha',
   'isalnum', 'isspace', 'zfill', 'center', 'ljust', 'rjust', 'partition',
-  'rpartition', 'translate', 'removeprefix', 'removesuffix',
+  'rpartition', 'translate', 'removeprefix', 'removesuffix', 'isupper',
+  'islower', 'istitle', 'isnumeric', 'isdecimal', 'isidentifier', 'isprintable',
   // pathlib / 文件与哈希
   'write_text', 'read_text', 'write_bytes', 'read_bytes', 'exists',
   'is_file', 'is_dir', 'resolve', 'rglob', 'glob', 'iterdir', 'mkdir',
   'rmdir', 'unlink', 'rename', 'as_posix', 'relative_to', 'with_suffix',
-  'with_name', 'hexdigest', 'digest',
-  // argparse / pytest / unittest / signal 等框架 API
+  'with_name', 'hexdigest', 'digest', 'expanduser', 'is_absolute', 'stat',
+  'touch', 'stem', 'suffix', 'suffixes', 'parts', 'parents', 'samefile',
+  'as_uri', 'readlink', 'lstat',
+  // datetime / 时间戳
+  'strftime', 'strptime', 'timestamp', 'fromisoformat', 'utcoffset',
+  // argparse / pytest / unittest / logging / functools 等框架 API
   'add_argument', 'parametrize', 'assertEqual', 'MagicMock', 'CliRunner',
-  'patch', 'killpg', 'getpgid',
+  'patch', 'killpg', 'getpgid', 'setLevel', 'addHandler', 'removeHandler',
+  'setFormatter', 'cache_clear', 'cache_info',
   // unittest/mock 断言族：TestCase 子类里成百上千条，且永远不指向本仓库
   'assertIn', 'assertNotIn', 'assertIs', 'assertIsNot', 'assertIsNone',
   'assertIsNotNone', 'assertRaises', 'assertRaisesRegex', 'assertTrue',
@@ -218,6 +230,22 @@ function recordUnresolved(diagnostics, file, site) {
 
 /** 能作为调用发起者/目标的函数类符号种类。 */
 const CALLABLE_KINDS = new Set(['function', 'method'])
+
+/** 可作为"作用域"的符号种类：函数/方法（精确匹配）与类（类体属性）。 */
+const SCOPE_KINDS = new Set(['function', 'method', 'class'])
+
+/** 赋值来源推断支持的语言：仅覆盖 Python 与 JS/TS 的高置信赋值语法。 */
+const ORIGIN_LANGS = new Set(['python', 'javascript', 'typescript'])
+
+/**
+ * 动态生产者的根名：这些调用返回的对象类型取决于运行期参数
+ * （`require(动态路径)`、`importlib.import_module(...)`、`functools.partial(...)`
+ * 可能包装仓库内模块/函数），因此不能据此判定 receiver 来自索引之外。
+ */
+const DYNAMIC_PRODUCER_ROOTS = new Set([
+  'require', 'importlib', '__import__', 'getattr', 'setattr', 'vars', 'globals',
+  'locals', 'eval', 'exec', 'functools', 'copy', 'deepcopy', 'pickle',
+])
 
 /** 卡片调用图可展开的符号种类：函数/方法外，类展开其实例化（构造）入边。 */
 const EXPANDABLE_KINDS = new Set([...CALLABLE_KINDS, 'class'])
@@ -403,17 +431,208 @@ function extractReceiverTypes(lines) {
 }
 
 /**
- * 从源码文本提取调用点，并归属到包含它的最近（最内层）函数/方法符号。
- * 同时记录限定符（receiver）、调用方所属类的 parent，以及变量名推断出的
- * 类型，供归因阶段收窄同名方法候选。
+ * 提取函数/方法签名里的形参名，用于阻断"同名形参遮蔽外层赋值"的外部判定。
+ * 只识别行内的 `def name(...)` 与 `function name(...)`；多行签名取起始行
+ * （参数列表未闭合时取到行尾），方法简写（`name(args) {`）不识别。因此本表
+ * 只用于**放弃**判定，不会扩大外部分流范围。
+ * @param {string[]} lines - 遮蔽后的源码行。
+ * @param {object[]} symbols - 文件符号（用于定位签名行）。
+ * @param {string} lang - 语言 id。
+ * @returns {Set<string>} 形参名集合。
+ */
+function collectParameterNames(lines, symbols, lang) {
+  const names = new Set()
+  const pattern = lang === 'python'
+    ? /^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(([^)]*)/
+    : /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(([^)]*)/
+  for (const sym of Array.isArray(symbols) ? symbols : []) {
+    if (!sym || !CALLABLE_KINDS.has(sym.kind) || !Number.isInteger(sym.line)) continue
+    const signature = lines[sym.line - 1]
+    if (typeof signature !== 'string') continue
+    const match = pattern.exec(signature)
+    if (!match) continue
+    for (const raw of match[1].split(',')) {
+      const token = raw.trim().replace(/^\*+/, '').replace(/[:=].*$/, '').trim()
+      if (/^[A-Za-z_$][\w$]*$/.test(token)) names.add(token)
+    }
+  }
+  return names
+}
+
+/**
+ * 按顶层分隔符切分表达式（忽略括号/方括号/花括号内的分隔符）。
+ * @param {string} text - 表达式文本。
+ * @param {string} separator - 单字符分隔符。
+ * @returns {string[]} 切分结果。
+ */
+function splitTopLevel(text, separator) {
+  const parts = []
+  let depth = 0
+  let current = ''
+  for (const ch of text) {
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
+    if (ch === separator && depth === 0) {
+      parts.push(current)
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  parts.push(current)
+  return parts
+}
+
+/**
+ * 解析一行里可能出现的绑定：赋值、`for x in …`、`with … as x`，以及
+ * `self.x`/`this.x` 属性赋值。只取简单名目标与单一右侧表达式；元组解包、
+ * 链式/增强赋值与属性链右侧不取，保证来源证据来自显式绑定。
+ * @param {string} line - 遮蔽后的单行源码。
+ * @param {string} lang - 语言 id。
+ * @returns {Array<{name:string, rhs:string, attr?:boolean}>} 绑定候选。
+ */
+function parseBindings(line, lang) {
+  const out = []
+  if (typeof line !== 'string' || line === '') return out
+  if (lang === 'python') {
+    // self.x = …：receiver 会在方法里以 x 出现，归属到所属类
+    const attr = /^\s*self\.([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$/.exec(line)
+    if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
+    const assign = /^\s*([A-Za-z_]\w*)(?:\s*:\s*[^=]+?)?\s*=(?!=)\s*(.+)$/.exec(line)
+    if (assign) out.push({ name: assign[1], rhs: assign[2].trim() })
+    // for x in expr:（元组目标不取）
+    const forIn = /^\s*(?:async\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:\s*$/.exec(line)
+    if (forIn) out.push({ name: forIn[1], rhs: forIn[2].trim() })
+    // with expr as x[, expr as y]:（按顶层逗号拆分，支持括号内逗号）
+    const withHead = /^\s*(?:async\s+)?with\s+(.+?)\s*:\s*$/.exec(line)
+    if (withHead) {
+      for (const part of splitTopLevel(withHead[1], ',')) {
+        const pair = /^(.+?)\s+as\s+([A-Za-z_]\w*)$/.exec(part.trim())
+        if (pair) out.push({ name: pair[2], rhs: pair[1].trim() })
+      }
+    }
+    return out
+  }
+  const attr = /^\s*this\.([A-Za-z_$][\w$]*)\s*=(?!=)\s*(.+)$/.exec(line)
+  if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
+  const decl = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(.+)$/.exec(line)
+  if (decl) out.push({ name: decl[1], rhs: decl[2].trim() })
+  const forOf = /^\s*for\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+(?:of|in)\s+(.+?)\s*\)\s*\{?\s*$/.exec(line)
+  if (forOf) out.push({ name: forOf[1], rhs: forOf[2].trim() })
+  return out
+}
+
+/**
+ * 从右侧表达式提取"生产者链"：`re.compile(...)` → `re.compile`，
+ * `new Service(...)` → `new Service`，`open(...)` → `open`。
+ * 只接受调用式右侧；字面量、容器、变量别名等不产生来源证据。
+ * @param {string} rhs - 右侧表达式。
+ * @param {string} lang - 语言 id。
+ * @returns {string} 生产者链；无法判定时为空串。
+ */
+function producerOf(rhs, lang) {
+  const value = typeof rhs === 'string' ? rhs.replace(/^await\s+/, '').trim() : ''
+  if (value === '') return ''
+  if (lang !== 'python') {
+    const ctor = /^new\s+([A-Za-z_$][\w$]*)/.exec(value)
+    if (ctor) return `new ${ctor[1]}`
+  }
+  const call = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(value)
+  return call ? call[1] : ''
+}
+
+/**
+ * 找到包含指定行的最内层作用域符号（函数/方法/类）。
+ * @param {object[]} scopes - 作用域符号（kind ∈ SCOPE_KINDS）。
+ * @param {number} line - 1-based 行号。
+ * @returns {object|null} 最内层作用域；模块顶层为 null。
+ */
+function enclosingScope(scopes, line) {
+  let best = null
+  for (const sym of scopes) {
+    if (sym.line <= line && line <= sym.endLine && (best === null || sym.line > best.line)) best = sym
+  }
+  return best
+}
+
+/**
+ * 从源码提取 receiver 的来源绑定（结构性证据，供外部判定使用）。
+ *
+ * 覆盖三类高置信绑定：赋值（`x = re.compile(…)`）、迭代（`for m in
+ * pattern.finditer(…)`）、上下文管理器（`with open(…) as f`），以及
+ * `self.x`/`this.x` 属性赋值。函数/方法作用域按 (owner, name) 精确匹配，
+ * 因此不同函数各自绑定互不污染；模块顶层与类体的来源会被更内层作用域复用，
+ * 所以额外要求该名字在整个文件里只出现一次绑定。同一作用域内多次绑定时，
+ * 只有全部生产者一致才保留；出现非调用式绑定（来源不明）或同名形参时放弃。
+ * @param {string[]} lines - 遮蔽后的源码行数组。
+ * @param {object[]} symbols - 文件符号。
+ * @param {string} lang - 语言 id（仅 python/javascript/typescript 生效）。
+ * @param {Set<string>} [receiverNames] - 本文件出现的 receiver 名（限定提取范围）。
+ * @returns {Array<{name:string, producer:string, line:number, owner:string}>}
+ *   按名字/行号排序的来源记录；owner 为空串表示模块顶层，类名表示类体属性。
+ */
+export function extractReceiverOrigins(lines, symbols, lang = '', receiverNames = null) {
+  if (!ORIGIN_LANGS.has(lang) || !Array.isArray(lines)) return []
+  const wanted = receiverNames instanceof Set ? receiverNames : null
+  if (wanted && wanted.size === 0) return []
+  const scopes = (Array.isArray(symbols) ? symbols : []).filter(sym =>
+    sym && SCOPE_KINDS.has(sym.kind) && typeof sym.name === 'string'
+    && Number.isInteger(sym.line) && Number.isInteger(sym.endLine))
+  const params = collectParameterNames(lines, scopes, lang)
+  /** @type {Map<string, number>} 每个名字在整个文件里的绑定次数 */
+  const bindingCount = new Map()
+  /** @type {Map<string, {name:string, owner:string, kind:string, line:number, producers:string[]}>} */
+  const byScope = new Map()
+  for (let i = 0; i < lines.length; i += 1) {
+    const scope = enclosingScope(scopes, i + 1)
+    for (const binding of parseBindings(lines[i], lang)) {
+      if (wanted && !wanted.has(binding.name)) continue
+      let owner = scope ? scope.name : ''
+      let kind = scope ? scope.kind : 'module'
+      if (binding.attr) {
+        // self.x = …：归属到所属类；不在方法内（无 parent）时无法定位类
+        if (!scope || scope.kind !== 'method' || typeof scope.parent !== 'string' || !scope.parent) continue
+        owner = scope.parent
+        kind = 'class'
+      }
+      bindingCount.set(binding.name, (bindingCount.get(binding.name) ?? 0) + 1)
+      const key = `${owner}\u0000${binding.name}`
+      let record = byScope.get(key)
+      if (!record) {
+        record = { name: binding.name, owner, kind, line: i + 1, producers: [] }
+        byScope.set(key, record)
+      }
+      record.producers.push(producerOf(binding.rhs, lang))
+    }
+  }
+  const origins = []
+  for (const record of byScope.values()) {
+    // 同一作用域内多次绑定：来源必须全部一致且可判定，否则不猜
+    const producer = record.producers[0]
+    if (!producer) continue
+    if (record.producers.some(item => item !== producer)) continue
+    if (params.has(record.name)) continue
+    // 函数/方法作用域精确匹配；类体与模块顶层会被其他作用域复用，要求全文件唯一
+    const scoped = record.kind === 'function' || record.kind === 'method'
+    if (!scoped && (bindingCount.get(record.name) ?? 0) !== 1) continue
+    origins.push({ name: record.name, producer, line: record.line, owner: record.owner })
+  }
+  origins.sort((a, b) => (a.name === b.name ? 0 : a.name < b.name ? -1 : 1) || a.line - b.line)
+  return origins
+}
+
+/**
+ * 从源码文本提取调用点与 receiver 赋值来源（单次遮蔽，供索引一次落盘）。
  * @param {string} text - 源码全文。
  * @param {object[]} symbols - 该文件已提取的符号（含 line/endLine/kind/parent）。
  * @param {string} [lang] - 语言 id；python 时额外排除关键字伪调用点。
- * @returns {Array<{name:string, line:number, owner:string|null,
- *   ownerParent:string, receiver:string, receiverType?:string}>} 有界调用点。
+ * @returns {{sites: Array<{name:string, line:number, owner:string|null,
+ *   ownerParent:string, receiver:string, receiverType?:string}>,
+ *   receiverOrigins: Array<{name:string, producer:string, line:number, owner:string}>}}
+ *   有界调用点与接收者赋值来源。
  */
-export function extractCallSites(text, symbols, lang = '') {
-  if (typeof text !== 'string' || text.length === 0) return []
+export function extractCalls(text, symbols, lang = '') {
+  if (typeof text !== 'string' || text.length === 0) return { sites: [], receiverOrigins: [] }
   const keywords = lang === 'python'
     ? new Set([...NON_CALL_KEYWORDS, ...PYTHON_NON_CALL_KEYWORDS])
     : NON_CALL_KEYWORDS
@@ -458,7 +677,25 @@ export function extractCallSites(text, symbols, lang = '') {
       match = pattern.exec(masked[i])
     }
   }
-  return sites
+  // 只为本文件真正用作 receiver 的名字提取来源，避免把无关局部分配写进索引
+  const receivers = new Set()
+  for (const site of sites) if (site.receiver) receivers.add(site.receiver)
+  const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receivers)
+  return { sites, receiverOrigins }
+}
+
+/**
+ * 从源码文本提取调用点，并归属到包含它的最近（最内层）函数/方法符号。
+ * 同时记录限定符（receiver）、调用方所属类的 parent，以及变量名推断出的
+ * 类型，供归因阶段收窄同名方法候选。
+ * @param {string} text - 源码全文。
+ * @param {object[]} symbols - 该文件已提取的符号（含 line/endLine/kind/parent）。
+ * @param {string} [lang] - 语言 id；python 时额外排除关键字伪调用点。
+ * @returns {Array<{name:string, line:number, owner:string|null,
+ *   ownerParent:string, receiver:string, receiverType?:string}>} 有界调用点。
+ */
+export function extractCallSites(text, symbols, lang = '') {
+  return extractCalls(text, symbols, lang).sites
 }
 
 /**
@@ -524,6 +761,103 @@ export function isExternalCall(site, lang = '', knownNames) {
   if (receiver && EXTERNAL_RECEIVERS.has(receiver)) return true
   if (!receiver && EXTERNAL_GLOBALS.has(site.name)) return true
   return EXTERNAL_METHODS.has(site.name)
+}
+
+/** 来源链回溯的最大深度（防止 `a = b(); b = a()` 这类循环绑定）。 */
+const MAX_ORIGIN_DEPTH = 3
+
+/**
+ * 在文件内按作用域查找来源绑定：本作用域 → 所属类 → 模块顶层。
+ * @param {Map<string, {name:string, producer:string}>|undefined} origins - 该文件的来源表。
+ * @param {string} name - 变量名。
+ * @param {string} owner - 查询作用域（函数/方法名或类名，空串为模块顶层）。
+ * @param {string} [parent] - 作用域所属类名。
+ * @returns {{name:string, producer:string}|null} 命中的来源。
+ */
+function lookupOrigin(origins, name, owner, parent = '') {
+  if (!origins || typeof name !== 'string' || !name) return null
+  const exact = origins.get(`${owner}\u0000${name}`)
+  if (exact) return exact
+  if (parent) {
+    const inherited = origins.get(`${parent}\u0000${name}`)
+    if (inherited) return inherited
+  }
+  return origins.get(`\u0000${name}`) ?? null
+}
+
+/**
+ * 判断一条生产者链是否来自索引之外（可在同一文件内回溯一层来源）。
+ *
+ * 证据必须能在索引内复核：根名是仓库里任何符号（含本地类）时不判外部；
+ * 已知模块对象/全局构造器（`re`、`logging`、`Math`、`fs`）、内置函数与
+ * 标准库类型（`open`、`Path`）、外部导入绑定的名字（`SourceFileLoader`）
+ * 才成立。动态生产者（`require`、`importlib`、`functools`、`copy` 等）
+ * 返回的对象类型取决于运行期参数，可能包装仓库内代码，一律不判外部。
+ * 根名本身若是本文件里另一个外部对象的绑定（`pattern = re.compile(…)`
+ * 后的 `pattern.finditer(…)`），按 `owner` 作用域回溯，深度上限 3。
+ * @param {string} producer - 生产者链（`re.compile` / `new Foo` / `open`）。
+ * @param {{lang?:string, knownNames?:Set<string>, classNames?:Set<string>,
+ *   info?:object, origins?:Map<string, {name:string, producer:string}>|null,
+ *   owner?:string}} ctx - 判定上下文（origins/owner 用于来源回溯）。
+ * @param {number} depth - 当前回溯深度。
+ * @returns {boolean} 是否可证明来自索引之外。
+ */
+function producerProof(producer, ctx, depth) {
+  const value = typeof producer === 'string' ? producer.trim() : ''
+  if (!value) return false
+  const ctor = value.startsWith('new ')
+  const chain = ctor ? value.slice(4).trim() : value
+  if (!chain) return false
+  const root = chain.split('.')[0]
+  if (!root) return false
+  if (DYNAMIC_PRODUCER_ROOTS.has(root)) return false
+  // 仓库里存在同名符号/类时，生产者可能是本仓库对象，不判外部
+  if (ctx.knownNames && ctx.knownNames.has(root)) return false
+  if (ctx.classNames && ctx.classNames.has(root)) return false
+  if (ctor) return true
+  if (ctx.lang === 'python') {
+    if (PYTHON_MODULE_RECEIVERS.has(root)) return true
+    if (chain === root && (PYTHON_BUILTINS.has(root) || PYTHON_STDLIB_TYPES.has(root))) return true
+    if (ctx.info?.names?.has(root) || ctx.info?.modules?.has(root) || ctx.info?.boundModules?.has(root)) return true
+  } else if (EXTERNAL_RECEIVERS.has(root) || EXTERNAL_GLOBALS.has(root)) {
+    return true
+  }
+  // 传递性来源：root 是本文件里另一个已判定来源的绑定（如 pattern → re.compile）
+  if (depth < MAX_ORIGIN_DEPTH && ctx.origins) {
+    const nested = lookupOrigin(ctx.origins, root, typeof ctx.owner === 'string' ? ctx.owner : '')
+    if (nested) {
+      return producerProof(nested.producer, { ...ctx, owner: nested.owner }, depth + 1)
+    }
+  }
+  return false
+}
+
+/**
+ * 判断一条 receiver 生产者链是否来自索引之外。
+ * @param {string} producer - 生产者链（`re.compile` / `new Foo` / `open`）。
+ * @param {string} lang - 语言 id。
+ * @param {Set<string>} knownNames - 仓库所有符号名（含 class/type 等非 callable）。
+ * @param {Set<string>} classNames - 仓库所有类名。
+ * @param {{names?:Set<string>, modules?:Set<string>, boundModules?:Set<string>}} [info]
+ *   该文件的外部导入绑定。
+ * @returns {boolean} 是否可证明来自索引之外。
+ */
+export function producerIsExternal(producer, lang = '', knownNames, classNames, info) {
+  return producerProof(producer, { lang, knownNames, classNames, info, origins: null, owner: '' }, 0)
+}
+
+/**
+ * 按调用点的作用域查找 receiver 的来源绑定：本函数/方法 → 所属类 → 模块顶层。
+ * @param {Map<string, {name:string, producer:string}>|undefined} origins - 该文件的来源表。
+ * @param {{receiver?:string, owner?:string|null, ownerParent?:string}} site - 调用点。
+ * @returns {{name:string, producer:string}|null} 命中的来源。
+ */
+function receiverOriginFor(origins, site) {
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  if (!receiver) return null
+  const owner = typeof site.owner === 'string' ? site.owner : ''
+  const parent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
+  return lookupOrigin(origins, receiver, owner, parent)
 }
 
 /**
@@ -710,6 +1044,19 @@ export function buildCallEdges(files, edges, diagnostics = null) {
   const importBindings = buildImportBindings(edges, entries)
   // 导入来源证明：索引自己解析不出边的非相对导入，其绑定名属于索引外
   const externalImports = buildExternalImports(entries, edges)
+  // 赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询
+  /** @type {Map<string, Map<string, {name:string, producer:string}>>} */
+  const receiverOrigins = new Map()
+  for (const file of entries) {
+    if (!file || typeof file.path !== 'string' || !Array.isArray(file.receiverOrigins)) continue
+    const map = new Map()
+    for (const origin of file.receiverOrigins) {
+      if (!origin || typeof origin.name !== 'string' || typeof origin.producer !== 'string' || !origin.producer) continue
+      const owner = typeof origin.owner === 'string' ? origin.owner : ''
+      map.set(`${owner}\u0000${origin.name}`, { name: origin.name, producer: origin.producer })
+    }
+    if (map.size > 0) receiverOrigins.set(file.path, map)
+  }
   const calls = []
   let ambiguous = 0
   let unresolved = 0
@@ -724,10 +1071,30 @@ export function buildCallEdges(files, edges, diagnostics = null) {
       // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
       const receiver = typeof site.receiver === 'string' ? site.receiver : ''
       // 导入来源证明前置：这个名字在本文件里绑定到索引外的导入（或 receiver
-      // 是外部模块对象），那么它既不是仓库符号、也不该被仓库里同名定义认领
-      if (externalInfo && (receiver ? externalInfo.names.has(receiver) : externalInfo.names.has(site.name))) {
+      // 是外部模块对象，含 `import x` 直接绑定的模块名），那么它既不是仓库
+      // 符号、也不该被仓库里同名定义认领
+      const externalBinding = externalInfo
+        ? (receiver
+          ? externalInfo.names.has(receiver) || externalInfo.boundModules?.has(receiver)
+          : externalInfo.names.has(site.name))
+        : false
+      if (externalBinding) {
         external += 1
         continue
+      }
+      // 赋值来源证明：receiver 在本作用域被赋为索引外的生产者
+      // （`_TOKEN_RE = re.compile(...)`、`loader = SourceFileLoader(...)`），
+      // 其方法/属性调用不可能指向本仓库定义，计入 external 而不建边
+      if (receiver) {
+        const fileOrigins = receiverOrigins.get(file.path)
+        const origin = receiverOriginFor(fileOrigins, site)
+        if (origin && producerProof(origin.producer, {
+          lang: file.lang, knownNames, classNames, info: externalInfo,
+          origins: fileOrigins, owner: origin.owner,
+        }, 0)) {
+          external += 1
+          continue
+        }
       }
       const binding = receiver ? undefined : fileBindings?.get(site.name)
       if (binding) {

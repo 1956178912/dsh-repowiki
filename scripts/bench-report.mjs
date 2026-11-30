@@ -58,6 +58,7 @@ export const HISTORY = [
   ['v0.297.0', '导入来源证明 + 带点基类', '2,658', '8,628', '1,500', '632'],
   ['v0.298.0', '影响面爆炸半径 + 测试收敛（无解析器变更）', '2,658', '8,628', '1,500', '632'],
   ['v0.299.0', '未解析诊断 + Python 外部扩面', '1,464', '8,628', '980', '632'],
+  ['v0.300.0', 'receiver 来源证明（绑定/别名/传递）', '988', '6,782', '678', '581'],
 ]
 
 /**
@@ -92,8 +93,8 @@ export function buildReport({ version, parserVersion, repos, synthetic, real }) 
     '',
     '## 当前合成基准',
     '',
-    '由 `node scripts/bench.mjs 1000` 生成：前四个场景分别验证继承链、',
-    '导入绑定、Python 外部分流与 barrel 再导出归因。',
+    '由 `node scripts/bench.mjs 1000` 生成：五个场景分别验证继承链、',
+    '导入绑定、Python 外部分流、barrel 再导出归因与 receiver 来源证明。',
     '',
     renderBlocks(syntheticBlocks),
     '## 当前真实仓库基准',

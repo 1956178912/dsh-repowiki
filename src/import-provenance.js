@@ -28,6 +28,9 @@
  * @typedef {object} ExternalImportInfo
  * @property {Set<string>} names - 外部导入绑定的本地名（模块名、类名、函数名）。
  * @property {Set<string>} modules - 外部导入的完整 specifier 及其顶层段。
+ * @property {Set<string>} boundModules - `import x` 明确绑定为模块对象的本地名；
+ *   只有它才能作为 receiver 直接证明成员调用来自索引之外（`from x import y`
+ *   并不绑定 `x`，其模块名只能用于基类等间接判断）。
  */
 
 /**
@@ -77,7 +80,7 @@ export function buildExternalImports(files, edges = []) {
   for (const file of list) {
     if (file?.lang !== 'python' || typeof file.path !== 'string') continue
     /** @type {ExternalImportInfo} */
-    const info = { names: new Set(), modules: new Set() }
+    const info = { names: new Set(), modules: new Set(), boundModules: new Set() }
     for (const imp of Array.isArray(file.imports) ? file.imports : []) {
       if (imp?.relative) continue
       const specifier = typeof imp?.specifier === 'string' ? imp.specifier.trim() : ''
@@ -88,11 +91,20 @@ export function buildExternalImports(files, edges = []) {
       if (!top || topNames.has(top)) continue
       info.modules.add(specifier)
       info.modules.add(top)
-      for (const name of Array.isArray(imp.imported) ? imp.imported : []) {
+      const importedNames = Array.isArray(imp.imported) ? imp.imported : []
+      const aliases = Array.isArray(imp.aliases) ? imp.aliases : []
+      for (const name of importedNames) {
         if (typeof name === 'string' && name && name !== '*') info.names.add(name)
       }
-      for (const alias of Array.isArray(imp.aliases) ? imp.aliases : []) {
+      for (const alias of aliases) {
         if (alias && typeof alias.to === 'string' && alias.to) info.names.add(alias.to)
+      }
+      // `import x` / `import x as y` 把模块对象绑定到本地名（无别名时同名，
+      // 有别名时取别名）；其成员调用可由本表直接证明来自索引之外。
+      // `from x import y` 不绑定模块名，不走这条。
+      if (imp.kind === 'import' && importedNames.length === 0) {
+        if (aliases.length === 0 && specifier === top) info.boundModules.add(specifier)
+        else if (aliases.length === 1 && typeof aliases[0].to === 'string' && aliases[0].to) info.boundModules.add(aliases[0].to)
       }
     }
     if (info.names.size > 0 || info.modules.size > 0) out.set(file.path, info)

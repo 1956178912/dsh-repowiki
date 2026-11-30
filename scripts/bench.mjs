@@ -189,6 +189,32 @@ async function main() {
     if (withBarrel.calls.length !== barrelCalls) {
       throw new Error(`barrel attribution failed: ${withBarrel.calls.length}/${barrelCalls}`)
     }
+
+    // receiver 来源证明：外部生产者绑定的对象，其方法调用既不该建边，也不该留 unresolved。
+    // 仓库里同时存在同名自由函数 findall，未证明来源时会被错误认领（对照行）
+    const originCalls = 200
+    const originSites = Array.from({ length: originCalls }, (_, i) =>
+      ({ name: 'findall', line: i + 3, owner: 'run', ownerParent: '', receiver: 'TOKEN' }))
+    const originFiles = [
+      {
+        path: 'src/regex.py',
+        lang: 'python',
+        symbols: [{ name: 'run', kind: 'function', line: 3, endLine: originCalls + 3 }],
+        receiverOrigins: [{ name: 'TOKEN', producer: 're.compile', line: 1, owner: '' }],
+        callSites: originSites,
+      },
+      { path: 'src/utils.py', lang: 'python', symbols: [{ name: 'findall', kind: 'function', line: 1, endLine: 2 }] },
+    ]
+    const withOrigins = buildCallEdges(originFiles)
+    const noOrigins = buildCallEdges([{ ...originFiles[0], receiverOrigins: [] }, originFiles[1]])
+    console.log(`\nreceiver provenance (${originCalls} method calls on an externally-bound receiver):`)
+    console.log('| mode | calls | external | unresolved |')
+    console.log('|---|---|---|---|')
+    console.log(`| with receiver origins | ${withOrigins.calls.length} | ${withOrigins.external} | ${withOrigins.unresolved} |`)
+    console.log(`| without | ${noOrigins.calls.length} | ${noOrigins.external} | ${noOrigins.unresolved} |`)
+    if (withOrigins.calls.length !== 0 || withOrigins.external !== originCalls || noOrigins.calls.length !== originCalls) {
+      throw new Error(`receiver provenance failed: calls ${withOrigins.calls.length}, external ${withOrigins.external}, baseline calls ${noOrigins.calls.length}`)
+    }
   } finally {
     nodefs.rmSync(dir, { recursive: true, force: true })
   }

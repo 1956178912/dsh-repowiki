@@ -12,7 +12,8 @@ import { buildIndex } from '../src/indexer.js'
 import { extractSymbols } from '../src/symbols.js'
 import { readIndex } from '../src/assets.js'
 import {
-  extractCallSites, buildCallEdges, buildImportBindings, callersFor, calleesFor,
+  extractCallSites, extractCalls, extractReceiverOrigins, producerIsExternal,
+  buildCallEdges, buildImportBindings, callersFor, calleesFor,
   collectCallGraph, extractClassInheritance, MAX_CALL_SITES_PER_FILE, MAX_CALL_EDGES_PER_QUERY,
 } from '../src/callgraph.js'
 
@@ -1137,4 +1138,216 @@ test('端到端：Python 构造与 JS new 都归因到类符号', async () => {
   assert.ok(doc.calls.some(e => e.from === 'use.js' && e.to === 'service.js'
     && e.fromSymbol === 'run' && e.toSymbol === 'Service' && e.line === 2), 'JS new 被归因')
   assert.equal(doc.stats.callsUnresolved, 0, '构造调用不再计入未解析')
+})
+
+test('extractReceiverOrigins：作用域内单次调用式赋值，注释与字符串不算', () => {
+  const code = [
+    '_TOKEN_RE = re.compile("[a-z]+")',
+    '# _GHOST = re.compile("x")',
+    'NOTE = "open("',
+    '',
+    'def scan(text):',
+    '    match = re.match("x", text)',
+    '    total = 0',
+    '    return match.group(0)',
+  ].join('\n')
+  const symbols = extractSymbols(code, 'python')
+  const origins = extractReceiverOrigins(
+    code.split('\n'), symbols, 'python', new Set(['_TOKEN_RE', 'match', 'total', 'NOTE', '_GHOST']),
+  )
+  assert.deepEqual(origins.map(o => [o.name, o.producer, o.owner]), [
+    ['_TOKEN_RE', 're.compile', ''],
+    ['match', 're.match', 'scan'],
+  ], '只保留单次赋值且右侧是调用式；字面量与注释/字符串不产生来源')
+})
+
+test('extractReceiverOrigins：同作用域多次赋值、同名形参与非 receiver 名一律丢弃', () => {
+  const twice = [
+    'def f():',
+    '    match = re.match("a", "b")',
+    '    match = {"x": 1}',
+    '    return match.keys()',
+  ].join('\n')
+  assert.deepEqual(extractReceiverOrigins(twice.split('\n'), extractSymbols(twice, 'python'), 'python'), [],
+    '同一作用域多次赋值：来源不唯一，不猜')
+
+  const shadow = [
+    '_RE = re.compile("a")',
+    '',
+    'def scan(_RE):',
+    '    return _RE.findall("b")',
+  ].join('\n')
+  assert.deepEqual(extractReceiverOrigins(shadow.split('\n'), extractSymbols(shadow, 'python'), 'python'), [],
+    '同名形参遮蔽模块级来源时放弃判定')
+
+  const unused = 'TOKEN = re.compile("a")\n'
+  assert.deepEqual(extractReceiverOrigins(unused.split('\n'), extractSymbols(unused, 'python'), 'python',
+    new Set(['other'])), [], '只提取本文件真正用作 receiver 的名字')
+})
+
+test('producerIsExternal：仓库符号/动态生产者不判外部', () => {
+  const empty = new Set()
+  assert.equal(producerIsExternal('re.compile', 'python', empty, empty), true, '已知模块对象')
+  assert.equal(producerIsExternal('open', 'python', empty, empty), true, '内置函数')
+  assert.equal(producerIsExternal('Path', 'python', empty, empty), true, '标准库类型')
+  assert.equal(producerIsExternal('SourceFileLoader', 'python', empty, empty,
+    { names: new Set(['SourceFileLoader']), modules: new Set(), boundModules: new Set() }), true,
+  '外部导入绑定的构造器')
+  assert.equal(producerIsExternal('Repo', 'python', new Set(['Repo']), empty), false, '仓库同名符号')
+  assert.equal(producerIsExternal('require', 'javascript', empty, empty), false, '动态加载可能包装仓库代码')
+  assert.equal(producerIsExternal('importlib', 'python', empty, empty), false, '动态导入不判外部')
+  assert.equal(producerIsExternal('new Service', 'javascript', empty, empty), true, '仓库外构造器')
+  assert.equal(producerIsExternal('new Service', 'javascript', empty, new Set(['Service'])), false,
+    '仓库内类构造的对象仍按正常归因')
+})
+
+test('buildCallEdges：receiver 赋值来源把外部对象成员调用归入 external', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'scan', kind: 'function', line: 4, endLine: 5 }],
+    receiverOrigins: [{ name: '_TOKEN_RE', producer: 're.compile', line: 1, owner: '' }],
+    callSites: [
+      { name: 'findall', line: 5, owner: 'scan', ownerParent: '', receiver: '_TOKEN_RE' },
+    ],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [], '外部对象上的成员调用不建边')
+  assert.equal(external, 1)
+  assert.equal(unresolved, 0, '不再是召回缺口')
+})
+
+test('buildCallEdges：外部来源 receiver 不被仓库同名自由函数认领', () => {
+  const files = [
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'scan', kind: 'function', line: 3, endLine: 4 }],
+      receiverOrigins: [{ name: '_TOKEN_RE', producer: 're.compile', line: 1, owner: '' }],
+      callSites: [{ name: 'findall', line: 4, owner: 'scan', ownerParent: '', receiver: '_TOKEN_RE' }],
+    },
+    {
+      path: 'util.py',
+      lang: 'python',
+      symbols: [{ name: 'findall', kind: 'function', line: 1, endLine: 2 }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.deepEqual(calls, [], 'receiver 已证明是索引外对象，同名模块级函数不是目标')
+  assert.equal(external, 1)
+})
+
+test('buildCallEdges：仓库内实例与 require 动态加载仍按正常归因', () => {
+  const files = [
+    {
+      path: 'app.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+      receiverOrigins: [{ name: 'svc', producer: 'new Service', line: 1, owner: '' }],
+      callSites: [{ name: 'save', line: 3, owner: 'run', ownerParent: '', receiver: 'svc' }],
+    },
+    { path: 'service.js', symbols: [{ name: 'Service', kind: 'class', line: 1, endLine: 3 }, { name: 'save', kind: 'method', parent: 'Service', line: 2, endLine: 3 }] },
+  ]
+  assert.equal(buildCallEdges(files).external, 0, '仓库内类构造不判外部')
+  assert.equal(buildCallEdges(files).calls.length, 1, '仍可正常归因')
+
+  const dynamic = [
+    {
+      path: 'loader.js',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      receiverOrigins: [{ name: 'svc', producer: 'require', line: 1, owner: '' }],
+      callSites: [{ name: 'save', line: 2, owner: 'run', ownerParent: '', receiver: 'svc' }],
+    },
+    { path: 'service.js', symbols: [{ name: 'Service', kind: 'class', line: 1, endLine: 3 }, { name: 'save', kind: 'method', parent: 'Service', line: 2, endLine: 3 }] },
+  ]
+  assert.equal(buildCallEdges(dynamic).external, 0, 'require 可能加载仓库内模块，不判外部')
+})
+
+test('端到端：receiver 赋值来源落盘并参与外部分类', async () => {
+  const dir = makeProject({
+    'app.py': [
+      'import re',
+      '_TOKEN_RE = re.compile("[a-z]+")',
+      '',
+      'def scan(text):',
+      '    return _TOKEN_RE.findall(text)',
+      '',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  const file = doc.files.find(f => f.path === 'app.py')
+  assert.deepEqual(file?.receiverOrigins, [{ name: '_TOKEN_RE', producer: 're.compile', line: 2, owner: '' }],
+    '来源记录写入索引文件条目')
+  assert.equal(doc.stats.callsUnresolved, 0, '外部对象成员调用不计未解析')
+  assert.equal(doc.stats.callsExternal, 2, 're.compile 与 _TOKEN_RE.findall 都归入 external')
+})
+
+test('extractReceiverOrigins：for / with / self 属性绑定同样构成来源', () => {
+  const code = [
+    'class Client:',
+    '    def __init__(self):',
+    '        self.conn = sqlite3.connect("x.db")',
+    '',
+    '    def scan(self, text):',
+    '        with open("log.txt") as f:',
+    '            f.read()',
+    '        for match in re.finditer(text):',
+    '            self.conn.execute(match.group(0))',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python')
+  assert.deepEqual(origins.map(o => [o.name, o.producer, o.owner]), [
+    ['conn', 'sqlite3.connect', 'Client'],
+    ['f', 'open', 'scan'],
+    ['match', 're.finditer', 'scan'],
+  ], 'with/for 绑定与 self 属性绑定都进入来源表')
+})
+
+test('buildCallEdges：来源链可沿本地绑定回溯（pattern → re.compile）', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'scan', kind: 'function', line: 5, endLine: 8 }],
+    receiverOrigins: [
+      { name: 'pattern', producer: 're.compile', line: 1, owner: '' },
+      { name: 'match', producer: 'pattern.finditer', line: 6, owner: 'scan' },
+    ],
+    callSites: [
+      { name: 'group', line: 7, owner: 'scan', ownerParent: '', receiver: 'match' },
+    ],
+  }]
+  const { calls, external, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [])
+  assert.equal(external, 1, 'pattern 的来源回溯到 re.compile，match 的方法调用判外部')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：回溯不越过仓库内生产者', () => {
+  const files = [
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'scan', kind: 'function', line: 4, endLine: 6 }],
+      receiverOrigins: [
+        { name: 'pattern', producer: 'build_pattern', line: 1, owner: '' },
+        { name: 'match', producer: 'pattern.finditer', line: 5, owner: 'scan' },
+      ],
+      callSites: [{ name: 'group', line: 6, owner: 'scan', ownerParent: '', receiver: 'match' }],
+    },
+    { path: 'util.py', lang: 'python', symbols: [{ name: 'build_pattern', kind: 'function', line: 1, endLine: 2 }] },
+  ]
+  const result = buildCallEdges(files)
+  assert.equal(result.external, 0, 'pattern 由仓库内函数生产，不判外部')
+  assert.equal(result.unresolved, 1)
+})
+
+test('extractCalls：一次遮蔽同时产出调用点与来源绑定', () => {
+  const code = [
+    'import re',
+    'TOKEN = re.compile("x")',
+    '',
+    'def scan(text):',
+    '    return TOKEN.findall(text)',
+  ].join('\n')
+  const { sites, receiverOrigins } = extractCalls(code, extractSymbols(code, 'python'), 'python')
+  assert.deepEqual(sites.filter(s => s.name === 'findall').map(s => s.receiver), ['TOKEN'])
+  assert.deepEqual(receiverOrigins, [{ name: 'TOKEN', producer: 're.compile', line: 2, owner: '' }])
 })

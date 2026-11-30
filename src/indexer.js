@@ -12,7 +12,7 @@ import {
 } from './schema.js'
 import { extractSymbols } from './symbols.js'
 import { extractImports, JS_DEFAULT_PREFIX } from './deps.js'
-import { extractCallSites, buildCallEdges, extractClassInheritance } from './callgraph.js'
+import { extractCalls, buildCallEdges, extractClassInheritance } from './callgraph.js'
 import { buildReexportMaps, exportedNamesByFile, resolveReexportOrigins } from './reexports.js'
 import { detectStack } from './stack.js'
 import { moduleOf, buildModules } from './modules.js'
@@ -3155,22 +3155,28 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
   let imports
   let callSites
   let classInheritance
+  let receiverOrigins
   let kind
   if (allowReuse && cached && cached.digest === digest && cached.lang === lang
     && Array.isArray(cached.symbols) && Array.isArray(cached.imports)
-    && Array.isArray(cached.callSites) && Array.isArray(cached.classInheritance)) {
+    && Array.isArray(cached.callSites) && Array.isArray(cached.classInheritance)
+    && Array.isArray(cached.receiverOrigins)) {
     // 内容未变：复用旧条目的解析结果（提取是 CPU 大头；读盘省不了）
     symbols = cached.symbols
     imports = cached.imports
     callSites = cached.callSites
     classInheritance = cached.classInheritance
+    receiverOrigins = cached.receiverOrigins
     kind = 'reused'
   } else {
     kind = cached ? 'changed' : 'added'
     symbols = extractSymbols(text, lang)
     imports = extractImports(text, lang)
-    // 调用点只依赖源码与符号行范围，无需 AST；与 symbols/imports 一起缓存
-    callSites = extractCallSites(text, symbols, lang)
+    // 调用点与 receiver 赋值来源只依赖源码与符号行范围，无需 AST；
+    // 与 symbols/imports 一起缓存（单次遮蔽，重复使用同一份词法结果）
+    const extracted = extractCalls(text, symbols, lang)
+    callSites = extracted.sites
+    receiverOrigins = extracted.receiverOrigins
     // 轻量继承声明（extends / Python 基类），用于 this/super 沿链归因
     classInheritance = extractClassInheritance(text, lang)
   }
@@ -3189,6 +3195,7 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
       imports,
       callSites,
       classInheritance,
+      receiverOrigins,
     },
     kind,
   }

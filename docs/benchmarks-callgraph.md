@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.299.0（索引 schema v8，解析器 v43）
+- 版本：v0.300.0（索引 schema v8，解析器 v44）
 - 生成命令：`node scripts/bench-report.mjs /Users/wangchenyu/Workspace/AITester /Users/wangchenyu/Workspace/skillspector /Users/wangchenyu/Workspace/dsh-repowiki`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -26,17 +26,18 @@
 | v0.297.0 | 导入来源证明 + 带点基类 | 2,658 | 8,628 | 1,500 | 632 |
 | v0.298.0 | 影响面爆炸半径 + 测试收敛（无解析器变更） | 2,658 | 8,628 | 1,500 | 632 |
 | v0.299.0 | 未解析诊断 + Python 外部扩面 | 1,464 | 8,628 | 980 | 632 |
+| v0.300.0 | receiver 来源证明（绑定/别名/传递） | 988 | 6,782 | 678 | 581 |
 
 ## 当前合成基准
 
-由 `node scripts/bench.mjs 1000` 生成：前四个场景分别验证继承链、
-导入绑定、Python 外部分流与 barrel 再导出归因。
+由 `node scripts/bench.mjs 1000` 生成：五个场景分别验证继承链、
+导入绑定、Python 外部分流、barrel 再导出归因与 receiver 来源证明。
 
 ### readConcurrency: 8
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 57 | 25 | 80 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 70 | 35 | 189 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -65,6 +66,13 @@
 | with barrel resolution | 200 | 0 | 0 |
 | without | 0 | 200 | 0 |
 
+### receiver provenance (200 method calls on an externally-bound receiver):
+
+| mode | calls | external | unresolved |
+|---|---|---|---|
+| with receiver origins | 0 | 200 | 0 |
+| without | 200 | 0 | 0 |
+
 ## 当前真实仓库基准
 
 索引目录：`/Users/wangchenyu/Workspace/AITester`、`/Users/wangchenyu/Workspace/skillspector`、`/Users/wangchenyu/Workspace/dsh-repowiki`。
@@ -73,27 +81,27 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 998 | 21734 | 4283 | 20000 | 37601 | 8628 | 1464 | 142 | 1471 | python:954 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4673 | 7308 | 632 | 980 | 129 | 189 | python:179 shell:1 typescript:1 |
-| dsh-repowiki | 149 | 1154 | 404 | 3854 | 10503 | 865 | 1063 | 0 | 175 | javascript:148 typescript:1 |
+| AITester | 998 | 21734 | 4283 | 20000 | 40778 | 6782 | 988 | 142 | 1563 | python:954 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4634 | 7700 | 581 | 678 | 129 | 212 | python:179 shell:1 typescript:1 |
+| dsh-repowiki | 149 | 1165 | 404 | 3772 | 10864 | 805 | 1079 | 0 | 196 | javascript:148 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 20000 | 20000 | 1464 | 1464 |
-| skillspector | 4673 | 4673 | 980 | 980 |
-| dsh-repowiki | 3854 | 3854 | 1063 | 1063 |
+| AITester | 20000 | 20000 | 988 | 988 |
+| skillspector | 4634 | 4634 | 678 | 678 |
+| dsh-repowiki | 3772 | 3772 | 1079 | 1079 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
-| AITester | 8 | 82 | 3141 | group(141) | 12x_judge |
-| skillspector | 4 | 18 | 1121 | run_static_patterns(93) | 5x_ainvoke_batch |
-| dsh-repowiki | 0 | 13 | 2530 | set(81) |  |
+| AITester | 8 | 80 | 3133 | env_flag(109) | 12x_judge |
+| skillspector | 4 | 18 | 1110 | run_static_patterns(93) | 5x_ainvoke_batch |
+| dsh-repowiki | 0 | 14 | 2566 | resolve(51) |  |
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 20000 | 20000 | 8628 | 8785 | 1464 | 1549 |
-| skillspector | 4673 | 4633 | 632 | 668 | 980 | 984 |
-| dsh-repowiki | 3854 | 3782 | 865 | 937 | 1063 | 1063 |
+| AITester | 20000 | 20000 | 6782 | 6926 | 988 | 1073 |
+| skillspector | 4634 | 4594 | 581 | 617 | 678 | 682 |
+| dsh-repowiki | 3772 | 3700 | 805 | 877 | 1079 | 1079 |
 
 ## 语义边界
 
