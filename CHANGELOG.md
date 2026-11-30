@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.315.0] - 2026-12-01
+
+### Changed
+
+- **Test-only coverage hardening for the impact tool**: `src/tool-impact.js`
+  was at 68.99% branches / 87.10% functions. Four tests close the structural
+  gaps: the `presentCall` surface (default `depth: 2` / `includeCallGraph:
+  true`, list-shaped `paths`/`symbols` joining), the `readChangedSources`
+  unreadable-file catch (index hit but source deleted → hot-spot statistics
+  degrade to empty instead of failing), the Dart `part` same-library usage
+  scan (`part 'p.dart'` siblings share symbols without import edges, usage
+  sites are still discovered), and the cycles render branch (three-file cycle
+  shows first three members plus the full sample route). `tool-impact.js` now
+  100% lines / 93.55% functions; repository 98.23 / 88.05 / 95.44, 1010 tests
+  green. No source changes; no parser/schema bump.
+
 ## [0.314.0] - 2026-12-01
 
 ### Changed

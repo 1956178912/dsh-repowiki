@@ -746,3 +746,72 @@ test('repowiki-impact：变更符号落在函数级调用环时披露并提高�
   assert.equal(outside.callCycles.length, 0)
   assert.ok(!outside.risk.factors.some(f => /function-level call cycle/.test(f)))
 })
+
+test('repowiki-impact：变更文件源码不可读时热点统计降级而非报错', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-unreadable-'))
+  nodefs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  nodefs.writeFileSync(path.join(dir, 'src/hot.ts'), 'export function hot() { while (true) { hot() } }\n')
+  nodefs.writeFileSync(path.join(dir, 'src/use.ts'), "import { hot } from './hot';\nexport const u = hot;\n")
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  // 索引建好后删除源码：match 仍命中索引，readChangedSources 的 catch 生效
+  nodefs.unlinkSync(path.join(dir, 'src/hot.ts'))
+  const tool = repowikiImpactTool(ctx)
+  const result = await tool.execute({ paths: ['src/hot.ts'] }, fakeExec)
+  assert.ok(Array.isArray(result.changed))
+  assert.equal(result.changed.length, 1)
+  assert.ok(result.architecture, '架构上下文仍生成')
+  assert.equal((result.architecture?.hotSpots ?? []).length, 0, '不可读文件不贡献热点')
+})
+
+test('repowiki-impact：Dart part 同库文件的使用点无导入边也能扫到', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-dart-part-'))
+  nodefs.writeFileSync(path.join(dir, 'lib.dart'), [
+    "part 'p.dart';",
+    '',
+    'void foo() {}',
+  ].join('\n'))
+  nodefs.writeFileSync(path.join(dir, 'p.dart'), [
+    "part of 'lib.dart';",
+    '',
+    'void bar() {',
+    '  foo();',
+    '}',
+  ].join('\n'))
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const tool = repowikiImpactTool(ctx)
+  const result = await tool.execute({ paths: ['lib.dart'], symbols: ['foo'], includeUsages: true }, fakeExec)
+  const usage = (result.usages ?? []).find(entry => entry.path === 'p.dart')
+  assert.ok(usage, 'part 文件作为同库 sibling 参与使用点扫描')
+  assert.equal(usage.symbol, 'foo', 'p.dart 里的 foo() 调用被记录')
+})
+
+test('repowiki-impact：循环组进入渲染文本并给出代表路径', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-cycle-render-'))
+  nodefs.writeFileSync(path.join(dir, 'a.ts'), "import './b';\nexport const a = 1;\n")
+  nodefs.writeFileSync(path.join(dir, 'b.ts'), "import './c';\nexport const b = 2;\n")
+  nodefs.writeFileSync(path.join(dir, 'c.ts'), "import './a';\nexport const c = 3;\n")
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const tool = repowikiImpactTool(ctx)
+  const result = await tool.execute({ paths: ['a.ts'] }, fakeExec)
+  assert.ok(result.cycles.length > 0, '三文件环 a→b→c→a 命中')
+  const text = tool.output.render({}, result)[0].text
+  assert.match(text, /Cycles:/)
+  assert.match(text, /a\.ts ↔ b\.ts ↔ c\.ts/, '展示前三个成员')
+  assert.match(text, /\(a\.ts → b\.ts → c\.ts → a\.ts\)/, 'sample 长度 4 时给出整段路径')
+})
+
+test('repowiki-impact：presentCall 汇报查询意图', () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-present-'))
+  const tool = repowikiImpactTool(makeCtx(dir))
+  const card = tool.presentCall({ paths: ['src/a.ts', 'src/b.ts'], symbols: ['parse'], depth: 3, includeCallGraph: false })
+  assert.equal(card.card, 'generic')
+  assert.equal(card.kind, 'search')
+  assert.deepEqual(card.rawInput, { paths: 'src/a.ts, src/b.ts', symbols: 'parse', depth: 3, includeCallGraph: false })
+  const defaults = tool.presentCall({ paths: 'x.ts' })
+  assert.equal(defaults.rawInput.depth, 2, 'depth 缺省 2')
+  assert.equal(defaults.rawInput.includeCallGraph, true, 'includeCallGraph 缺省开')
+  assert.equal(defaults.rawInput.symbols, '', 'symbols 缺省空串')
+})
