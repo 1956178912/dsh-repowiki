@@ -20,10 +20,22 @@ let captured = null
 globalThis.window = {
   __ModuleLoader__: { load: (mod) => { captured = mod } },
 }
+// document 桩带事件总线：client 的事件效应（visibilitychange/keydown）
+// 把监听器注册到全局 document，测试通过 dispatchDocEvent 手动触发
+const docListeners = new Map()
 globalThis.document = {
   hidden: false,
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, new Set())
+    docListeners.get(type).add(fn)
+  },
+  removeEventListener(type, fn) {
+    docListeners.get(type)?.delete(fn)
+  },
+}
+/** 向 document 桩派发一个事件，触发所有已注册监听器。 */
+function dispatchDocEvent(type, event) {
+  for (const fn of docListeners.get(type) ?? []) fn(event)
 }
 await import('../client.js')
 
@@ -1521,4 +1533,75 @@ test('Markdown 渲染：分隔线与引用块', async () => {
   assert.ok(texts.some(s => s.includes('引用第二行')), '连续引用行合并为一个块')
   assert.ok(texts.some(s => s.includes('引用后正文')), '引用块后的正文继续渲染')
   assert.ok(findNode(hooks.root, (n) => n.type === 'hr'), '独占行 --- 渲染为 hr 元素')
+})
+
+test('快捷键：cards 页按 / 聚焦搜索框，输入控件内不拦截', async () => {
+  const hooks = await mountReadyPage()
+  await flush()
+  let prevented = false
+  dispatchDocEvent('keydown', {
+    key: '/', ctrlKey: false, metaKey: false, altKey: false,
+    target: { tagName: 'div' },
+    preventDefault: () => { prevented = true },
+  })
+  assert.equal(prevented, true, '非输入控件的 / 触发聚焦搜索框（拦默认行为）')
+  prevented = false
+  dispatchDocEvent('keydown', {
+    key: '/', ctrlKey: false, metaKey: false, altKey: false,
+    target: { tagName: 'input', isContentEditable: false },
+    preventDefault: () => { prevented = true },
+  })
+  assert.equal(prevented, false, '输入控件内的 / 不拦截')
+  prevented = false
+  dispatchDocEvent('keydown', {
+    key: '/', ctrlKey: true, metaKey: false, altKey: false,
+    target: { tagName: 'div' },
+    preventDefault: () => { prevented = true },
+  })
+  assert.equal(prevented, false, 'Ctrl+/ 不触发')
+})
+
+test('Escape 关闭已打开的卡片详情', async () => {
+  const hooks = await mountReadyPage()
+  const tile = findNode(hooks.root, (n) => n.type === 'button' && n.props['aria-label'] === 'A 卡片')
+  tile.props.onClick()
+  await flush()
+  assert.ok(findNode(hooks.root, (n) => n.props?.['aria-label'] === 'detailClose'), '详情已打开')
+  dispatchDocEvent('keydown', { key: 'Escape' })
+  await flush()
+  assert.ok(!findNode(hooks.root, (n) => n.props?.['aria-label'] === 'detailClose'), 'Escape 后详情关闭')
+})
+
+test('visibilitychange：页面重新可见时刷新，隐藏时不动', async () => {
+  const hooks = await mountReadyPage()
+  await flush()
+  const before = collectTexts(hooks.root).join('|')
+  globalThis.document.hidden = true
+  dispatchDocEvent('visibilitychange')
+  await flush()
+  assert.equal(collectTexts(hooks.root).join('|'), before, '隐藏时不触发重载')
+  globalThis.document.hidden = false
+  dispatchDocEvent('visibilitychange')
+  await flush()
+  assert.ok(collectTexts(hooks.root).some(s => s.includes('a.js')), '重新可见时重载数据')
+})
+
+test('总览模式：单库统计失败时行级错误如实暴露', async () => {
+  const { wf, workspaces } = makeFakeRemotes()
+  // 读 index 返回非 not-found 错误：row 级 catch 记为 error 而非吞掉
+  const originalRead = wf.read
+  wf.read = async () => ({ ok: false, error: { code: 'workspace-file/other', message: 'boom' } })
+  const hooks = makeHooks()
+  const mod = captured.factory((name) => {
+    if (name !== 'react') throw new Error(`意外 require: ${name}`)
+    return reactFor(hooks)
+  })
+  mod.apply(makeStubCtx(wf))
+  hooks.mount(RepoWikiPageOf(mod), {
+    t: (key) => key, workspaces, startSession: async () => {}, files: wf, notice: null,
+  })
+  await flush()
+  wf.read = originalRead
+  const texts = collectTexts(hooks.root)
+  assert.ok(texts.some(s => s.includes('loadFailed')), '失败行渲染 loadFailed 文案')
 })

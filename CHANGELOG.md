@@ -5,6 +5,21 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.319.0] - 2026-12-01
+
+### Changed
+
+- **Test-only: client event effects now covered**. The document stub used to
+  swallow `addEventListener` (empty function), so three real UI event effects
+  had never fired: `/` focus-search shortcut (with input-locator and
+  Ctrl-modifier exclusions), `Escape` closing an open card detail, and
+  `visibilitychange` reload-on-visible / no-op-when-hidden. The stub now keeps
+  a listener registry an tests dispatch events through it; additionally the
+  overview mode's per-workspace row error (failed stats read surfaces
+  `loadFailed` instead of being swallowed). `client.js` lines 97.43 → 98.02 /
+  branches 81.55 → 82.54 / functions 91.17 → 91.76; repository 98.37 / 88.22 /
+  95.62, 1024 tests green. No source changes; no parser/schema bump.
+
 ## [0.318.0] - 2026-12-01
 
 ### Changed

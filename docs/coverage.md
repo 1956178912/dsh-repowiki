@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| 客户端事件效应覆盖 | 纯测试批次：document 桩的 addEventListener 此前为空函数——`/` 聚焦搜索框快捷键（输入控件与 Ctrl 修饰排除）、Escape 关闭卡片详情、visibilitychange 重新可见刷新/隐藏不动三个事件效应从未触发；桩改为监听器注册表 + dispatchDocEvent 派发；另补总览模式单库统计失败的行级 loadFailed 披露；client.js 行 97.43→98.02、分支 81.55→82.54、函数 91.17→91.76；全仓 98.37/88.22/95.62、1024 测试全绿；无源码变更无 parser bump | v0.319.0 |
 | Web 客户端覆盖加固 | 纯测试批次：client.js 分支 81.55/函数 91.17——needWorkspace 提示（未选工作区触发生成动作，页面默认总览模式需先切单库）、Wiki 空态（fake-remote helper 新增 dirsOverride 参数：页面条目从目录枚举非清单）、Wiki 搜索过滤、Markdown 分隔线/引用块；client.js 行 97.43→97.80、分支 81.55→81.97、函数 91.17→91.74；全仓 98.35/88.20/95.62、1020 测试全绿；无源码变更无 parser bump | v0.318.0 |
 | 上下文工具覆盖加固 | 纯测试批次：tool-context.js 分支 76.26/函数 92.31——render 纯函数降级兜底（无索引/空文本值）、已采信记忆参与文档路由（经真实 writeMemory 写入验证 JSON frontmatter 契约）、符号锚点使用点扫描的不可读 importer 披露关系行；tool-context.js 行→100.00、函数 92.31→96.15；全仓 98.30/88.14/95.50、1016 测试全绿；无源码变更无 parser bump | v0.317.0 |
 | 卡片工具覆盖加固 | 纯测试批次：src/tool-cards.js 无专门测试，references/imports/dependents/usages/callGraph/wikiReferences 六个输出参数仅被无关角落覆盖；新增 test/tool-cards.test.js 经真实链路驱动六个参数（导入级引用 referencedBy 结构、依赖方、词法使用点 {path,line,text}、调用图 calledBy 结构、清单缺失降级提示、页面级 wiki 引用 + Wiki citations 渲染）；tool-cards.js 行 98.30→100、分支 86.44→87.36、函数 78.57→80；全仓 98.28/88.05/95.45、1013 测试全绿；无源码变更无 parser bump | v0.316.0 |
