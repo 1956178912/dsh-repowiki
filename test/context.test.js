@@ -79,6 +79,51 @@ test('context：源码片段带真实行号、限制长符号并合并重叠范�
   assert.match(snippets[0].text, /32 \| line 32/)
 })
 
+test('context：源码片段无符号命中时取文件头作降级证据', () => {
+  const source = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join('\n')
+  // 无符号（或符号都不带有效行号）时不能没有证据：取文件前 40 行作降级
+  const fallback = buildContextSnippets(source, { path: 'a.ts', symbols: [] }, ['parseConfig'])
+  assert.equal(fallback.length, 1)
+  assert.equal(fallback[0].line, 1)
+  assert.equal(fallback[0].endLine, 40)
+  assert.equal(fallback[0].truncated, true, '60 行源码截到 40 行需如实标注')
+  const short = buildContextSnippets('only\nthree\nlines', { path: 'b.ts', symbols: [] }, ['parseConfig'])
+  assert.equal(short[0].endLine, 3, '短文件取满整文件，不伪造截断')
+  assert.equal(short[0].truncated, false)
+  const empty = buildContextSnippets('', { path: 'c.ts', symbols: [] }, ['parseConfig'])
+  assert.deepEqual(empty, [], '空文件不产生证据段')
+})
+
+test('context：符号锚点的空名 / 空输入防御', () => {
+  const index = indexFixture()
+  const result = resolveSymbolAnchors(index, [
+    'src/config.ts#',  // 限定符后名字为空：unmatched，不得当成路径命中
+    '',                // 空输入跳过，不进 unmatched
+    '#also-empty',     // 无限定符且名字为空
+    'src/config.ts#parseConfig',
+  ], '/repo')
+  assert.deepEqual(result.unmatched, ['src/config.ts#', '#also-empty'])
+  assert.deepEqual(result.resolved.map(r => [r.path, r.name]), [['src/config.ts', 'parseConfig']])
+  assert.deepEqual(result.ambiguous, [])
+})
+
+test('context：关系行超预算时单独计 omit，而非整段截断', () => {
+  // 最小预算 2000（MIN_CONTEXT_BUDGET 会把更小值抬高）下关系段上限 280 字符，
+  // 关系行逐条累加装不下时必须在循环内计 omitted.relations，而不是塞进最终截断
+  const relations = Array.from({ length: 10 }, (_, i) => `relation-line-${i} ` + 'x'.repeat(50))
+  const pack = packContextPack({
+    query: 'parseConfig',
+    budget: 2000,
+    files: ['- src/config.ts'],
+    snippets: [],
+    documents: [],
+    relations,
+  })
+  assert.ok(pack.omitted.relations >= 5, `10 条各 60+ 字符的关系只装得下约 4 条，实际省略 ${pack.omitted.relations}`)
+  assert.doesNotMatch(pack.text, /relation-line-9/, '被省略的关系不得进入正文')
+  assert.ok(pack.usedChars <= 2000)
+})
+
 test('context：预算硬上限与省略计数，不用截断冒充完整', () => {
   const snippets = Array.from({ length: 8 }, (_, i) => ({
     path: `src/f${i}.ts`, line: 1, endLine: 30,
