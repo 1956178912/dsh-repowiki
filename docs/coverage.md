@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| Web 客户端覆盖加固 | 纯测试批次：client.js 分支 81.55/函数 91.17——needWorkspace 提示（未选工作区触发生成动作，页面默认总览模式需先切单库）、Wiki 空态（fake-remote helper 新增 dirsOverride 参数：页面条目从目录枚举非清单）、Wiki 搜索过滤、Markdown 分隔线/引用块；client.js 行 97.43→97.80、分支 81.55→81.97、函数 91.17→91.74；全仓 98.35/88.20/95.62、1020 测试全绿；无源码变更无 parser bump | v0.318.0 |
 | 上下文工具覆盖加固 | 纯测试批次：tool-context.js 分支 76.26/函数 92.31——render 纯函数降级兜底（无索引/空文本值）、已采信记忆参与文档路由（经真实 writeMemory 写入验证 JSON frontmatter 契约）、符号锚点使用点扫描的不可读 importer 披露关系行；tool-context.js 行→100.00、函数 92.31→96.15；全仓 98.30/88.14/95.50、1016 测试全绿；无源码变更无 parser bump | v0.317.0 |
 | 卡片工具覆盖加固 | 纯测试批次：src/tool-cards.js 无专门测试，references/imports/dependents/usages/callGraph/wikiReferences 六个输出参数仅被无关角落覆盖；新增 test/tool-cards.test.js 经真实链路驱动六个参数（导入级引用 referencedBy 结构、依赖方、词法使用点 {path,line,text}、调用图 calledBy 结构、清单缺失降级提示、页面级 wiki 引用 + Wiki citations 渲染）；tool-cards.js 行 98.30→100、分支 86.44→87.36、函数 78.57→80；全仓 98.28/88.05/95.45、1013 测试全绿；无源码变更无 parser bump | v0.316.0 |
 | 影响面工具覆盖加固 | 纯测试批次：tool-impact.js 分支 68.99/函数 87.10 的结构性缺口——presentCall 查询意图卡片、readChangedSources 不可读 catch（索引命中源码已删时热点降级为空）、Dart part 同库兄弟文件的无导入边使用点扫描、三文件循环组的渲染分支（前三个成员+完整代表路径）；tool-impact.js 行 99.23→100.00、函数 87.10→93.55；全仓 98.23/88.05/95.44、1010 测试全绿；无源码变更无 parser bump | v0.315.0 |

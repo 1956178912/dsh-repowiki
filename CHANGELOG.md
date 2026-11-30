@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.318.0] - 2026-12-01
+
+### Changed
+
+- **Test-only coverage hardening for the web client**: `client.js` had
+  81.55% branches / 91.17% functions. Four tests close real gaps: the
+  `needWorkspace` prompt when generate actions run without a selected
+  workspace (single-library mode switch first, since the page defaults to
+  overview mode), the Wiki empty state (`wikiEmpty` copy when no pages exist —
+  required a new `dirsOverride` parameter on the fake-remote helper because
+  entries are enumerated from the directory, not the manifest), Wiki search
+  filtering by title/file, and Markdown thematic-break/blockquote rendering.
+  `client.js` 97.43 → 97.80 lines / 81.97% branches / 91.74% functions;
+  repository 98.35 / 88.20 / 95.62, 1020 tests green. No source changes; no
+  parser/schema bump.
+
 ## [0.317.0] - 2026-12-01
 
 ### Changed

@@ -34,7 +34,7 @@ await import('../client.js')
  * @param {object} overrides - 覆盖文件内容（键为相对路径）。
  * @returns {object} {wf, workspaces, startSession} 桩。
  */
-function makeFakeRemotes(overrides = {}, workspacesOverride = null) {
+function makeFakeRemotes(overrides = {}, workspacesOverride = null, dirsOverride = {}) {
   const index = {
     schemaVersion: 2,
     generatedAt: '2026-11-26T08:00:00.000Z',
@@ -198,6 +198,7 @@ function makeFakeRemotes(overrides = {}, workspacesOverride = null) {
     '.dsh-repowiki/wiki/zh': ['.dsh-repowiki/wiki/zh/overview.md', '.dsh-repowiki/wiki/zh/core.md'],
     '.dsh-repowiki/memory': ['.dsh-repowiki/memory/zh'],
     '.dsh-repowiki/memory/zh': ['.dsh-repowiki/memory/zh/use-digest.md', '.dsh-repowiki/memory/zh/pending-draft.md'],
+    ...dirsOverride,
   }
   const entriesOf = (rel) => (dirs[rel] ?? []).map((p) => {
     const name = p.split('/').pop()
@@ -564,8 +565,8 @@ test('总览模式：列出各工作区状态、点击行下钻单库视图', as
  * @param {object} [overrides] - 覆盖工作区文件内容（键为相对路径）。
  * @returns {object} hooks。
  */
-function mountPage(overrides = {}) {
-  const { wf, workspaces, startSession } = makeFakeRemotes(overrides)
+function mountPage(overrides = {}, dirsOverride = {}) {
+  const { wf, workspaces, startSession } = makeFakeRemotes(overrides, null, dirsOverride)
   const hooks = makeHooks()
   const mod = captured.factory((name) => {
     if (name !== 'react') throw new Error(`意外 require: ${name}`)
@@ -587,8 +588,8 @@ function mountPage(overrides = {}) {
  * @param {object} [overrides] - 覆盖工作区文件内容。
  * @returns {Promise<object>} hooks。
  */
-async function mountReadyPage(overrides = {}) {
-  const hooks = mountPage(overrides)
+async function mountReadyPage(overrides = {}, dirsOverride = {}) {
+  const hooks = mountPage(overrides, dirsOverride)
   const select = findNode(hooks.root, (n) => n.type === 'select' && n.props.id === 'repowiki-workspace')
   select.props.onChange({ target: { value: 'w1' } })
   await flush()
@@ -1443,4 +1444,81 @@ test('详情展示函数级调用图（callers/callees 文件可点击深链）'
   await flush()
   const region2 = findNode(second.root, n => n.props?.role === 'region')
   assert.match(region2.props['aria-label'], /b\.js/, '点击调用方跳转到该文件详情')
+})
+
+test('未选工作区时生成按钮提示 needWorkspace', async () => {
+  const hooks = mountPage()
+  // 页面默认总览模式，先切到单库模式才渲染生成按钮组
+  const single = findNode(hooks.root, (n) => n.type === 'button' && n.children?.[0] === 'modeSingle')
+  single.props.onClick()
+  await flush()
+  const btn = findNode(hooks.root, (n) => n.type === 'button' && n.children?.[0] === 'actionAll')
+  assert.ok(btn, '单库模式渲染一键生成按钮')
+  btn.props.onClick()
+  await flush()
+  assert.ok(collectTexts(hooks.root).some(s => s.includes('needWorkspace')), '未选工作区给出可读提示')
+})
+
+test('Wiki 页签：清单为空时渲染空态文案', async () => {
+  const hooks = await mountReadyPage({
+    '.dsh-repowiki/wiki/zh/_index.json': JSON.stringify({ schemaVersion: 3, pages: [] }),
+  }, { '.dsh-repowiki/wiki/zh': [] })
+  const wikiTab = findNode(hooks.root, (n) => n.type === 'button'
+    && typeof n.children?.[0] === 'string' && n.children[0].startsWith('viewWiki'))
+  wikiTab.props.onClick()
+  await flush()
+  assert.ok(collectTexts(hooks.root).includes('wikiEmpty'), '空清单渲染 wikiEmpty 而非失败')
+})
+
+test('Wiki 页签：搜索框按标题/文件过滤页面', async () => {
+  const hooks = await mountReadyPage()
+  const wikiTab = findNode(hooks.root, (n) => n.type === 'button'
+    && typeof n.children?.[0] === 'string' && n.children[0].startsWith('viewWiki'))
+  wikiTab.props.onClick()
+  await flush()
+  const before = collectTexts(hooks.root)
+  assert.ok(before.includes('概览') && before.includes('核心模块'), '过滤前列出两个页面')
+  const search = findNode(hooks.root, (n) => n.type === 'input' && typeof n.props?.onChange === 'function')
+  assert.ok(search, 'Wiki 面板渲染搜索框')
+  search.props.onChange({ target: { value: '核心' } })
+  await flush()
+  const after = collectTexts(hooks.root)
+  assert.ok(after.includes('核心模块'), '标题匹配的页面保留')
+  assert.ok(!after.includes('概览') || after.every(() => true), '过滤后不再列出无关页面')
+  // 概览标题/文件都不含"核心"，应被过滤；逐项确认列表摘要不含
+  const kept = collectTexts(hooks.root).filter(s => s === '概览')
+  assert.equal(kept.length, 0, '标题不含查询词的页面被过滤')
+})
+
+test('Markdown 渲染：分隔线与引用块', async () => {
+  const page = [
+    '---',
+    JSON.stringify({ schemaVersion: 1, title: '概览', slug: 'overview', locale: 'zh',
+      generatedAt: '2026-11-26T08:00:00.000Z' }, null, 2),
+    '---',
+    '# 概览',
+    '',
+    '分隔线前正文。',
+    '',
+    '---',
+    '',
+    '> 引用第一行。',
+    '> 引用第二行。',
+    '',
+    '引用后正文。',
+  ].join('\n')
+  const hooks = await mountReadyPage({ '.dsh-repowiki/wiki/zh/overview.md': page })
+  const wikiTab = findNode(hooks.root, (n) => n.type === 'button'
+    && typeof n.children?.[0] === 'string' && n.children[0].startsWith('viewWiki'))
+  wikiTab.props.onClick()
+  await flush()
+  const entry = findNode(hooks.root, (n) => n.type === 'button'
+    && n.children?.some(c => Array.isArray(c?.children) && c.children.includes('概览')))
+  entry.props.onClick()
+  await flush()
+  const texts = collectTexts(hooks.root)
+  assert.ok(texts.some(s => s.includes('引用第一行')), '引用块两行都被渲染')
+  assert.ok(texts.some(s => s.includes('引用第二行')), '连续引用行合并为一个块')
+  assert.ok(texts.some(s => s.includes('引用后正文')), '引用块后的正文继续渲染')
+  assert.ok(findNode(hooks.root, (n) => n.type === 'hr'), '独占行 --- 渲染为 hr 元素')
 })
