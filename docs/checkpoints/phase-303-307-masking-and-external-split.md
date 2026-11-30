@@ -94,3 +94,25 @@
   schema v10），未实施，待下一轮。
 - 累计总账（v0.302 接手 → v0.308）：AITester unresolved 606→557、
   skillspector 276→227、自索引 1,203→322；测试 971→990。
+
+---
+
+## 第三轮（v0.309.0 + v0.310.0）
+
+- **v0.309.0 多段 receiver 链根归因**（提案 `docs/multi-segment-receiver-proposal.md` 选项 B 落地）：
+  callSites 保持 receiver=末段，新增可选 receiverChain（`path.posix`/`mock.patch`）；归因层三处
+  降级（externalBinding 导入绑定、receiverOriginFor 来源、isExternalCall 外部表），self/this/super
+  链根绝不判外部。schema v9→v10（读取兼容），parser v52。AITester unresolved 557→532、
+  skillspector 227→224、自索引 322→285。**A/B 隔离验证教训**：初跑站点 +44 与全文件正则对比
+  零差异矛盾，做同 parser、仅换正则的隔离实验发现真实净效应仅 +17 站点、-38 unresolved→external、
+  歧义不变；其余 27 是 .dsh-repowiki 磁盘缓存的跨 parser 增量窗口混合。教训固化：**改提取/归因
+  代码必须立即 bump parser 再度量**。
+- **v0.310.0 namespace 导入本地名**：`import * as ns` 此前只记 `imported:['*']`、本地名丢失；
+  imports[] 新增可选 namespace 字段，import-provenance 计入 boundModules。自索引歧义
+  1,296→1,282、**建边 -22（移除建到仓库同名定义的错边）**、external +38。parser v53。
+- **质量补强**：call-insights Tarjan 深层分支补测（跨 SCC 边与闭合分量后指向，分支
+  79.59→80.81）。
+- **遮蔽去重评估归档**（`docs/masking-duplication-assessment.md`）：22 个语言 scan 保持现状，
+  理由是语义特例已固化、回归风险高于 DRY 收益；新增语言走复用/同构实现。
+- 累计总账（v0.302 接手 → v0.310）：AITester unresolved 606→**532**、
+  skillspector 276→**224**、自索引 1,203→**285**；测试 971→**995**。
