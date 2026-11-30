@@ -3,6 +3,14 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.314.0] - 2026-12-01
+
+- **纯测试批次：混合符号检索的分支覆盖加固**：src/hybrid-search.js 行覆盖 100% 但分支仅 51.67%——
+  所有防御路径（非法 documents/index 条目、缺 path/name/kind/lang/module、空正文、allowedPaths 过滤、
+  空分词、负数/非整数 offset、小数 limit）与名称强度三档（精确 40 > 前缀 20 > 子串 8）及
+  导出→行号排序规则从未被测。新增 4 个测试：hybrid-search.js 分支 51.67→80.95%、
+  全仓分支 87.91→88.03%、1006 测试全绿。无源码变更，无 parser/schema 变更。
+
 ## [0.313.0] - 2026-11-30
 
 - **importlib.abc.Loader 协议族分流为 external**：动态加载惯用法 `spec.loader.exec_module(mod)`

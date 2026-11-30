@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.313.0（索引 schema v10，解析器 v56）
+- 版本：v0.314.0（索引 schema v10，解析器 v56）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -47,7 +47,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 56 | 22 | 85 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 63 | 22 | 87 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -98,8 +98,8 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 998 | 21734 | 4283 | 20000 | 41728 | 6523 | 403 | 140 | 1546 | python:954 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4601 | 8071 | 556 | 182 | 129 | 206 | python:179 shell:1 typescript:1 |
+| AITester | 998 | 21734 | 4283 | 20000 | 41728 | 6523 | 403 | 140 | 1529 | python:954 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4601 | 8071 | 556 | 182 | 129 | 210 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|

@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| 混合符号检索分支覆盖加固 | 纯测试批次：hybrid-search.js 行覆盖 100% 但分支 51.67%（防御路径全部单边），新增 4 个测试覆盖非法 documents/index 条目、缺 path/name/kind/lang/module、空正文、allowedPaths 过滤、空分词、负数/非整数 offset、小数 limit、名称强度三档与导出→行号排序规则；hybrid-search.js 分支 51.67→80.95%、全仓分支 87.91→88.03%、1006 测试全绿；无源码变更无 parser bump | v0.314.0 |
 | importlib Loader 协议族分流 | PYTHON_BUILTIN_METHODS 补 exec_module/create_module/load_module（`spec.loader.exec_module(mod)` 动态加载惯用法，AITester 剩余最大单名 38 站点；仓库自定义 Loader 的同名方法由 knownNames 优先拦截并建真实边）；AITester unresolved 441→403、skillspector 不变、歧义不变；解析器 v56（需重建索引） | v0.313.0 |
 | Python 标准库对象方法族分流 | PYTHON_BUILTIN_METHODS 补 re.Match（groups/span/groupdict/expand/start，receiver 几乎总是 match 变量；end/group 经语料采样有自定义 Span 误判形态刻意不收）、re.Pattern（finditer/findall/fullmatch）、logging LogRecord（getMessage）、argparse（add_parser/add_argument_group/add_mutually_exclusive_group）、threading（is_alive）、Counter（most_common/elements）；纯归因层扩展，knownNames 优先不变；AITester unresolved 504→441、skillspector 208→182、歧义不变；解析器 v55（需重建索引） | v0.312.0 |
 | Python 内置异常家族与 isoformat 分流 | PYTHON_STDLIB_TYPES 补齐 `builtins` 异常家族（BaseException/Exception/ImportError/ModuleNotFoundError、Connection*/Unicode*/IO/算术/查找子家族、Warning 家族），`raise ImportError(...)` 等 bare 构造调用不再滞留 unresolved；PYTHON_BUILTIN_METHODS 补 datetime 的 `isoformat`（与 strftime/strptime 同组）；纯归因层扩展，仓库同名类/方法仍由 knownNames 优先拦截并建真实边；AITester unresolved 532→504（异常族 18 + isoformat 10）、skillspector 224→208、自索引（纯 JS）不变；解析器 v54（需重建索引） | v0.311.0 |

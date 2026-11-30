@@ -5,6 +5,21 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.314.0] - 2026-12-01
+
+### Changed
+
+- **Test-only coverage hardening for hybrid symbol search**:
+  `src/hybrid-search.js` had 100% line coverage but only 51.67% branch
+  coverage — every defensive path (malformed `documents`/index entries,
+  missing `path`/`name`/`kind`/`lang`/`module`, blank document bodies,
+  `allowedPaths` filtering, empty tokenization, negative/non-integer `offset`,
+  fractional `limit`) and the full lexical-strength ladder (exact 40 >
+  prefix 20 > substring 8) plus the export-then-line tie-break had never been
+  exercised. Four new tests close the gap: `hybrid-search.js` branches
+  51.67% → 80.95%, repository branches 87.91% → 88.03%, 1006 tests green.
+  No source changes; no parser/schema bump.
+
 ## [0.313.0] - 2026-11-30
 
 ### Added
