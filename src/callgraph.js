@@ -187,6 +187,9 @@ const PYTHON_BUILTIN_METHODS = new Set([
   // logging LogRecord / argparse / threading / collections.Counter
   'getMessage', 'add_parser', 'add_argument_group',
   'add_mutually_exclusive_group', 'is_alive', 'most_common', 'elements',
+  // importlib.abc.Loader 协议（`spec.loader.exec_module(mod)` 动态加载，
+  // 仓库实现自定义 Loader 时 def exec_module 由 knownNames 优先拦截）
+  'exec_module', 'create_module', 'load_module',
   // argparse / pytest / unittest / logging / functools 等框架 API
   'add_argument', 'parametrize', 'assertEqual', 'MagicMock', 'CliRunner',
   'patch', 'killpg', 'getpgid', 'setLevel', 'addHandler', 'removeHandler',

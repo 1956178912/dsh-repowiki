@@ -5,6 +5,29 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.313.0] - 2026-11-30
+
+### Added
+
+- **`importlib.abc.Loader` protocol methods now classify as external**: the
+  dynamic-loading idiom `spec.loader.exec_module(mod)` (38 sites on AITester,
+  the largest single remaining name) sat in `unresolved` because `loader` is a
+  local variable with no lexical type evidence. `exec_module`, `create_module`
+  and `load_module` join `PYTHON_BUILTIN_METHODS`; a repository implementing a
+  custom `Loader` (`def exec_module`) still wins via `knownNames` precedence
+  and keeps its real edge. Attribution-only, schema unchanged.
+
+### Changed
+
+- Parser v56 (schema stays v10): attribution-only widening; existing indexes
+  need a rebuild.
+
+### Measured
+
+- AITester: `callsUnresolved` 441 → 403 (−38, exactly the `exec_module`
+  population); skillspector unchanged at 182; ambiguity unchanged; station
+  accounting balances.
+
 ## [0.312.0] - 2026-11-30
 
 ### Added

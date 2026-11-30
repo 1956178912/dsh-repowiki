@@ -148,8 +148,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       仓库同名类仍由 knownNames 优先）与 datetime 的 `isoformat`。旧缓存需重提取。
  *  v55：Python 外部分流补 re.Match/Pattern 方法族（`match.start/groups`、
  *       `WE_VB.finditer`）、logging LogRecord（getMessage）、argparse（add_parser）、
- *       threading（is_alive）与 Counter（most_common）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 55
+ *       threading（is_alive）与 Counter（most_common）。旧缓存需重提取。
+ *  v56：Python 外部分流补 importlib.abc.Loader 协议族（`spec.loader.exec_module`、
+ *       create_module、load_module）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 56
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

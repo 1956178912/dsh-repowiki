@@ -1701,6 +1701,40 @@ test('buildCallEdges：argparse 与 Counter 方法族分流为 external', () => 
   assert.equal(unresolved, 0)
 })
 
+test('buildCallEdges：importlib Loader 协议分流为 external', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'load', kind: 'function', line: 1, endLine: 3 }],
+    callSites: [{ name: 'exec_module', line: 2, owner: 'load', receiver: 'loader' }],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 1, 'spec.loader.exec_module 是 importlib Loader 协议')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：仓库自定义 Loader 的 exec_module 不判外部', () => {
+  const files = [
+    {
+      path: 'b.py',
+      lang: 'python',
+      symbols: [{ name: 'exec_module', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [],
+    },
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'load', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'exec_module', line: 2, owner: 'load', receiver: 'loader' }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'a.py', fromSymbol: 'load', line: 2, to: 'b.py', toSymbol: 'exec_module' },
+  ], '本地 Loader 实现优先于协议方法表')
+  assert.equal(external, 0)
+})
+
 test('extractCalls：一次遮蔽同时产出调用点与来源绑定', () => {
   const code = [
     'import re',

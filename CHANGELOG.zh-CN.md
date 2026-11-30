@@ -3,6 +3,16 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.313.0] - 2026-11-30
+
+- **importlib.abc.Loader 协议族分流为 external**：动态加载惯用法 `spec.loader.exec_module(mod)`
+  （AITester 38 站点，剩余最大单名）因 loader 是局部变量无类型证据而滞留 unresolved；
+  exec_module/create_module/load_module 补入 PYTHON_BUILTIN_METHODS，仓库实现自定义
+  Loader（`def exec_module`）时 knownNames 优先并保留真实边。纯归因层扩展，schema 不变。
+- 解析器 v56（schema 仍 v10），需重建索引。
+- AITester unresolved 441→403（-38，恰好 exec_module 全量）、skillspector 不变 182、
+  歧义不变、站点守恒。
+
 ## [0.312.0] - 2026-11-30
 
 - **Python 标准库对象方法族分流为 external**：局部变量 receiver 承载了剩余最大的未解析类——
