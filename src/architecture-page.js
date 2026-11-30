@@ -21,6 +21,7 @@ import { computeComplexity, COMPLEXITY_THRESHOLD } from './complexity.js'
 import { topDependents } from './references.js'
 import { computeFileRank } from './graph-rank.js'
 import { architectureFactsSnapshot, normalizeBaseline, compareArchitecture } from './arch-baseline.js'
+import { analyzeCallGraph } from './call-insights.js'
 
 /** 架构总览页的固定 slug（清单/面板按 slug 解析）。 */
 export const ARCHITECTURE_SLUG = 'architecture'
@@ -33,6 +34,8 @@ const MAX_PAGE_UNRESOLVED = 10
 const MAX_PAGE_VIOLATION_ROWS = 10
 const MAX_PAGE_HUBS = 5
 const MAX_PAGE_CORE_FILES = 5
+const MAX_PAGE_CALL_HUBS = 5
+const MAX_PAGE_CALL_CYCLES = 5
 
 /** 单页引用的去重上限（避免页面/指纹计算放大 IO）。 */
 const MAX_PAGE_SOURCES = 40
@@ -75,6 +78,22 @@ function clampedEndLine(index, path, line, endLine) {
   const upper = Number.isInteger(endLine) ? endLine : line
   if (total > 0) return Math.max(line, Math.min(upper, total))
   return upper
+}
+
+/**
+ * 符号在索引中的引用（`path#Lx-Ly`），行号来自索引符号，超出行数时钳制。
+ * 找不到符号时退回纯路径引用，绝不猜测行号。
+ * @param {any} index - 索引（files）。
+ * @param {string} path - 文件路径。
+ * @param {string} name - 符号名。
+ * @returns {string} 引用字符串。
+ */
+function symbolCitation(index, path, name) {
+  const file = (index?.files ?? []).find(item => item?.path === path)
+  const symbol = (file?.symbols ?? []).find(item => item?.name === name)
+  if (!symbol || !Number.isInteger(symbol.line) || symbol.line <= 0) return path
+  const endLine = clampedEndLine(index, path, symbol.line, symbol.endLine)
+  return endLine > symbol.line ? `${path}#L${symbol.line}-L${endLine}` : `${path}#L${symbol.line}`
 }
 
 /**
@@ -256,6 +275,39 @@ export function buildArchitecturePage(input = {}) {
       heading: zh ? '关键入口' : 'Key entry points',
       body: lines.join('\n'),
       sources: uniqueSources([...hubs.map(hub => hub.path), ...coreFiles.map(entry => entry.path)], MAX_SECTION_SOURCES),
+    })
+  }
+
+  const calls = Array.isArray(index.calls) ? index.calls : []
+  if (calls.length > 0) {
+    const insights = analyzeCallGraph(calls, { hubs: MAX_PAGE_CALL_HUBS, cycles: MAX_PAGE_CALL_CYCLES })
+    const lines = [
+      `- ${insights.hubs.length > 0
+        ? `${insights.hubs.length}${insights.hubsTruncated ? '+' : ''} ${zh ? '个调用中枢（≥2 个调用方）' : 'call hub(s) with 2+ caller functions'}`
+        : (zh ? '无多调用方函数' : 'no multi-caller function')} · ${insights.cycleTotal} ${zh ? '个互相调用环' : 'call cycle(s)'} · ${insights.recursiveTotal} ${zh ? '个递归函数' : 'recursive function(s)'} · ${insights.moduleCallSites} ${zh ? '个模块顶层调用点' : 'module-level call site(s)'}`,
+    ]
+    if (insights.hubs.length > 0) {
+      lines.push('', `**${zh ? '调用中枢' : 'Call hubs'}**`, '')
+      lines.push(...insights.hubs.map(hub => `- \`${hub.symbol}\` in \`${symbolCitation(index, hub.path, hub.symbol)}\` — ${hub.callers} ${zh ? '个调用方函数' : 'caller function(s)'}, ${hub.callSites} ${zh ? '处调用点' : 'call site(s)'}`))
+    }
+    if (insights.cycles.length > 0) {
+      lines.push('', `**${zh ? '互相调用环' : 'Call cycles'}**`, '')
+      lines.push(...insights.cycles.map((cycle) => {
+        const route = cycle.path.length > 0
+          ? cycle.path.map(step => `${step.symbol}${step.path ? ` (${step.path})` : ''}`).join(' → ')
+          : `${cycle.members.map(step => `${step.symbol} (${step.path})`).join(', ')}${cycle.size > cycle.members.length ? ', …' : ''}`
+        return `- ${cycle.size} ${zh ? '个函数' : 'function(s)'}: ${route}${cycle.path.length === 0 ? (zh ? '（回路已省略：大于展示上限）' : ' (route omitted: larger than display cap)') : ''}`
+      }))
+    }
+    const sources = []
+    for (const hub of insights.hubs) sources.push(symbolCitation(index, hub.path, hub.symbol))
+    for (const cycle of insights.cycles) {
+      for (const member of cycle.members) sources.push(symbolCitation(index, member.path, member.symbol))
+    }
+    sections.push({
+      heading: zh ? '调用结构' : 'Call structure',
+      body: lines.join('\n'),
+      sources: uniqueSources(sources, MAX_SECTION_SOURCES),
     })
   }
 

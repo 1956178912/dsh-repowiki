@@ -5,6 +5,52 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.296.0] - 2026-11-30
+
+### Added
+
+- **Call structure in the deterministic architecture page**: the Repo Wiki
+  architecture overview gains a `Call structure` section (after key entry
+  points) computed on demand from the index's existing `calls` array —
+  no re-index, no schema or parser change. It opens with one summary line
+  (hubs with 2+ caller functions, call cycles, recursive functions, module-
+  level call sites, `N+` when the hub list is truncated while counts stay
+  exact), then lists hubs as `symbol in path#Lx-Ly — N caller function(s), M
+  call site(s)` and cycles as `N function(s): a → b → a`. Citation ranges come
+  from indexed symbol rows and are clamped to the recorded file length, so
+  `verify:wiki` validates the new citations like any other. When the shortest
+  route around a cycle exceeds the 8-step cap, the route is omitted and only
+  members are listed, never a chain nobody can read.
+- **Old indexes stay honest**: an index without a `calls` array produces no
+  `Call structure` section at all, matching the `available: false` semantics
+  of `repowiki-status` rather than pretending "0 cycles".
+
+### Deliberately not done
+
+- Call structure is **not** folded into the architecture baseline snapshot.
+  A cycle or a hub is a structural fact, not a regression verdict; adding it
+  would report every existing repository as newly regressed overnight. The
+  baseline keeps gating the existing kinds (layer violations, import cycles,
+  duplicates, complexity, unresolved imports).
+
+### Measured effect (this repository's page)
+
+- `set` (the Map/Set wrapper in `src/indexer.js`) leads with 73 caller
+  functions and 138 call sites, followed by `resolve` (50), `find` (16,
+  141 sites), `push` (15) and `makeFakeFs` (15). 0 call cycles, 14 recursive
+  functions, 2,321 module-level call sites.
+- `makeFakeFs` appearing among the hubs is the point: test fixtures are
+  shared hot spots too — editing `test/fake-fs.mjs` ripples through many suites
+  — which was previously visible only inside the call graph.
+
+### Tests
+
+- 932 cases pass (LANG=en and zh): 4 new architecture-page cases cover the
+  English and Chinese sections, symbol-derived citation ranges with deduplication, section omission for indexes without `calls`, and route omission
+  for an oversized cycle.
+- Wiki assets were refreshed through the generator's own functions, and
+  `verify:wiki` reports 45 tracked citations with 0 drift.
+
 ## [0.295.0] - 2026-11-30
 
 ### Added

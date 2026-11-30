@@ -176,3 +176,79 @@ test('architecture-page：符号结束行超出文件行数时引用被钳制', 
   assert.ok(sources.includes('src/a.ts#L1-L7'), '引用结束行钳制到文件实际行数')
   assert.ok(!sources.some(source => /L9/.test(source)), '不再产出越界引用')
 })
+
+/** 含函数级调用环与调用中枢的索引（无文件级依赖边）。 */
+function callIndex() {
+  const symbol = (name, line, endLine) => ({ name, kind: 'function', line, endLine })
+  return {
+    files: [{
+      path: 'src/loop.ts',
+      lang: 'typescript',
+      module: 'src',
+      symbols: [
+        symbol('ping', 1, 3),
+        symbol('pong', 5, 7),
+        symbol('shared', 9, 11),
+        symbol('other', 13, 15),
+        symbol('third', 17, 19),
+      ],
+    }],
+    edges: [],
+    modules: [{ path: 'src', parent: '.' }, { path: '.', parent: '' }],
+    stats: { languages: { typescript: 1 } },
+    calls: [
+      { from: 'src/loop.ts', fromSymbol: 'ping', to: 'src/loop.ts', toSymbol: 'pong' },
+      { from: 'src/loop.ts', fromSymbol: 'pong', to: 'src/loop.ts', toSymbol: 'ping' },
+      { from: 'src/loop.ts', fromSymbol: 'other', to: 'src/loop.ts', toSymbol: 'shared' },
+      { from: 'src/loop.ts', fromSymbol: 'third', to: 'src/loop.ts', toSymbol: 'shared' },
+      { from: 'src/loop.ts', fromSymbol: '', to: 'src/loop.ts', toSymbol: 'shared' },
+    ],
+  }
+}
+
+test('architecture-page：调用结构节披露中枢与调用环（带符号行号引用）', () => {
+  const page = buildArchitecturePage({ index: callIndex(), plan: {}, locale: 'en' })
+  const section = page.sections.find(item => item.heading === 'Call structure')
+  assert.ok(section, '有 calls 时输出调用结构节')
+  assert.match(section.body, /1 call hub\(s\) with 2\+ caller functions/)
+  assert.match(section.body, /`shared` in `src\/loop\.ts#L9-L11` — 2 caller function\(s\), 3 call site\(s\)/)
+  assert.match(section.body, /2 function\(s\): ping \(src\/loop\.ts\) → pong \(src\/loop\.ts\) → ping/)
+  assert.match(section.body, /1 module-level call site\(s\)/)
+  assert.match(section.body, /0 recursive function\(s\)/)
+  assert.deepEqual(section.sources, ['src/loop.ts#L9-L11', 'src/loop.ts#L1-L3', 'src/loop.ts#L5-L7'])
+})
+
+test('architecture-page：中文调用结构节', () => {
+  const page = buildArchitecturePage({ index: callIndex(), plan: {}, locale: 'zh' })
+  const section = page.sections.find(item => item.heading === '调用结构')
+  assert.ok(section)
+  assert.match(section.body, /个调用中枢（≥2 个调用方）/)
+  assert.match(section.body, /个互相调用环/)
+})
+
+test('architecture-page：没有 calls 的旧索引不出现调用结构节', () => {
+  const index = sampleIndex()
+  assert.equal(index.calls, undefined)
+  const page = buildArchitecturePage({ index, plan: PLAN, sources: sampleSources(), locale: 'en' })
+  assert.ok(!page.sections.some(item => item.heading === 'Call structure'), '不把"没有 calls"说成"没有环"')
+})
+
+test('architecture-page：超大调用环省略回路、只报成员', () => {
+  const names = ['n00', 'n01', 'n02', 'n03', 'n04', 'n05', 'n06', 'n07', 'n08', 'n09', 'n10', 'n11']
+  const files = [{
+    path: 'src/big.ts',
+    lang: 'typescript',
+    symbols: names.map((name, i) => ({ name, kind: 'function', line: i + 1, endLine: i + 1 })),
+  }]
+  const calls = names.map((name, i) => ({
+    from: 'src/big.ts',
+    fromSymbol: name,
+    to: 'src/big.ts',
+    toSymbol: names[(i + 1) % names.length],
+  }))
+  const page = buildArchitecturePage({ index: { files, edges: [], calls }, plan: {}, locale: 'en' })
+  const section = page.sections.find(item => item.heading === 'Call structure')
+  assert.match(section.body, /12 function\(s\): n00/)
+  assert.match(section.body, /route omitted: larger than display cap/)
+  assert.ok(!section.body.includes('→'), '不输出读不完的回路')
+})
