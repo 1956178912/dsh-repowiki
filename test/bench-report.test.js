@@ -37,7 +37,7 @@ test('buildReport：包含版本、历史里程碑与两组基准，且无时间
     synthetic: 'python external split (200 calls):\n| external | unresolved |\n|---|---|\n| 200 | 0 |\n',
     real: '| repo | unresolved |\n|---|---|\n| repo | 10 |\n',
   })
-  assert.match(report, /版本：v0\.292\.0（索引 schema v9，解析器 v39）/)
+  assert.match(report, /版本：v0\.292\.0（索引 schema v10，解析器 v39）/)
   assert.match(report, /\| v0\.291\.0 \| 全符号守卫 \+ 标准库类型 \| 7,050 \| 9,996 \|/)
   assert.match(report, /### python external split \(200 calls\):/)
   assert.match(report, /索引目录：`\/tmp\/repo`/)

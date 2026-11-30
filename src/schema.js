@@ -43,11 +43,15 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      让"未解析"只代表真正的召回缺口；读取侧兼容 v2–v7。
  *  v9：files[].receiverOrigins 记录同一作用域内的**全部**生产者
  *      （`producers`，可选字段，仅多次绑定时出现），并允许闭包捕获：内层函数
- *      复用外层函数的绑定；外部证明要求每条绑定都成立；读取侧兼容 v2–v8。 */
-export const INDEX_SCHEMA_VERSION = 9
+ *      复用外层函数的绑定；外部证明要求每条绑定都成立；读取侧兼容 v2–v8。
+ *  v10：files[].callSites 新增可选 receiverChain（多段限定符的完整链，如
+ *      `path.posix`、`mock.patch`；单段/无 receiver 时缺省）。receiver 仍为
+ *      末段；归因层在末级无证据时降级到链根查来源与外部表。读取侧兼容
+ *      v2–v9（旧 callSites 无该字段，按既有语义运行）。 */
+export const INDEX_SCHEMA_VERSION = 10
 
-/** 读取侧仍可兼容的旧索引版本（v2–v8 → 内存补齐派生字段，下次索引写 v9）。 */
-export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
+/** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
+export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
 
 /** 符号/依赖提取规则版本。解析器修复或语义变化时 +1；与 schemaVersion
  *  独立，用于在源码 digest 未变时也使旧的 files[].symbols/imports 缓存失效。
@@ -133,8 +137,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
  *  v51：JS/TS 符号提取新增对象字面量方法（`const NAME = {`、
  *       `const NAME = (args) => ({`、`return {` 三种开启形态，归属外层
  *       变量名/函数名）——工具定义的 `execute` 入口此前完全不进符号表，
- *       定义行签名还产生假调用点。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 51
+ *       定义行签名还产生假调用点。旧缓存需重提取。
+ *  v52：调用点提取捕获多段限定符（`a.b.c(` 的完整链），新增可选
+ *       receiverChain 字段（schema v10）；归因层在末级 receiver 无证据
+ *       时降级到链根查来源与外部表（self/this/super 链根除外）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 52
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

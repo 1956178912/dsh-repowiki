@@ -1154,6 +1154,48 @@ test('extractCallSites：对象字面量方法的定义行不产生假调用点'
   assert.deepEqual(sites, [], '对象方法的定义行签名（async execute(args, exec) {）不产生假调用点')
 })
 
+test('extractCallSites：多段限定符记 receiverChain，receiver 保持末段', () => {
+  const code = [
+    'function alpha() {',
+    '  const out = path.posix.dirname(".")',
+    '  mock.patch.object(nodes, "ENABLE", true)',
+    '  single.helper()',
+    '  bare()',
+    '}',
+    'function helper() {}',
+    'function bare() {}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'), 'javascript')
+  const byName = new Map(sites.map(s => [s.name, s]))
+  assert.equal(byName.get('dirname').receiver, 'posix', 'receiver 保持末段（兼容 v9 语义）')
+  assert.equal(byName.get('dirname').receiverChain, 'path.posix', '多段限定符记完整链')
+  assert.equal(byName.get('object').receiverChain, 'mock.patch')
+  assert.equal(byName.get('helper').receiver, 'single', '单段限定符仍是 receiver')
+  assert.equal(byName.get('helper').receiverChain, undefined, '单段不记链（字段缺省）')
+  assert.equal(byName.get('bare').receiver, '', '裸调用无 receiver')
+})
+
+test('buildCallEdges：多段 receiver 链根的外部证据分流（self 链根除外）', () => {
+  const files = [{
+    path: 'task.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 6 }],
+    callSites: [
+      // 链根 sys 命中 Python 模块表 → external
+      { name: 'reconfigure', line: 1, owner: 'run', receiver: 'stdout', receiverChain: 'sys.stdout' },
+      // 链根 mock 命中模块表 → external（此前 receiver=patch 无证据而留 unresolved）
+      { name: 'object', line: 2, owner: 'run', receiver: 'patch', receiverChain: 'mock.patch' },
+      // self 链根绝不判外部：self._condition.wait 是仓库内引用
+      { name: 'wait', line: 3, owner: 'run', receiver: '_condition', receiverChain: 'self._condition' },
+      // 末级证据仍优先生效（链根降级只是兜底）
+      { name: 'exists', line: 4, owner: 'run', receiver: 'os', receiverChain: undefined },
+    ],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 3, 'sys.stdout.reconfigure / mock.patch.object / os.exists 判 external')
+  assert.equal(unresolved, 1, 'self._condition.wait 的链根是 self，保守保留为召回缺口')
+})
+
 test('buildCallEdges：本地 class 与内置类型同名时不误标 external，且构造归因到类', () => {
   const files = [
     {

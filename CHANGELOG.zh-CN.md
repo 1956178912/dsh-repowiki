@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.309.0] - 2026-11-30
+
+- **多段 receiver 按链根证据归因**（schema v10，提案 `docs/multi-segment-receiver-proposal.md` 选项 B）：
+  调用点提取此前只捕获末级限定符，`path.posix.dirname()`、`mock.patch.object()`、
+  `sys.stdout.reconfigure()`、`concurrent.futures.ThreadPoolExecutor()` 的外部证据其实都在链根
+  （path/mock/sys/concurrent）。`callSites` 的 `receiver` 保持末段（v9 语义不变），新增可选
+  `receiverChain`（`path.posix`、`mock.patch`）；归因层只在末级无证据时降级到链根——
+  externalBinding 查链根导入绑定、receiverOriginFor 查链根来源、isExternalCall 查链根的
+  模块/框架表——但 **self/this/super 链根绝不判外部**（`self._condition.wait()` 保持真实召回缺口）。
+- schema v9→v10（INDEX_COMPATIBLE_VERSIONS 加 10；旧索引照常读取，缺 receiverChain 时按旧行为），
+  解析器 v52，全量重提取。
+- AITester unresolved 557→532（歧义 6,656→6,523）、skillspector 227→224、自索引 322→285
+  （歧义不变）；A/B 隔离（同 parser、仅换提取正则）证明正则本身贡献 +17 站点、-38
+  unresolved 转 external、歧义不变——无精度退化；抽样新站点全部为真实链式调用，站点守恒成立。
+
 ## [0.308.0] - 2026-11-30
 
 - **对象字面量方法进入符号表**：extractJsLike 此前只收集 class 体内的方法，工具定义模式

@@ -5,6 +5,46 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.309.0] - 2026-11-30
+
+### Added
+
+- **Multi-segment receivers now resolve through their chain root** (schema v10,
+  per `docs/multi-segment-receiver-proposal.md` option B): call-site extraction
+  captured only the last qualifier, so `path.posix.dirname(...)`,
+  `mock.patch.object(...)`, `sys.stdout.reconfigure(...)` and
+  `concurrent.futures.ThreadPoolExecutor(...)` all lacked the evidence that
+  lives on the chain root (`path` / `mock` / `sys` / `concurrent.futures`).
+  `files[].callSites` keeps `receiver` as the last segment (v9 semantics
+  preserved) and adds optional `receiverChain` (`path.posix`, `mock.patch`).
+  Attribution degrades to the chain root only when the last segment has no
+  evidence: `externalBinding` checks the root's import bindings,
+  `receiverOriginFor` looks up the root's origin, and `isExternalCall` consults
+  the module/framework tables at the root — **except** `self` / `this` /
+  `super` roots, which never classify as external (`self._condition.wait()`
+  stays a genuine recall gap).
+
+### Changed
+
+- Schema v9 → v10 (`INDEX_COMPATIBLE_VERSIONS` gains 10; old indexes read
+  unchanged, missing `receiverChain` behaves as before) and parser v52 →
+  triggers a full re-extraction.
+
+### Measured
+
+| Corpus | `callsUnresolved` | `callsAmbiguous` |
+|---|---|---|
+| AITester | 557 → 532 | 6,656 → 6,523 |
+| skillspector | 227 → 224 | 556 (no change) |
+| dsh-repowiki (self, JS) | 322 → 285 | 1,296 (no change) |
+
+An A/B isolation (same parser version, only the extraction regex swapped)
+shows the regex change itself contributes +17 call sites with −38 unresolved
+→ external (ambiguous unchanged), i.e. no precision regression: all sampled
+new sites are real chained calls (`window.__ModuleLoader__.load`,
+`idx.files.map`, `a.path.localeCompare` …), and station accounting balances
+(sites = edges + ambiguous + unresolved + external).
+
 ## [0.308.0] - 2026-11-30
 
 ### Added

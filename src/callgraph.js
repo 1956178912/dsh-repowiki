@@ -869,15 +869,22 @@ export function extractCalls(text, symbols, lang = '') {
     }
     // 定义行上的 `name(` 是签名，不是调用
     const definedHere = new Set(callables.filter(sym => sym.line === ownerLine).map(sym => sym.name))
-    // 捕获可选限定符：`this.method()` / `obj.method()` / 裸 `method()`
-    const pattern = /\b(?:([A-Za-z_$][\w$]*)\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/g
+    // 捕获可选限定符：`name(`、`recv.name(`、`a.b.c.name(`。
+    // 限定符按点分段：receiver 保持末段（兼容既有语义）；多段（≥2）时
+    // 额外记完整链 receiverChain（`path.posix`、`mock.patch`），供归因层
+    // 在末级无证据时降级到链根（path / mock）查来源或外部表
+    const pattern = /\b((?:[A-Za-z_$][\w$]*\s*\.\s*)+)?([A-Za-z_$][\w$]*)\s*\(/g
     let match = pattern.exec(masked[i])
     while (match !== null) {
-      const receiver = match[1] ?? ''
+      const qual = match[1] ?? ''
       const name = match[2]
+      const segs = qual.length > 0 ? qual.split('.').map(seg => seg.trim()).filter(Boolean) : []
+      const receiver = segs.length > 0 ? segs[segs.length - 1] : ''
+      const receiverChain = segs.length > 1 ? segs.join('.') : undefined
       if (!keywords.has(name) && !definedHere.has(name)) {
         sites.push({
           name, line: ownerLine, owner, ownerParent, receiver,
+          ...(receiverChain ? { receiverChain } : {}),
           ...(receiver && receiverTypes.has(receiver) ? { receiverType: receiverTypes.get(receiver) } : {}),
         })
         if (sites.length >= MAX_CALL_SITES_PER_FILE) break
@@ -989,7 +996,18 @@ export function isExternalCall(site, lang = '', knownNames) {
   }
   if (receiver && EXTERNAL_RECEIVERS.has(receiver)) return true
   if (!receiver && EXTERNAL_GLOBALS.has(site.name)) return true
-  return EXTERNAL_METHODS.has(site.name)
+  if (EXTERNAL_METHODS.has(site.name)) return true
+  // 多段限定链降级：`path.posix.dirname()`、`mock.patch.object()`、
+  // `sys.stdout.reconfigure()` 的外部证据在链根（path/mock/sys）上；
+  // self/this/super 链根绝不判外部（self._condition.wait 是仓库内引用）
+  const chainRoot = receiverChainRoot(site)
+  if (chainRoot && chainRoot !== 'self' && chainRoot !== 'this' && chainRoot !== 'super') {
+    if (lang === 'python') {
+      if (PYTHON_MODULE_RECEIVERS.has(chainRoot)) return true
+      if (FRAMEWORK_PROPERTY_RECEIVERS.has(chainRoot) && !(knownNames && knownNames.has(chainRoot))) return true
+    } else if (EXTERNAL_RECEIVERS.has(chainRoot)) return true
+  }
+  return false
 }
 
 /** 来源链回溯的最大深度（防止 `a = b(); b = a()` 这类循环绑定）。 */
@@ -1101,7 +1119,25 @@ function receiverOriginFor(origins, site) {
   if (!receiver) return null
   const owner = typeof site.owner === 'string' ? site.owner : ''
   const parent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
-  return lookupOrigin(origins, receiver, owner, parent)
+  const exact = lookupOrigin(origins, receiver, owner, parent)
+  if (exact) return exact
+  // 链根降级：`path.posix.dirname()` 的绑定证据在链根 path 上（末级 posix
+  // 从不单独绑定），找不到末级来源时按链根查
+  const chainRoot = receiverChainRoot(site)
+  return chainRoot ? lookupOrigin(origins, chainRoot, owner, parent) : null
+}
+
+/**
+ * 取多段限定链的根段（`path.posix` → `path`、`mock.patch` → `mock`）。
+ * 仅用于无末级证据时的降级查询；self/this/super 根由调用侧排除（绝不
+ * 把 self.x.y() 当外部调用）。
+ * @param {{receiverChain?:string}} site - 调用点。
+ * @returns {string} 根段名；无链返回空串。
+ */
+function receiverChainRoot(site) {
+  const chain = typeof site.receiverChain === 'string' ? site.receiverChain : ''
+  if (!chain) return ''
+  return chain.split('.')[0] ?? ''
 }
 
 /**
@@ -1321,9 +1357,11 @@ export function buildCallEdges(files, edges, diagnostics = null) {
       // 导入来源证明前置：这个名字在本文件里绑定到索引外的导入（或 receiver
       // 是外部模块对象，含 `import x` 直接绑定的模块名），那么它既不是仓库
       // 符号、也不该被仓库里同名定义认领
+      const chainRoot = receiverChainRoot(site)
       const externalBinding = externalInfo
         ? (receiver
           ? externalInfo.names.has(receiver) || externalInfo.boundModules?.has(receiver)
+            || Boolean(chainRoot && (externalInfo.names.has(chainRoot) || externalInfo.boundModules?.has(chainRoot)))
           : externalInfo.names.has(site.name))
         : false
       if (externalBinding) {
