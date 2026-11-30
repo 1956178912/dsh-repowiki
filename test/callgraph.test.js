@@ -1048,6 +1048,27 @@ test('extractCallSites：Shell heredoc 内的内嵌代码不产生调用点', ()
   assert.deepEqual(jsSites.map(s => s.name), ['helper'], '非 Shell 语言不受 heredoc 扫描影响')
 })
 
+test('extractCallSites：命令替换嵌套 heredoc 正文不泄漏调用点', () => {
+  // 真实形态（AITester run_q_*.sh）：`PRE_OUT="$("${PY}" ... <<'PY'` 的 `<<`
+  // 出现在奇数引号之后；此前 shellScan 没识别 heredoc，把正文当跨行字符串，
+  // 正文中任何引号对都切换状态，引号之间的 Python 代码泄漏成 Shell 调用点
+  const code = [
+    'collect() {',
+    '  PRE_OUT="$("${PY}" - "${ROOT}" <<\'PY\'',
+    'import subprocess',
+    'r = subprocess.run([sys.executable, "-c",',
+    '  "import experiments; print(experiments.__file__)"],',
+    '  cwd=str(root), timeout=120)',
+    'PY',
+    ')"',
+    '  echo "${PRE_RC}"',
+    '}',
+    'function helper() {}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'shell'), 'shell')
+  assert.deepEqual(sites.map(s => s.name), [], '嵌套 heredoc 内的 Python 调用全部屏蔽，且外层引号状态不污染后续行')
+})
+
 test('buildCallEdges：Python 标准库类型构造归入 external', () => {
   const files = [{
     path: 'task.py',

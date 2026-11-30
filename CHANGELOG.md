@@ -5,6 +5,42 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.304.0] - 2026-11-30
+
+### Fixed
+
+- **Nested heredocs leaked embedded code as Shell call sites**: a command
+  substitution that wraps a heredoc (`PRE_OUT="$("${PY}" - args <<'PY' … PY\n)"`)
+  has its `<<` after an odd number of quotes. `shellScan` did not recognise the
+  heredoc from inside the quote context, so the whole body was treated as a
+  multi-line string in which **every quote pair inside the body toggled the
+  state** — the code between those quotes (`print(...)`, `subprocess.run(...)`)
+  stayed visible and became phantom Shell call sites, inflating
+  `callsUnresolved` and adding false edges whenever a name matched a Shell
+  symbol. `shellScan` now recognises a line-ending heredoc redirect from inside
+  a quote context, suspends and saves the quote state while the body is masked,
+  and restores it on the delimiter line so the outer `"..."` closes correctly
+  at `)"`. The non-quote path keeps its existing (non line-anchored) detection,
+  so `cat <<EOF | grep x` is unaffected.
+- Line-number integrity is unchanged (masked output stays length-aligned
+  because heredoc bodies already pushed empty rows).
+
+### Changed
+
+- Parser v48 (schema stays v9): `callSites` and Shell symbol ranges are
+  re-extracted, so existing indexes need a rebuild.
+
+### Measured
+
+| Corpus | `callsUnresolved` | Shell unresolved | `callsAmbiguous` |
+|---|---|---|---|
+| AITester | 600 → 581 | 35 → 16 | 6,658 → 6,656 |
+| skillspector | 261 (no change) | 1 → 0 | 556 (no change) |
+
+The 19 removed AITester sites are exactly the embedded Python calls inside
+nested heredocs (`print(...)` drops out of the top-N unresolved names);
+skillspector has no such script, so it is unaffected by construction.
+
 ## [0.303.0] - 2026-11-30
 
 ### Fixed

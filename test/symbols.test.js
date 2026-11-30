@@ -1232,6 +1232,33 @@ test('Shell：函数三种写法、公开变量与注释/heredoc 屏蔽', () => 
   assert.equal(byName.get('run').endLine, 29, '单行函数块')
 })
 
+test('Shell：命令替换嵌套 heredoc（"$(... <<PY ... PY)"）正文整体屏蔽', () => {
+  const code = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    '',
+    'collect() {',
+    '  PRE_OUT="$("${PY}" - "${ROOT}" <<\'PY\'',
+    'import subprocess',
+    'r = subprocess.run([sys.executable, "-c",',
+    '  "import experiments; print(experiments.__file__)"],',
+    '  cwd=str(root), timeout=120)',
+    'PY',
+    ')"',
+    '  PRE_RC=$?',
+    '  echo "${PRE_RC}"',
+    '}',
+    '',
+    'run() { echo "done"; }',
+  ].join('\n')
+  const symbols = extractSymbols(code, 'shell')
+  const byName = new Map(symbols.map(s => [s.name, s]))
+  assert.ok(!byName.has('subprocess'), '嵌套 heredoc 内的 Python 模块名不产符号')
+  assert.equal(byName.get('collect').kind, 'function')
+  assert.equal(byName.get('collect').endLine, 14, 'collect 覆盖到闭合花括号')
+  assert.equal(byName.get('run').endLine, 16, 'heredoc 之后的函数正常提取')
+})
+
 test('R：函数/类声明、无块体函数与注释/字符串屏蔽', () => {
   const code = [
     '# f <- function() { 1 }',

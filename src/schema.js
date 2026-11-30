@@ -120,8 +120,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
  *       `#` 语言前置空白即可，JS/TS 仍仅行首以免误伤私有字段）；块注释
  *       仅 Swift 按规范嵌套，其余 C 风格语言第一个星号斜杠即结束（修复
  *       注释里的斜杠星号吞掉真实代码）；三引号内转义引号不参与闭合判定。
- *       旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 47
+ *       旧缓存需重提取。
+ *  v48：Shell 扫描器识别命令替换嵌套 heredoc（`out="$("${PY}" - args
+ *       <<'PY' … PY\n)"`），进入 heredoc 时挂起并保存引号状态、结束行
+ *       恢复，嵌 heredoc 正文不再泄漏假 Shell 调用点。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 48
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

@@ -2165,7 +2165,10 @@ function extractGleam(lines) {
  * 扫描 Shell 源码行：去除 `#` 注释，屏蔽 heredoc 内容，并分别返回
  * “保留字符串内容的代码行”（依赖提取读取路径）与“字符串内容替换为空格的
  * 掩码行”（符号匹配与花括号配平）。引号状态跨行延续（Shell 字符串可跨行）。
- * heredoc 结束行按 `<<-` 规则允许前导制表符。
+ * heredoc 结束行按 `<<-` 规则允许前导制表符。命令替换嵌套形态
+ * （`out="$("${PY}" - args <<'PY' … PY\n)"`）里 `<<` 出现在奇数引号之后：
+ * heredoc 起始时保存并挂起引号状态，结束行恢复，使外层双引号正确跨越
+ * heredoc 而正文被整体屏蔽。
  * @param {string[]} lines - 源码行。
  * @returns {Array<{code:string, masked:string}>} 等长的代码行/掩码行。
  */
@@ -2176,7 +2179,12 @@ export function shellScan(lines) {
   for (const raw of lines) {
     if (heredoc) {
       const candidate = heredoc.stripTabs ? raw.replace(/^\t+/, '') : raw
-      if (candidate.trimEnd() === heredoc.delim) heredoc = null
+      if (candidate.trimEnd() === heredoc.delim) {
+        // 恢复合并前的引号状态：`"$("${PY}" … <<'PY' … PY\n)"` 里外层双引号
+        // 跨越 heredoc，闭合发生在 heredoc 之后的 `)"` 上
+        quote = heredoc.quote
+        heredoc = null
+      }
       out.push({ code: '', masked: '' })
       continue
     }
@@ -2192,6 +2200,22 @@ export function shellScan(lines) {
           i++
           continue
         }
+        // 引号上下文里识别行尾 heredoc 重定向：命令替换嵌套形态
+        // `PRE_OUT="$("${PY}" - args <<'PY'` 的 `<<` 出现在奇数引号之后，
+        // 若不识别会把整段 heredoc 正文当成跨行字符串，正文中任何引号对
+        // 都会切换状态、把引号之间的代码泄漏成 Shell 调用点。行尾约束
+        // 避免把字符串中段的 `<<` 文本误判为重定向。
+        if (ch === '<' && raw[i + 1] === '<' && raw[i + 2] !== '<') {
+          const m = /^<<(-)?\s*(['"]?)([\w.-]+)\2[ \t]*$/.exec(raw.slice(i))
+          if (m) {
+            heredoc = { delim: m[3], stripTabs: Boolean(m[1]), quote }
+            quote = null
+            code += m[0].slice(1)
+            masked += m[0]
+            i += m[0].length - 1
+            continue
+          }
+        }
         if (ch === quote) { quote = null; masked += ch; continue }
         masked += ' '
         continue
@@ -2202,7 +2226,7 @@ export function shellScan(lines) {
       if (ch === '<' && raw[i + 1] === '<' && raw[i + 2] !== '<') {
         const m = /^<<(-)?\s*(['"]?)([\w.-]+)\2/.exec(raw.slice(i))
         if (m) {
-          heredoc = { delim: m[3], stripTabs: Boolean(m[1]) }
+          heredoc = { delim: m[3], stripTabs: Boolean(m[1]), quote }
           code += m[0]
           masked += m[0]
           i += m[0].length - 1
