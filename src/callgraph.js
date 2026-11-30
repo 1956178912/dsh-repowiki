@@ -262,23 +262,45 @@ const NON_CALL_KEYWORDS = new Set([
 ])
 
 /**
+ * 使用嵌套块注释语义的语言（Swift 的块注释按规范可嵌套：内层的
+ * 斜杠星号也开始一层注释，需要等层数配平才结束）。其余 C 风格语言
+ * （JS/TS/Java/C/C#/Go 等）的块注释在第一个星号斜杠就结束，按深度
+ * 计数会把注释里举例用的斜杠星号当成嵌套开头，从而吞掉注释结束后
+ * 的真实代码。
+ */
+const NESTED_BLOCK_COMMENT_LANGS = new Set(['swift'])
+
+/**
+ * 以 `#` 为行注释的语言。Python 的词法里字符串外的 `#` 无条件开始注释
+ * （`foo#bar` 中 `#` 也是注释）；其余语言要求 `#` 前是行首或空白
+ * （Ruby/PHP 的 `a#b` 不是注释）。PHP 需排除 `#[`（PHP 8 属性语法）。
+ */
+const HASH_COMMENT_LANGS = new Set([
+  'python', 'gdscript', 'php', 'ruby', 'elixir', 'r', 'julia', 'nim', 'nix',
+  'powershell', 'hcl', 'perl', 'tcl',
+])
+
+/**
  * 遮蔽注释与字符串内容（保持字符位置与换行，便于按行号扫描）。
- * 支持 `//`、块注释、`#` 行注释（仅当该行此前只有空白，避免误伤 JS
- * 私有字段 `#x`）、单/双引号与反引号模板（含转义），以及 Python 的
- * 三引号字符串（`"""…"""` / `'''…'''`，可跨行）。
+ * 支持 `//`、块注释、`#` 行注释（按语言分流：`#` 注释语言的尾随注释
+ * 也屏蔽，JS/TS 仅行首以免误伤私有字段 `#x`）、单/双引号与反引号模板
+ * （含转义），以及 Python 的三引号字符串（`"""…"""` / `'''…'''`，可
+ * 跨行，含转义引号）。
  *
  * 三引号是 docstring 的主要载体：不遮蔽就会把文档示例里的 `foo()`、
  * `pool.acquire()` 当成真实调用点，既虚增调用数，也会在示例名与仓库符号
  * 同名时造出假边。三引号字符串从开头直到配对的三个引号都按内容遮掉。
  * @param {string} text - 源码全文。
+ * @param {string} [lang] - 语言 id（用于注释语义分流；shell 不走本函数）。
  * @returns {string[]} 与源码行等长的遮蔽后行数组（遮蔽字符替换为空格）。
  */
-function maskSources(text) {
+function maskSources(text, lang = '') {
   const lines = []
   let line = ''
   let mode = 'code' // code | line | block | single | double | backtick | triple
   let blockDepth = 0
   let tripleQuote = ''
+  const nestedBlock = NESTED_BLOCK_COMMENT_LANGS.has(lang)
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
     const next = text[i + 1]
@@ -291,16 +313,22 @@ function maskSources(text) {
     }
     if (mode === 'line') { line += ' '; continue }
     if (mode === 'block') {
-      if (ch === '/' && next === '*') { line += '  '; i += 1; blockDepth += 1; continue }
+      // 仅嵌套注释语言（Swift）才把内层 `/*` 计入深度；其余语言第一个
+      // `*/` 就结束注释，否则注释里出现的 `/*` 会吞掉后续真实代码
+      if (nestedBlock && ch === '/' && next === '*') { line += '  '; i += 1; blockDepth += 1; continue }
       if (ch === '*' && next === '/') {
-        line += '  '; i += 1; blockDepth -= 1
-        if (blockDepth <= 0) mode = 'code'
+        line += '  '; i += 1
+        if (!nestedBlock || blockDepth <= 1) mode = 'code'
+        else blockDepth -= 1
         continue
       }
       line += ' '
       continue
     }
     if (mode === 'triple') {
+      // 转义引号不参与闭合判定（`"""a\"""b"""` 里 `\"` 是转义引号字符，
+      // 其后的 `""` 不足三引号）；行尾反斜杠不吞换行，保持行数不变量
+      if (ch === '\\' && next !== '\n') { line += '  '; i += 1; continue }
       if (ch === tripleQuote && next === tripleQuote && text[i + 2] === tripleQuote) {
         line += '   '; i += 2; mode = 'code'; tripleQuote = ''
         continue
@@ -320,8 +348,15 @@ function maskSources(text) {
     // code 模式
     if (ch === '/' && next === '/') { line += '  '; i += 1; mode = 'line'; continue }
     if (ch === '/' && next === '*') { line += '  '; i += 1; mode = 'block'; blockDepth = 1; continue }
-    // `#` 行注释：仅当本行此前只有空白（Python/Ruby/Shell 注释在行首或缩进后）
-    if (ch === '#' && line.trim() === '') { line += ' '; mode = 'line'; continue }
+    // `#` 行注释按语言分流：Python 无条件；其余 `#` 注释语言要求前置空白；
+    // PHP 排除 `#[`（属性）；非 `#` 语言（JS/TS 私有字段等）仅行首
+    if (ch === '#') {
+      const leads = line.trim() === '' || /\s$/.test(line)
+      if (lang === 'python' || (HASH_COMMENT_LANGS.has(lang) && leads && next !== '[')
+          || (!HASH_COMMENT_LANGS.has(lang) && line.trim() === '')) {
+        line += ' '; mode = 'line'; continue
+      }
+    }
     // 三引号优先于单引号：`"""` 是跨行字符串，不能按两次空字符串处理
     if ((ch === '"' || ch === '\'') && next === ch && text[i + 2] === ch) {
       line += '   '; i += 2; mode = 'triple'; tripleQuote = ch
@@ -365,7 +400,7 @@ export function extractClassInheritance(text, lang = '') {
     seen.add(key)
     out.push(module ? { name, base, module } : { name, base })
   }
-  for (const line of maskSources(text)) {
+  for (const line of maskSources(text, lang)) {
     const reExtends = /\bclass\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$]*)/g
     let match = reExtends.exec(line)
     while (match !== null) {
@@ -779,7 +814,7 @@ export function extractCalls(text, symbols, lang = '') {
   // 复用符号提取器的 heredoc/引号/注释扫描，避免把整段内嵌代码当成调用点。
   const masked = lang === 'shell'
     ? shellScan(text.split('\n')).map(line => line.masked)
-    : maskSources(text)
+    : maskSources(text, lang)
   const receiverTypes = extractReceiverTypes(masked)
   const callables = (Array.isArray(symbols) ? symbols : []).filter(sym =>
     sym && CALLABLE_KINDS.has(sym.kind) && typeof sym.name === 'string'

@@ -5,6 +5,57 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.303.0] - 2026-11-30
+
+### Fixed
+
+- **Trailing `#` comments leaked phantom call sites**: the shared source masker
+  only treated `#` as a comment when nothing but whitespace preceded it on the
+  line, so a Python trailing remark such as `result = compute(1)  # recompute
+  via compute(x) again` scanned the comment body as code. The example was
+  recorded as a second call site on the same line, inflating `calls`,
+  `callsUnresolved` (when the name has no repository definition) and even
+  creating false call edges when the name matched a real symbol.
+  `maskSources(text, lang)` now takes a language: Python classifies `#`
+  unconditionally (its lexer does), the other `#`-comment languages (PHP, Ruby,
+  GDScript, Elixir, R, Julia, Nim, Nix, PowerShell, HCL, Perl, Tcl) require
+  preceding whitespace or line start (and PHP excludes `#[` attributes), while
+  JS/TS keep the line-start-only rule so private fields `#x` stay intact.
+- **Block comments faked nesting and swallowed real code**: the masker counted
+  `/* … */` depth for every language, but only Swift specifies nestable block
+  comments. In JS/Java/C-family source, an example `/*` inside a comment made
+  the masker wait for a second `*/`, so every call site after the comment's real
+  end was masked as comment text. Non-Swift languages now close the comment at
+  the first `*/`; Swift keeps depth counting per its spec.
+- **Escaped quotes closed triple-quoted strings early**: inside a `"""…"""`
+  the masker ignored `\` escapes, so `"""doc with \""" more"""` ended the string
+  at the escaped quote and masked the following real code (or worse, re-opened
+  a phantom triple string). Triple-quoted mode now skips escaped characters
+  like the single/double-quote modes do. On the two benchmark corpora these two
+  fixes hit zero files (no escaped triple quotes, no `/*` inside comments) —
+  they are correctness guards for repositories that do hit the patterns.
+- **Inheritance inheritance of the same bug**: `extractClassInheritance` now
+  passes `lang` to the masker, so a trailing comment such as `class Real(Base):
+  # legacy class Legacy(OldBase):` no longer registers `Legacy(OldBase)` as
+  inheritance.
+
+### Changed
+
+- Parser v47 (schema stays v9): `callSites` and `classInheritance` are
+  re-extracted, so existing indexes need a rebuild.
+
+### Measured
+
+| Corpus | `callsUnresolved` | `callsAmbiguous` | call sites (`calls`) |
+|---|---|---|---|
+| AITester | 606 → 600 | 6,655 → 6,658 | 20,000 (cap) |
+| skillspector | 276 → 261 | 557 → 556 | 4,607 → 4,604 |
+
+478 (AITester) and 178 (skillspector) Python lines carry a trailing comment
+with a call-shaped remark; those phantom sites no longer enter the call graph
+(hence the unresolved drop). The small ambiguous/`ext` drift comes from the
+call-site set changing under AITester's 20,000 cap and is within noise.
+
 ## [0.302.0] - 2026-11-30
 
 ### Fixed

@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import * as path from 'node:path'
-import { INDEX_PARSER_VERSION } from '../src/schema.js'
+import { INDEX_PARSER_VERSION, INDEX_SCHEMA_VERSION } from '../src/schema.js'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 
@@ -61,6 +61,7 @@ export const HISTORY = [
   ['v0.300.0', 'receiver 来源证明（绑定/别名/传递）', '988', '6,782', '678', '581'],
   ['v0.301.0', '多绑定合取 + 闭包捕获 + 多行签名范围', '962', '6,686', '596', '580'],
   ['v0.302.0', 'docstring 三引号遮蔽 + 转义行号修正', '606', '6,655', '276', '557'],
+  ['v0.303.0', '遮蔽器按语言分流（# 尾随注释 / 非嵌套块注释 / 三引号转义）', '600', '6,658', '261', '556'],
 ]
 
 /**
@@ -80,7 +81,7 @@ export function buildReport({ version, parserVersion, repos, synthetic, real }) 
   return [
     '# 调用图基准报告',
     '',
-    `- 版本：v${version}（索引 schema v9，解析器 v${parserVersion}）`,
+    `- 版本：v${version}（索引 schema v${INDEX_SCHEMA_VERSION}，解析器 v${parserVersion}）`,
     `- 生成命令：\`node scripts/bench-report.mjs ${repos.join(' ')}\`（或 \`npm run bench:report -- <目录 ...>\`）`,
     '- 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。',
     '',

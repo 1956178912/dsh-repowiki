@@ -104,6 +104,87 @@ test('extractClassInheritance：docstring 里的 class 声明不算继承', () =
   assert.deepEqual(rels.map(rel => [rel.name, rel.base]), [['Real', 'Base']])
 })
 
+test('extractCallSites：三引号内转义引号不提前闭合（Python）', () => {
+  const code = [
+    'def alpha():',
+    '    """文档里含转义引号 \\""" 后仍是同一字符串"""',
+    '    beta()',
+    '    return beta(1)',
+    '',
+    'def beta(n):',
+    '    return n',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'python'), 'python')
+  assert.deepEqual(sites.map(s => [s.name, s.line, s.owner]), [['beta', 3, 'alpha'], ['beta', 4, 'alpha']], '转义引号后的真实调用保留，不被后续假三引号吞掉')
+})
+
+test('extractCallSites：C 风格块注释不嵌套，注释里的斜杠星号不吞真实代码', () => {
+  const code = [
+    '/* 外层注释里举例 /* 内层 */ realCall();',
+    'after();',
+    'function realCall() {}',
+    'function after() {}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'))
+  assert.deepEqual(sites.map(s => s.name), ['realCall', 'after'], 'JS/Java/C 等块注释在第一个星号斜杠结束，后续真实调用必须保留')
+})
+
+test('extractCallSites：Swift 块注释按规范嵌套', () => {
+  const code = [
+    '/* 嵌套 /* 内层 */',
+    'realCall(); 仍在外层注释里 */',
+    'after()',
+    'func realCall() {}',
+    'func after() {}',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'swift'), 'swift')
+  assert.deepEqual(sites.map(s => [s.name, s.line]), [['after', 3]], 'Swift 嵌套块注释需配平才结束，配平前的 realCall 在注释内；after 在注释外保留')
+})
+
+test('extractCallSites：C 风格块注释不嵌套时同样代码的对照', () => {
+  const js = [
+    '/* 嵌套 /* 内层 */',
+    'realCall(); 仍在外层注释里 */',
+    'function realCall() {}',
+  ].join('\n')
+  const sites = extractCallSites(js, extractSymbols(js, 'javascript'), 'javascript')
+  assert.deepEqual(sites.map(s => s.name), ['realCall'], 'JS 第一个星号斜杠即结束注释，realCall 是真实调用')
+})
+
+test('extractCallSites：Python 尾随注释不泄漏假调用点', () => {
+  const code = [
+    'def compute(x):',
+    '    return x',
+    '',
+    'def main():',
+    '    result = compute(1)  # 复算时调用 compute(x) 再取一次',
+    '    return result',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'python'), 'python')
+  assert.deepEqual(sites.map(s => [s.name, s.line]), [['compute', 5]], '尾随注释里的示例不重复计数；Python 词法里 # 无条件开始注释')
+})
+
+test('extractCallSites：非 # 语言的尾随井号不当作注释（JS 私有字段保护）', () => {
+  const code = [
+    'class Counter {',
+    '  #n = 0',
+    '  bump() { this.#n += 1; return step(this.#n) }',
+    '}',
+    'function step(n) { return n }',
+  ].join('\n')
+  const sites = extractCallSites(code, extractSymbols(code, 'javascript'), 'javascript')
+  assert.deepEqual(sites.map(s => [s.name, s.line]), [['step', 3]], 'JS 行首 #n 私有字段、this.#n 成员访问都不当注释；step 调用保留')
+})
+
+test('extractClassInheritance：Python 尾随注释里的 class 不算继承', () => {
+  const code = [
+    'class Real(Base):  # 旧实现 class Legacy(OldBase): 保留备查',
+    '    pass',
+  ].join('\n')
+  const rels = extractClassInheritance(code, 'python')
+  assert.deepEqual(rels.map(rel => [rel.name, rel.base]), [['Real', 'Base']], 'extractClassInheritance 传入 lang 后尾随注释同样被遮蔽')
+})
+
 test('extractCallSites：控制流关键字与未知名字保留为站点但由解析阶段过滤', () => {
   const code = ['function alpha() {', '  if (ready) {}', '  return value', '}', 'function ready() {}'].join('\n')
   const sites = extractCallSites(code, extractSymbols(code, 'javascript'))

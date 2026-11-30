@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.303.0] - 2026-11-30
+
+- **修复尾随 `#` 注释泄漏假调用点**：共用遮蔽器此前只在 `#` 前仅有空白时当注释，
+  Python 尾随注释 `result = compute(1)  # 复算时调用 compute(x) 再取一次` 里的示例
+  被当源码扫描，同一 `compute` 在同一行被记两次，虚增 `calls` 与 `callsUnresolved`，
+  示例名命中真实符号时还会造假边。`maskSources` 现在接受语言参数：Python 的 `#`
+  无条件当注释（符合其词法），其余 `#` 语言（PHP/Ruby/GDScript/Elixir/R/Julia/Nim/
+  Nix/PowerShell/HCL/Perl/Tcl）要求前置空白或行首（PHP 排除 `#[` 属性），
+  JS/TS 保持仅行首以免误伤私有字段 `#x`。
+- **修复块注释假嵌套吞掉真实代码**：遮蔽器此前对所有语言按 `/* */` 深度计数，
+  但只有 Swift 规定块注释可嵌套；JS/Java/C 系语言注释里举例用的 `/*` 会让遮蔽器
+  苦等第二个 `*/`，注释结束后的真实调用全部被当成注释遮掉。非 Swift 语言现在
+  第一个 `*/` 即结束注释，Swift 保留嵌套计数。
+- **修复三引号内转义引号提前闭合**：`"""文档 \""" 后续"""` 里转义引号会被当成闭合，
+  后面的真实代码被吞（或开启一个新的假三引号）。三引号模式现在与普通引号一样跳过
+  转义字符。两大基准语料中后两项零命中（无三引号转义、注释内无 `/*`），属正确性护栏。
+- `extractClassInheritance` 同步传入 lang：`class Real(Base):  # 旧实现 class
+  Legacy(OldBase):` 不再把 `Legacy(OldBase)` 登记成继承。
+- AITester unresolved 606→600、歧义 6,655→6,658；skillspector 276→261、557→556、
+  调用点 4,607→4,604；AITester/skillspector 分别有 478/178 行 Python 带调用形态的
+  尾随注释，这些假调用点不再进入调用图；解析器 v47（schema 仍 v9），需重建索引。
+
 ## [0.302.0] - 2026-11-30
 
 - **修复 docstring 示例被当成代码**：共用源码遮蔽器此前只处理单行引号，Python 三引号字符串

@@ -115,8 +115,13 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9])
  *  v45：同作用域多次绑定时记录全部生产者（不是全部一致才保留），并支持
  *       海象赋值与闭包捕获（内层函数复用外层绑定）；旧缓存需重提取。
  *  v46：源码遮蔽补 Python 三引号字符串（docstring / 跨行字符串），文档示例
- *       里的 `foo()` 不再成为调用点、也不再产生继承声明；旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 46
+ *       里的 `foo()` 不再成为调用点、也不再产生继承声明；旧缓存需重提取。
+ *  v47：遮蔽器按语言分流——`#` 尾随注释（Python 无条件，PHP/Ruby 等
+ *       `#` 语言前置空白即可，JS/TS 仍仅行首以免误伤私有字段）；块注释
+ *       仅 Swift 按规范嵌套，其余 C 风格语言第一个星号斜杠即结束（修复
+ *       注释里的斜杠星号吞掉真实代码）；三引号内转义引号不参与闭合判定。
+ *       旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 47
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
