@@ -67,19 +67,22 @@ export function budgetBreaches(result, budget = PERF_BUDGET) {
 
 /**
  * 直接入口。
+ * @param {number} [count] - 合成文件数（默认读 argv[2]）。
+ * @param {number} [readConcurrency] - 读取并发（默认读 argv[3]）。
+ * @param {{coldMs:number, warmMs:number, rssMiB:number}} [budget] - 预算阈值（测试注入用）。
  * @returns {Promise<void>}
  */
-async function main() {
-  const count = Math.max(1, Number(process.argv[2] ?? 1000) || 1000)
-  const readConcurrency = Math.max(1, Number(process.argv[3] ?? 8) || 8)
-  const result = await measureBench(count, readConcurrency)
+export async function main(count, readConcurrency, budget = PERF_BUDGET) {
+  const n = count ?? Math.max(1, Number(process.argv[2] ?? 1000) || 1000)
+  const c = readConcurrency ?? Math.max(1, Number(process.argv[3] ?? 8) || 8)
+  const result = await measureBench(n, c)
   if (result.warmCalls !== result.calls) {
     throw new Error(`incremental call graph drift: ${result.calls} → ${result.warmCalls}`)
   }
-  console.log(`Performance budget (${count} synthetic files, concurrency ${readConcurrency}):`)
+  console.log(`Performance budget (${n} synthetic files, concurrency ${c}):`)
   console.log(`  cold ${result.coldMs.toFixed(0)} ms / warm ${result.warmMs.toFixed(0)} ms / RSS ${result.rssMiB} MiB`)
   console.log(`  files ${result.files}, calls ${result.calls}`)
-  const breaches = budgetBreaches(result)
+  const breaches = budgetBreaches(result, budget)
   if (breaches.length > 0) {
     for (const breach of breaches) {
       console.error(`✖ ${breach.value.toFixed(0)} ${breach.unit} exceeds ${breach.name} budget ${breach.budget} ${breach.unit}`)

@@ -41,22 +41,28 @@ export function makeSyntheticRepo(count) {
  * 直接入口。
  * @returns {Promise<void>}
  */
-async function main() {
-  const count = Math.max(1, Number(process.argv[2] ?? 1000) || 1000)
-  const readConcurrency = Math.max(1, Number(process.argv[3] ?? 8) || 8)
-  const dir = makeSyntheticRepo(count)
+/**
+ * 直接入口（参数化，便于测试复用；argv 缺省值与 CLI 一致）。
+ * @param {number} [count] - 合成文件数（默认读 argv[2]，再缺省 1000）。
+ * @param {number} [readConcurrency] - 读取并发（默认读 argv[3]，再缺省 8）。
+ * @returns {Promise<void>}
+ */
+export async function main(count, readConcurrency) {
+  const fileCount = count ?? Math.max(1, Number(process.argv[2] ?? 1000) || 1000)
+  const concurrency = readConcurrency ?? Math.max(1, Number(process.argv[3] ?? 8) || 8)
+  const dir = makeSyntheticRepo(fileCount)
   try {
     const fs = makeFakeFs(dir)
     const started = process.hrtime.bigint()
-    const doc = await buildIndex(fs, dir, { readConcurrency })
+    const doc = await buildIndex(fs, dir, { concurrency })
     const ms = Number(process.hrtime.bigint() - started) / 1e6
     // 增量重建：源码 digest 未变且 parserVersion 一致时复用解析结果，
     // 调用点也随之复用；warm 数字用来验证大规模下的增量路径。
     const warmStart = process.hrtime.bigint()
-    const warm = await buildIndex(fs, dir, { readConcurrency, previous: doc })
+    const warm = await buildIndex(fs, dir, { concurrency, previous: doc })
     const warmMs = Number(process.hrtime.bigint() - warmStart) / 1e6
     const rss = Math.round(process.memoryUsage().rss / 1024 / 1024)
-    console.log(`readConcurrency: ${readConcurrency}`)
+    console.log(`readConcurrency: ${concurrency}`)
     console.log('| files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |')
     console.log('|---|---|---|---|---|---|---|---|---|---|')
     console.log(`| ${doc.stats.files} | ${doc.stats.symbols} | ${doc.stats.edges} | ${doc.stats.calls} | ${doc.stats.callsExternal ?? 0} | ${doc.stats.callsUnresolved} | ${doc.stats.callsAmbiguous} | ${ms.toFixed(0)} | ${warmMs.toFixed(0)} | ${rss} |`)
