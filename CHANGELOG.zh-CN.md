@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.311.0] - 2026-11-30
+
+- **Python 内置异常家族与 `datetime.isoformat` 分流为 external**：`raise ImportError(...)`、
+  `raise TimeoutError(...)`、`raise ZeroDivisionError(...)` 等 bare 构造调用（以及整个
+  `builtins` 异常家族：`BaseException`/`Exception`/`ModuleNotFoundError`、`Connection*`/
+  `Unicode*`/IO/算术/查找子家族、`Warning` 家族等）原先因仓库无定义而滞留 unresolved；
+  `PYTHON_STDLIB_TYPES` 补齐家族，`created.isoformat()` 与 `strftime`/`strptime`
+  一起进入 `PYTHON_BUILTIN_METHODS`。两者都是归因层扩展，受同一 knownNames 优先保护——
+  仓库定义了 `class ImportError` 时仍本地优先并建真实边。
+- 解析器 v54（schema 仍 v10），需重建索引。
+- AITester unresolved 532→504（异常族 18 + isoformat 10）、skillspector 224→208；
+  自索引（纯 JS）不变；三语料站点守恒成立。
+
 ## [0.310.0] - 2026-11-30
 
 - **`import * as ns` 的本地名入索引**：JS/TS 命名空间导入（`import * as path from 'node:path'`）

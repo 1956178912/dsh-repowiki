@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.310.0（索引 schema v10，解析器 v53）
+- 版本：v0.311.0（索引 schema v10，解析器 v54）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -34,6 +34,7 @@
 | v0.306.0 | pytest mark 与 pydantic 模型族外部分流 | 557 | 6,656 | 231 | 556 |
 | v0.307.0 | JS/TS ES 内置构造与 node: 导入外部分流 | 557 | 6,656 | 227 | 556 |
 | v0.309.0 | 多段 receiver 链根证据（receiverChain，schema v10） | 532 | 6,523 | 224 | 556 |
+| v0.311.0 | Python 内置异常家族与 isoformat 分流 | 504 | 6,523 | 208 | 556 |
 
 ## 当前合成基准
 
@@ -44,7 +45,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 57 | 22 | 87 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 56 | 22 | 85 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -95,13 +96,13 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 998 | 21734 | 4283 | 20000 | 41599 | 6523 | 532 | 140 | 1535 | python:954 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4601 | 8029 | 556 | 224 | 129 | 212 | python:179 shell:1 typescript:1 |
+| AITester | 998 | 21734 | 4283 | 20000 | 41627 | 6523 | 504 | 140 | 1696 | python:954 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4601 | 8045 | 556 | 208 | 129 | 238 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 20000 | 20000 | 532 | 532 |
-| skillspector | 4601 | 4601 | 224 | 224 |
+| AITester | 20000 | 20000 | 504 | 504 |
+| skillspector | 4601 | 4601 | 208 | 208 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
@@ -110,8 +111,8 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 20000 | 20000 | 6523 | 6666 | 532 | 621 |
-| skillspector | 4601 | 4561 | 556 | 592 | 224 | 228 |
+| AITester | 20000 | 20000 | 6523 | 6666 | 504 | 593 |
+| skillspector | 4601 | 4561 | 556 | 592 | 208 | 212 |
 
 ## 语义边界
 

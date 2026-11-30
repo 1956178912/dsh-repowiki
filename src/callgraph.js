@@ -179,7 +179,7 @@ const PYTHON_BUILTIN_METHODS = new Set([
   'touch', 'stem', 'suffix', 'suffixes', 'parts', 'parents', 'samefile',
   'as_uri', 'readlink', 'lstat',
   // datetime / 时间戳
-  'strftime', 'strptime', 'timestamp', 'fromisoformat', 'utcoffset',
+  'strftime', 'strptime', 'timestamp', 'fromisoformat', 'utcoffset', 'isoformat',
   // argparse / pytest / unittest / logging / functools 等框架 API
   'add_argument', 'parametrize', 'assertEqual', 'MagicMock', 'CliRunner',
   'patch', 'killpg', 'getpgid', 'setLevel', 'addHandler', 'removeHandler',
@@ -232,6 +232,20 @@ const PYTHON_STDLIB_TYPES = new Set([
   'FileNotFoundError', 'StopIteration', 'AssertionError', 'NotImplementedError',
   'SimpleNamespace', 'Enum', 'IntEnum', 'Flag', 'Decimal', 'Fraction', 'UUID',
   'datetime', 'date', 'time', 'timedelta', 'timezone', 'ByteBuffer', 'MemoryView',
+  // Python 内置异常家族（builtins 模块）：`raise ImportError(...)` 之类构造
+  // 调用不指向仓库定义；仓库内同名类仍由 knownNames 优先拦截
+  'BaseException', 'Exception', 'ImportError', 'ModuleNotFoundError',
+  'ConnectionError', 'ConnectionRefusedError', 'ConnectionResetError',
+  'ConnectionAbortedError', 'TimeoutError', 'UnicodeDecodeError',
+  'UnicodeEncodeError', 'UnicodeError', 'RecursionError', 'MemoryError',
+  'OverflowError', 'ZeroDivisionError', 'FloatingPointError', 'ArithmeticError',
+  'LookupError', 'FileExistsError', 'IsADirectoryError', 'NotADirectoryError',
+  'PermissionError', 'ProcessLookupError', 'ChildProcessError',
+  'BrokenPipeError', 'InterruptedError', 'BlockingIOError', 'EnvironmentError',
+  'EOFError', 'SyntaxError', 'IndentationError', 'SystemError', 'GeneratorExit',
+  'NotImplemented', 'StopAsyncIteration', 'Warning', 'UserWarning',
+  'DeprecationWarning', 'FutureWarning', 'RuntimeWarning', 'SyntaxWarning',
+  'UnicodeWarning', 'PendingDeprecationWarning', 'ResourceWarning',
 ])
 
 /**

@@ -5,6 +5,33 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.311.0] - 2026-11-30
+
+### Added
+
+- **Python builtin exception family and `datetime.isoformat` now classify as
+  external**: bare constructor calls in `raise ImportError(...)`,
+  `raise TimeoutError(...)`, `raise ZeroDivisionError(...)` (and the rest of
+  the `builtins` exception family: `BaseException`, `Exception`,
+  `ModuleNotFoundError`, the `Connection*`/`Unicode*`/`IO`/`Arithmetic`/
+  `Lookup` subfamilies, `Warning` family, etc.) sat in `unresolved` because
+  nothing in the repository defines them. `PYTHON_STDLIB_TYPES` now carries
+  the full family; `created.isoformat()` joins `PYTHON_BUILTIN_METHODS`
+  alongside `strftime`/`strptime`. Both are attribution-only changes behind
+  the same `knownNames` precedence — a repository-defined `class ImportError`
+  still wins and the call builds a real edge to it.
+
+### Changed
+
+- Parser v54 (schema stays v10): attribution-only widening; existing indexes
+  need a rebuild.
+
+### Measured
+
+- AITester: `callsUnresolved` 532 → 504 (−28: 18 exception-family +
+  10 `isoformat`); skillspector 224 → 208 (−16). Self-index (JS-only)
+  unchanged at 285. Station accounting balances on all three corpora.
+
 ## [0.310.0] - 2026-11-30
 
 ### Added

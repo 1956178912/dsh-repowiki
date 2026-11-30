@@ -833,6 +833,56 @@ test('buildCallEdges：仓库定义同名 Python 内置名时不误标 external'
   assert.equal(external, 0)
 })
 
+test('buildCallEdges：Python 内置异常家族的构造调用分流为 external', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'load', kind: 'function', line: 1, endLine: 5 }],
+    callSites: [
+      { name: 'ImportError', line: 2, owner: 'load' },
+      { name: 'TimeoutError', line: 3, owner: 'load' },
+      { name: 'ZeroDivisionError', line: 4, owner: 'load' },
+    ],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 3, 'raise ImportError(...) 等构造调用算外部')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：仓库定义同名异常类时不套用内置异常表', () => {
+  const files = [
+    {
+      path: 'b.py',
+      lang: 'python',
+      symbols: [{ name: 'ImportError', kind: 'class', line: 1, endLine: 3 }],
+      callSites: [],
+    },
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'load', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'ImportError', line: 2, owner: 'load' }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'a.py', fromSymbol: 'load', line: 2, to: 'b.py', toSymbol: 'ImportError' },
+  ], '本地异常类优先于内置异常表')
+  assert.equal(external, 0)
+})
+
+test('buildCallEdges：datetime 的 isoformat 分流为 external', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'fmt', kind: 'function', line: 1, endLine: 3 }],
+    callSites: [{ name: 'isoformat', line: 2, owner: 'fmt', receiver: 'created' }],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 1, 'created.isoformat() 是 datetime 内置方法')
+  assert.equal(unresolved, 0)
+})
+
 test('buildCallEdges：JS 中的 len 不套用 Python 内置白名单', () => {
   const files = [{
     path: 'a.js',

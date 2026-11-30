@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| Python 内置异常家族与 isoformat 分流 | PYTHON_STDLIB_TYPES 补齐 `builtins` 异常家族（BaseException/Exception/ImportError/ModuleNotFoundError、Connection*/Unicode*/IO/算术/查找子家族、Warning 家族），`raise ImportError(...)` 等 bare 构造调用不再滞留 unresolved；PYTHON_BUILTIN_METHODS 补 datetime 的 `isoformat`（与 strftime/strptime 同组）；纯归因层扩展，仓库同名类/方法仍由 knownNames 优先拦截并建真实边；AITester unresolved 532→504（异常族 18 + isoformat 10）、skillspector 224→208、自索引（纯 JS）不变；解析器 v54（需重建索引） | v0.311.0 |
 | namespace 导入本地名入索引 | deps 的 JS/TS 导入提取为 `import * as ns from 'x'` 记录可选 namespace（本地名）；import-provenance 把它计入 boundModules（模块对象绑定），receiver 形态（`nodefs.readFileSync()`、`path.join()`）按外部模块对象判 external 而非滞留歧义或错建仓库同名边；自索引歧义 1,296→1,282、建边 -22（假边移除）、external +38；解析器 v53（需重建索引） | v0.310.0 |
 | 多段 receiver 链根归因 | 提取层捕获完整限定符（`a.b.c(`），receiver 保持末段、多段时新增可选 `receiverChain`（`path.posix`/`mock.patch`）；归因层在末级无证据时降级到链根查外部导入绑定/来源绑定/外部表，self/this/super 链根绝不判外部；AITester unresolved 557→532、skillspector 227→224、自索引 322→285；A/B 隔离证明正则净效应 +17 站点、-38 unresolved 转 external、歧义不变；schema v10（receiverChain 可选，旧索引读取兼容）+ 解析器 v52（需重建索引） | v0.309.0 |
 | 对象字面量方法符号 | extractJsLike 新增字面量方法提取：`const NAME = {`、`const NAME = (args) => ({`、`return {` 三种开启形态（工具工厂 `export function repowikiXxxTool(ctx) { return {…} }` 的 execute 入口此前不进符号表，定义行签名还产生假调用点）；简写/箭头/function 属性三种方法形态按外层名归属、方法体跳过防嵌套误归属，纯数据属性不提取；自索引 callsUnresolved 606→322（execute 291 站点从未解析榜单消失：11 个定义行假调用点被排除、约 280 个 tool.execute() 调用转歧义口径）、99 个方法获 parent 归属、11 个工具入口可查询；解析器 v51（需重建索引） | v0.308.0 |
