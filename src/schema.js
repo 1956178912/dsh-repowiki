@@ -145,8 +145,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       外部导入证明把 ns 当模块对象计入 boundModules；receiver 形态的
  *       `nodefs.readFileSync()`、`path.join()` 不再滞留歧义或错建仓库同名边。旧缓存需重提取。
  *  v54：Python 外部分流补内置异常家族（`raise ImportError(...)` 等构造调用，
- *       仓库同名类仍由 knownNames 优先）与 datetime 的 `isoformat`。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 54
+ *       仓库同名类仍由 knownNames 优先）与 datetime 的 `isoformat`。旧缓存需重提取。
+ *  v55：Python 外部分流补 re.Match/Pattern 方法族（`match.start/groups`、
+ *       `WE_VB.finditer`）、logging LogRecord（getMessage）、argparse（add_parser）、
+ *       threading（is_alive）与 Counter（most_common）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 55
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

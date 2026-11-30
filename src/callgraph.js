@@ -180,6 +180,13 @@ const PYTHON_BUILTIN_METHODS = new Set([
   'as_uri', 'readlink', 'lstat',
   // datetime / 时间戳
   'strftime', 'strptime', 'timestamp', 'fromisoformat', 'utcoffset', 'isoformat',
+  // re.Match 对象（receiver 几乎总是 match/m/end_match 变量）
+  'groups', 'span', 'groupdict', 'expand', 'start',
+  // re.Pattern 编译对象（`WE_VB.finditer(...)`；模块级 `re.findall` 已由模块表覆盖）
+  'finditer', 'findall', 'fullmatch',
+  // logging LogRecord / argparse / threading / collections.Counter
+  'getMessage', 'add_parser', 'add_argument_group',
+  'add_mutually_exclusive_group', 'is_alive', 'most_common', 'elements',
   // argparse / pytest / unittest / logging / functools 等框架 API
   'add_argument', 'parametrize', 'assertEqual', 'MagicMock', 'CliRunner',
   'patch', 'killpg', 'getpgid', 'setLevel', 'addHandler', 'removeHandler',

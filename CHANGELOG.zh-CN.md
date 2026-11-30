@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.312.0] - 2026-11-30
+
+- **Python 标准库对象方法族分流为 external**：局部变量 receiver 承载了剩余最大的未解析类——
+  `match.start()`/`match.groups()`/`match.span()`（re.Match）、`WE_VB.finditer()`（编译后的
+  Pattern 对象）、`r.getMessage()`（logging LogRecord）、`sub.add_parser()`（argparse）、
+  `thread.is_alive()`（threading）、`freq.most_common()`（Counter）仓库均无定义却滞留 unresolved；
+  以上方法族补入 PYTHON_BUILTIN_METHODS。`start` 收录（两语料仅 Thread.start 与 Match.start
+  两种形态）；`end` 与 `group` **刻意不收**——同语料已有 `volume.end("source")`（自定义 Span
+  对象）等真实误判形态。纯归因层扩展，knownNames 优先不变。
+- 解析器 v55（schema 仍 v10），需重建索引。
+- AITester unresolved 504→441（-63）、skillspector 208→182（-26）、歧义不变、站点守恒；
+- **被否决的守卫（存档）**：本批原型了"来源内部守卫"——receiver 来源链可证明是仓库内对象
+  （`pattern = build_pattern()`）时方法表不外部化。语料量化否决：局部变量名（path/result/data）
+  与全局 knownNames 撞名极普遍，守卫把"无法证明外部"错升为"证明内部"，unresolved 不降反升
+  （504→766、208→477）。保守口径保持：方法表与来源证明仍是两个独立机制。
+
 ## [0.311.0] - 2026-11-30
 
 - **Python 内置异常家族与 `datetime.isoformat` 分流为 external**：`raise ImportError(...)`、

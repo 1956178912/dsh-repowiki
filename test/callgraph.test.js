@@ -1656,6 +1656,51 @@ test('buildCallEdges：回溯不越过仓库内生产者', () => {
   assert.equal(result.unresolved, 1)
 })
 
+test('buildCallEdges：来源不可判定时内置方法表仍生效', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'check', kind: 'function', line: 3, endLine: 5 }],
+    receiverOrigins: [{ name: 'r', producer: 'caplog.records', line: 4, owner: 'check' }],
+    callSites: [{ name: 'getMessage', line: 5, owner: 'check', receiver: 'r' }],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 1, 'caplog 非仓库符号、无法证明内部，getMessage 走内置方法表')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：线程与正则 Match 的 start 分流为 external', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 5 }],
+    callSites: [
+      { name: 'start', line: 2, owner: 'run', receiver: 't' },
+      { name: 'start', line: 3, owner: 'run', receiver: 'match' },
+      { name: 'is_alive', line: 4, owner: 'run', receiver: 't' },
+    ],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 3, 'Thread.start/is_alive 与 Match.start 都不指向仓库')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：argparse 与 Counter 方法族分流为 external', () => {
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'main', kind: 'function', line: 1, endLine: 5 }],
+    callSites: [
+      { name: 'add_parser', line: 2, owner: 'main', receiver: 'sub' },
+      { name: 'most_common', line: 3, owner: 'main', receiver: 'freq' },
+      { name: 'finditer', line: 4, owner: 'main', receiver: 'WE_VB' },
+    ],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 3, 'subparsers.add_parser / Counter.most_common / Pattern.finditer')
+  assert.equal(unresolved, 0)
+})
+
 test('extractCalls：一次遮蔽同时产出调用点与来源绑定', () => {
   const code = [
     'import re',

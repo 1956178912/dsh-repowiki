@@ -5,6 +5,47 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.312.0] - 2026-11-30
+
+### Added
+
+- **Python standard-library object method families now classify as external**:
+  receiver variables held the largest remaining unresolved classes —
+  `match.start()` / `match.groups()` / `match.span()` (re.Match),
+  `WE_VB.finditer()` / `re.findall()`-shaped compiled-pattern calls,
+  `r.getMessage()` (logging LogRecord), `sub.add_parser()` (argparse),
+  `thread.is_alive()` (threading) and `freq.most_common()` (Counter) all had
+  no repository definition yet sat in `unresolved`. `PYTHON_BUILTIN_METHODS`
+  now carries these families. `start` is included (Thread.start and
+  Match.start are the only forms on both corpora); `end` and `group` are
+  deliberately excluded — `volume.end("source")` (a custom Span object) and
+  frequent same-name definitions elsewhere show a real misclassification
+  risk. Attribution-only behind `knownNames` precedence as always.
+
+### Changed
+
+- Parser v55 (schema stays v10): attribution-only widening; existing indexes
+  need a rebuild.
+
+### Measured
+
+- AITester: `callsUnresolved` 504 → 441 (−63); skillspector 208 → 182 (−26);
+  ambiguity unchanged on both; station accounting balances. Regression tests
+  cover Thread/Match `start`, argparse/Counter families, and the caplog-shaped
+  `getMessage` split.
+
+### Reverted (recorded for posterity)
+
+- An "origin-internal guard" was prototyped alongside this batch: when a
+  receiver's origin chain could prove the receiver is a repository object
+  (`pattern = build_pattern()`), built-in method tables would not
+  externalize its calls. Corpus measurement rejected it — local variable
+  names (`path`, `result`, `data`) collide with global `knownNames`
+  constantly, so the guard promoted "cannot prove external" into "proven
+  internal" and pushed unresolved 504 → 766 / 208 → 477. The conservative
+  reading stayed: method tables and origin proofs remain independent
+  mechanisms.
+
 ## [0.311.0] - 2026-11-30
 
 ### Added
