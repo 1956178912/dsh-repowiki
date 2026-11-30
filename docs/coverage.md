@@ -102,6 +102,7 @@
 
 | 防线 | 覆盖 | 版本 |
 |---|---|---|
+| 构造调用归因 | 无函数/方法候选的裸 `Foo()`/`new Foo()` 归因到唯一类符号（本地优先 + 导入绑定/别名/barrel 收窄），边语义为实例化；类卡片展开实例化入边；skillspector unresolved 2,779→1,785（+994 边）、AITester 全量 6,097→4,029；解析器 v41 | v0.294.0 |
 | Shell heredoc 调用点屏蔽 | 复用 Shell 扫描器屏蔽 heredoc/引号/注释，内嵌 Python/JSON 不再产生虚假调用点；AITester unresolved 7,050→4,783；解析器 v40 | v0.293.0 |
 | 调用图基准报告 | `npm run bench:report -- <目录 ...>` 复用合成/真实仓库脚本生成 `docs/benchmarks-callgraph.md`，含里程碑趋势与当前表格，无时间戳、耗时标注机器相关；dev-only | v0.292.0 |
 | 全符号外部守卫与标准库类型 | 外部调用守卫覆盖所有已索引符号名（含本地 class/type），避免同名误标；Python 标准库类型仅在守卫通过后分流，AITester unresolved 8,460→7,050；解析器 v39 | v0.291.0 |

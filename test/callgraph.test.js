@@ -138,7 +138,7 @@ test('callersFor：超过上限时截断', () => {
   assert.equal(callersFor(calls, 'a.js', 'target').length, MAX_CALL_EDGES_PER_QUERY)
 })
 
-test('collectCallGraph：只展开函数/方法符号并按符号上限跳过', () => {
+test('collectCallGraph：展开函数/方法与类符号并按文件上限跳过', () => {
   const calls = [
     { from: 'b.js', fromSymbol: 'run', line: 2, to: 'a.js', toSymbol: 'alpha' },
     { from: 'a.js', fromSymbol: 'alpha', line: 3, to: 'a.js', toSymbol: 'beta' },
@@ -155,10 +155,12 @@ test('collectCallGraph：只展开函数/方法符号并按符号上限跳过', 
     { path: 'y.js', symbols: [{ name: 'extra', kind: 'function', line: 1, endLine: 2, exported: true }] },
   ]
   const out = collectCallGraph(calls, matches, 2)
-  assert.deepEqual(out.callGraph.map(e => [e.path, e.symbol]), [['a.js', 'alpha'], ['x.js', 'other']])
+  assert.deepEqual(out.callGraph.map(e => [e.path, e.symbol]),
+    [['a.js', 'alpha'], ['a.js', 'TYPE'], ['x.js', 'other']], '类符号也展开（无构造边时为空）')
   assert.deepEqual(out.callGraph[0].calledBy, [{ path: 'b.js', symbol: 'run', line: 2 }])
   assert.deepEqual(out.callGraph[0].calls, [{ path: 'a.js', symbol: 'beta', line: 3 }])
-  assert.equal(out.skipped, 1, '超出展开文件上限的符号数被报告（class TYPE 不计入）')
+  assert.deepEqual(out.callGraph[1].calledBy, [], 'TYPE 无实例化边')
+  assert.equal(out.skipped, 1, '超出展开文件上限的符号数被报告')
 })
 
 test('端到端：buildIndex 产出独立 calls，且不污染文件级 edges', async () => {
@@ -828,7 +830,7 @@ test('buildCallEdges：Python 标准库类型构造归入 external', () => {
   assert.equal(unresolved, 0)
 })
 
-test('buildCallEdges：本地 class 与内置类型同名时不误标 external', () => {
+test('buildCallEdges：本地 class 与内置类型同名时不误标 external，且构造归因到类', () => {
   const files = [
     {
       path: 'model.py',
@@ -844,9 +846,11 @@ test('buildCallEdges：本地 class 与内置类型同名时不误标 external',
     },
   ]
   const { calls, external, unresolved } = buildCallEdges(files)
-  assert.deepEqual(calls, [], 'class 不是 callable 索引目标，不建边')
+  assert.deepEqual(calls, [
+    { from: 'task.py', fromSymbol: 'run', line: 2, to: 'model.py', toSymbol: 'Path' },
+  ], '唯一本地类的构造调用归因到类符号')
   assert.equal(external, 0, '仓库定义了 class Path，不能当外部类型')
-  assert.equal(unresolved, 1, '如实留在未解析，不猜测')
+  assert.equal(unresolved, 0)
 })
 
 test('buildCallEdges：JS 的 Path 构造不套用 Python 类型白名单', () => {
@@ -859,4 +863,159 @@ test('buildCallEdges：JS 的 Path 构造不套用 Python 类型白名单', () =
   const { external, unresolved } = buildCallEdges(files)
   assert.equal(external, 0)
   assert.equal(unresolved, 1)
+})
+
+test('buildCallEdges：唯一类的裸构造调用归因到类符号（含本文件与跨文件）', () => {
+  const files = [
+    {
+      path: 'model.py',
+      lang: 'python',
+      symbols: [
+        { name: 'Config', kind: 'class', line: 1, endLine: 4 },
+        { name: '__init__', kind: 'method', line: 2, endLine: 3, parent: 'Config' },
+        { name: 'build', kind: 'function', line: 6, endLine: 8 },
+      ],
+      callSites: [{ name: 'Config', line: 7, owner: 'build' }],
+    },
+    {
+      path: 'task.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'Config', line: 2, owner: 'run' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous, external } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'model.py', fromSymbol: 'build', line: 7, to: 'model.py', toSymbol: 'Config' },
+    { from: 'task.py', fromSymbol: 'run', line: 2, to: 'model.py', toSymbol: 'Config' },
+  ], '构造边指向类符号本身，本文件与跨文件都归因')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+  assert.equal(external, 0)
+})
+
+test('buildCallEdges：同名类多文件定义时按导入绑定收窄，无证据则歧义', () => {
+  const cls = () => ({ name: 'Batch', kind: 'class', line: 1, endLine: 3 })
+  const files = [
+    { path: 'a.py', lang: 'python', symbols: [cls()], callSites: [] },
+    { path: 'b.py', lang: 'python', symbols: [cls()], callSites: [] },
+    {
+      path: 'use.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'Batch', line: 2, owner: 'run' }],
+    },
+  ]
+  const edges = [{ from: 'use.py', to: 'b.py', kind: 'import', symbols: ['Batch'] }]
+  const narrowed = buildCallEdges(files, edges)
+  assert.deepEqual(narrowed.calls, [
+    { from: 'use.py', fromSymbol: 'run', line: 2, to: 'b.py', toSymbol: 'Batch' },
+  ], '导入绑定把两个同名类收窄到导入来源')
+  const noEvidence = buildCallEdges(files)
+  assert.deepEqual(noEvidence.calls, [], '无导入证据不猜测')
+  assert.equal(noEvidence.ambiguous, 1, '多个类候选计入歧义而非未解析')
+  assert.equal(noEvidence.unresolved, 0)
+})
+
+test('buildCallEdges：类别名导入构造归因到真实类名', () => {
+  const files = [
+    { path: 'model.py', lang: 'python', symbols: [{ name: 'Config', kind: 'class', line: 1, endLine: 3 }], callSites: [] },
+    {
+      path: 'use.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'Cfg', line: 2, owner: 'run' }],
+    },
+  ]
+  const edges = [{ from: 'use.py', to: 'model.py', kind: 'import', symbols: ['Config'], aliases: [{ from: 'Config', to: 'Cfg' }] }]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'use.py', fromSymbol: 'run', line: 2, to: 'model.py', toSymbol: 'Config' },
+  ], '别名 Cfg() 的边指向真实类名 Config')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：同名函数存在时构造分支不介入（函数优先回归）', () => {
+  const files = [
+    { path: 'model.py', lang: 'python', symbols: [{ name: 'Config', kind: 'class', line: 1, endLine: 3 }], callSites: [] },
+    { path: 'factory.py', lang: 'python', symbols: [{ name: 'Config', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    {
+      path: 'use.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'Config', line: 2, owner: 'run' }],
+    },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'use.py', fromSymbol: 'run', line: 2, to: 'factory.py', toSymbol: 'Config' },
+  ], '有函数候选时仍按函数归因，不落到类')
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：限定调用 obj.Foo() 不做构造归因', () => {
+  const files = [
+    { path: 'model.py', lang: 'python', symbols: [{ name: 'Config', kind: 'class', line: 1, endLine: 3 }], callSites: [] },
+    {
+      path: 'use.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'Config', line: 2, owner: 'run', receiver: 'factory' }],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [], '带 receiver 的调用不是构造表达式，保持保守')
+  assert.equal(unresolved, 1)
+})
+
+test('buildCallEdges：经 barrel 唯一来源的类导入构造归因', () => {
+  const files = [
+    { path: 'impl.py', lang: 'python', symbols: [{ name: 'Batch', kind: 'class', line: 1, endLine: 3 }], callSites: [] },
+    { path: 'decoy.py', lang: 'python', symbols: [{ name: 'Batch', kind: 'class', line: 1, endLine: 3 }], callSites: [] },
+    { path: 'barrel.py', lang: 'python', symbols: [], callSites: [] },
+    {
+      path: 'use.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [{ name: 'Batch', line: 2, owner: 'run' }],
+    },
+  ]
+  const edges = [
+    { from: 'barrel.py', to: 'impl.py', kind: 'export-from', symbols: ['Batch'] },
+    { from: 'use.py', to: 'barrel.py', kind: 'import', symbols: ['Batch'] },
+  ]
+  const { calls } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'use.py', fromSymbol: 'run', line: 2, to: 'impl.py', toSymbol: 'Batch' },
+  ], 'barrel 唯一来源延伸到真实类定义文件')
+})
+
+test('collectCallGraph：类符号展开实例化入边', () => {
+  const calls = [{ from: 'use.py', fromSymbol: 'run', line: 2, to: 'model.py', toSymbol: 'Config' }]
+  const matches = [{
+    path: 'model.py',
+    symbols: [{ name: 'Config', kind: 'class', line: 1, endLine: 3, exported: true }],
+  }]
+  const out = collectCallGraph(calls, matches)
+  assert.deepEqual(out.callGraph, [{
+    path: 'model.py',
+    symbol: 'Config',
+    calledBy: [{ path: 'use.py', symbol: 'run', line: 2 }],
+    calls: [],
+  }], '类的 calledBy 即实例化点，出边为空')
+})
+
+test('端到端：Python 构造与 JS new 都归因到类符号', async () => {
+  const dir = makeProject({
+    'model.py': 'class Config:\n    def __init__(self):\n        self.x = 1\n',
+    'task.py': 'from model import Config\n\ndef run():\n    return Config()\n',
+    'service.js': 'export class Service {\n  constructor() { this.x = 1 }\n}\n',
+    'use.js': "import { Service } from './service.js'\nexport function run() { return new Service() }\n",
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.ok(doc.calls.some(e => e.from === 'task.py' && e.to === 'model.py'
+    && e.fromSymbol === 'run' && e.toSymbol === 'Config' && e.line === 4), 'Python 构造被归因')
+  assert.ok(doc.calls.some(e => e.from === 'use.js' && e.to === 'service.js'
+    && e.fromSymbol === 'run' && e.toSymbol === 'Service' && e.line === 2), 'JS new 被归因')
+  assert.equal(doc.stats.callsUnresolved, 0, '构造调用不再计入未解析')
 })

@@ -18,6 +18,10 @@
  *   按目标文件收窄；限定调用按 receiver 类型对应的类定义文件收窄。导入
  *   指向 barrel 时，只有再导出链解析出唯一来源才延伸到真实定义文件；通配
  *   导入与多来源再导出没有本地绑定证据，不参与收窄。
+ * - 构造调用归因：没有任何函数/方法定义的裸 `Foo()`（含 JS `new Foo()`，
+ *   提取层记录的被调名都是 `Foo`）在仓库存在同名 class 时归因到类符号本身，
+ *   边语义是"实例化该类"。类定义唯一、或经本地优先/导入绑定收窄到唯一才
+ *   建边；多个类候选无法收窄时计入 ambiguous，不猜测。
  * - 注释与字符串被遮蔽；定义行上的签名括号被排除。Python 关键字（`in`/
  *   `is`/`not` 等）后的括号不是调用；按语言过滤，不影响 JS 同名合法函数。
  * - Shell 的 heredoc 内容整段屏蔽：内嵌 Python/JSON 不是 Shell 调用，避免
@@ -173,6 +177,9 @@ const PYTHON_NON_CALL_KEYWORDS = new Set([
 
 /** 能作为调用发起者/目标的函数类符号种类。 */
 const CALLABLE_KINDS = new Set(['function', 'method'])
+
+/** 卡片调用图可展开的符号种类：函数/方法外，类展开其实例化（构造）入边。 */
+const EXPANDABLE_KINDS = new Set([...CALLABLE_KINDS, 'class'])
 
 /**
  * 高频控制流/声明关键字：它们后面的 `(` 不是用户函数调用。
@@ -574,6 +581,8 @@ function narrowByImports(candidates, site, bindings, classPaths) {
 
 /**
  * 把调用点解析到仓库内唯一定义，产出调用边。
+ * 函数/方法调用解析到定义符号；没有任何函数/方法候选的裸类名调用解析到
+ * 唯一类符号（构造边，toSymbol 为类名，语义是实例化该类）。
  * @param {object[]} files - 索引文件条目（含 path/symbols/callSites）。
  * @param {Array<object>} [edges] - 文件级依赖边，用于导入绑定感知的候选收窄。
  * @returns {{calls: object[], truncated: boolean, ambiguous: number,
@@ -666,7 +675,31 @@ export function buildCallEdges(files, edges) {
         const byImport = narrowByImports(pool, site, fileBindings, classPaths)
         if (byImport.length > 0 && byImport.length < pool.length) pool = byImport
       }
-      const target = pool.length === 1 ? pool[0] : null
+      let target = pool.length === 1 ? pool[0] : null
+      // 构造调用归因：无函数/方法候选的裸 Foo() 可能是实例化仓库内类。
+      // 类符号本身即归因目标（影响面按类名匹配，实例化点就是类的使用证据）；
+      // 本地定义优先，其次导入绑定（含 barrel 唯一来源）收窄，仍不唯一则歧义。
+      if (!target && candidates.length === 0 && !receiver) {
+        const ctorNames = new Set([site.name])
+        if (binding) for (const original of binding.names) ctorNames.add(original)
+        /** @type {Array<{path:string, name:string}>} */
+        let ctorPool = []
+        for (const name of ctorNames) {
+          for (const ctorPath of classPaths.get(name) ?? []) ctorPool.push({ path: ctorPath, name })
+        }
+        if (ctorPool.length > 0) {
+          const localCtor = ctorPool.filter(candidate => candidate.path === file.path)
+          if (localCtor.length > 0) ctorPool = localCtor
+          if (ctorPool.length > 1 && binding) {
+            const allowed = ctorPool.filter(candidate => binding.paths.has(candidate.path))
+            if (allowed.length > 0 && allowed.length < ctorPool.length) ctorPool = allowed
+          }
+          // 同一（文件，类名）可能经本地名与别名原名各命中一次，去重后再判唯一
+          const uniq = [...new Map(ctorPool.map(candidate => [`${candidate.path}\u0000${candidate.name}`, candidate])).values()]
+          if (uniq.length === 1) target = uniq[0]
+          else { ambiguous += 1; continue }
+        }
+      }
       if (!target) {
         if (candidates.length === 0) {
           if (isExternalCall(site, file.lang, knownNames)) external += 1
@@ -742,6 +775,7 @@ export function calleesFor(calls, path, symbol) {
 
 /**
  * 为一批符号查询结果附加调用图（供 repowiki-cards 消费）。
+ * 函数/方法展开调用边；类符号展开构造边（calledBy 即实例化点）。
  * @param {object[]} calls - 索引的 calls 数组。
  * @param {Array<{path:string, symbols:object[]}>} matches - 符号查询命中。
  * @param {number} [symbolLimit] - 展开的匹配文件上限（默认 MAX_QUERY_SYMBOLS）。
@@ -755,7 +789,7 @@ export function collectCallGraph(calls, matches, symbolLimit = MAX_QUERY_SYMBOLS
   let truncated = false
   for (const match of list.slice(0, limit)) {
     for (const sym of Array.isArray(match.symbols) ? match.symbols : []) {
-      if (!CALLABLE_KINDS.has(sym?.kind)) continue
+      if (!EXPANDABLE_KINDS.has(sym?.kind)) continue
       const calledBy = callersFor(calls, match.path, sym.name)
       const callees = calleesFor(calls, match.path, sym.name)
       if (calledBy.length >= MAX_CALL_EDGES_PER_QUERY || callees.length >= MAX_CALL_EDGES_PER_QUERY) {

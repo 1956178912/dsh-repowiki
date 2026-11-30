@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.293.0（索引 schema v8，解析器 v40）
+- 版本：v0.294.0（索引 schema v8，解析器 v41）
 - 生成命令：`node scripts/bench-report.mjs /Users/wangchenyu/Workspace/AITester /Users/wangchenyu/Workspace/skillspector /Users/wangchenyu/Workspace/dsh-repowiki`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -20,6 +20,7 @@
 | v0.291.0 | 全符号守卫 + 标准库类型 | 7,050 | 9,996 | 2,779 | 632 |
 | v0.292.0 | 累计基准报告（无运行时变更） | 7,050 | 9,996 | 2,779 | 632 |
 | v0.293.0 | Shell heredoc 调用点屏蔽 | 4,783 | 8,975 | 2,779 | 632 |
+| v0.294.0 | 构造调用归因到类符号 | 3,051 | 8,662 | 1,785 | 632 |
 
 ## 当前合成基准
 
@@ -30,7 +31,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 197 | 167 | 80 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 62 | 25 | 79 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -67,21 +68,21 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 998 | 21734 | 4283 | 20000 | 37425 | 8975 | 4783 | 90 | 1601 | python:954 shell:44 |
-| skillspector | 181 | 3407 | 639 | 3679 | 6503 | 632 | 2779 | 64 | 212 | python:179 shell:1 typescript:1 |
-| dsh-repowiki | 144 | 1121 | 392 | 3672 | 10106 | 807 | 1025 | 0 | 185 | javascript:143 typescript:1 |
+| AITester | 998 | 21734 | 4283 | 20000 | 35884 | 8662 | 3051 | 90 | 1609 | python:954 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4673 | 6503 | 632 | 1785 | 64 | 209 | python:179 shell:1 typescript:1 |
+| dsh-repowiki | 144 | 1122 | 392 | 3685 | 10142 | 809 | 1028 | 0 | 186 | javascript:143 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 20000 | 20000 | 4783 | 4786 |
-| skillspector | 3679 | 3679 | 2779 | 2779 |
-| dsh-repowiki | 3672 | 3672 | 1025 | 1025 |
+| AITester | 20000 | 20000 | 3051 | 3051 |
+| skillspector | 4673 | 4673 | 1785 | 1785 |
+| dsh-repowiki | 3685 | 3685 | 1028 | 1028 |
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 20000 | 20000 | 8975 | 9125 | 4783 | 4927 |
-| skillspector | 3679 | 3639 | 632 | 668 | 2779 | 2783 |
-| dsh-repowiki | 3672 | 3600 | 807 | 879 | 1025 | 1025 |
+| AITester | 20000 | 20000 | 8662 | 8828 | 3051 | 3137 |
+| skillspector | 4673 | 4633 | 632 | 668 | 1785 | 1789 |
+| dsh-repowiki | 3685 | 3613 | 809 | 881 | 1028 | 1028 |
 
 ## 语义边界
 

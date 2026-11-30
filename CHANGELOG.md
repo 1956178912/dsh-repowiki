@@ -5,6 +5,41 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.294.0] - 2026-11-30
+
+### Added
+
+- **Constructor call attribution**: a bare `Foo()` (including JS `new Foo()`,
+  whose extracted call name is also `Foo`) with no function/method candidate
+  now resolves to the repository's class symbol when the class definition is
+  unique, or becomes unique after local-first and import-binding narrowing
+  (named imports, `Foo as Bar` aliases and single-origin barrels included).
+  The edge target is the class itself (`toSymbol` is the class name), so
+  symbol-level impact reports instantiation sites as direct evidence when a
+  class changes. Multiple class candidates that cannot be narrowed are
+  counted as `callsAmbiguous`, never guessed. Qualified `obj.Foo()` calls
+  and existing function/method resolution are unchanged. Parser v41
+  recomputes derived call edges.
+- **Class cards expand construction edges**: `collectCallGraph` now expands
+  class symbols in addition to functions/methods; a class entry's `calledBy`
+  lists its instantiation sites.
+
+### Measured effect
+
+- skillspector (no truncation): `callsUnresolved` 2,779 → 1,785 and `calls`
+  3,679 → 4,673 — a clean 1:1 conversion of 994 constructor sites into edges.
+- AITester (full-repo diagnostic, ignoring the 20,000-edge cap): unresolved
+  6,097 → 4,029 (2,060 constructor edges, 8 reclassified as ambiguous).
+  Reported stats move 4,783 → 3,051; the extra drop includes the truncation
+  point shifting earlier because constructor edges consume the cap sooner.
+
+### Tests
+
+- 911 cases pass (LANG=en and zh); 8 new cases cover unique-class attribution,
+  import/alias/barrel narrowing, ambiguity without evidence, function
+  priority, qualified-call exclusion, class expansion and a Python/JS
+  end-to-end index. Two existing expectations updated for the new semantics.
+
 ## [0.293.0] - 2026-11-29
 
 ### Fixed

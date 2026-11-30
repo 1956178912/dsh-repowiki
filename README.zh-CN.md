@@ -359,6 +359,7 @@
 - 保守默认导入解析（v0.246.0）：`import Foo from './a'` 在提取阶段记录临时 `default:Foo` 标记；索引完成后仅当目标文件导出同名符号 `Foo` 时替换为真实符号名。别名、匿名默认导出与"唯一导出"猜测都保持文件级，反向引用/使用点不会写入未经证实的符号
 - 上下文包使用点（v0.245.0）：`repowiki-context usages=true` 对已解析符号锚点复用与 `repowiki-cards` 相同的收集器，把使用点摘要/站点与不可读文件提示追加到证据包的关系段，并返回结构化 `usages` 与跳过/截断计数；收集器移入 `src/usages.js`，两个工具共用一份实现
 - podspec 元数据（v0.244.0）：根与嵌套 `*.podspec` 提供 `s.name`/`s.version` 项目元数据、`dependencyCounts.cocoapods` 与已核对的 iOS 技术映射，含 `subspec` 的 `sp.dependency`；注释声明忽略，嵌套清单上限 20
+- 构造调用归因（v0.294.0）：无函数/方法候选的裸 `Foo()` / `new Foo()` 归因到唯一本地类符号（本地优先，再经具名导入/别名/唯一来源 barrel 收窄），边语义是"实例化该类"，类级影响面可见实例化点；无法收窄的多类候选保持歧义；skillspector `callsUnresolved` 2,779→1,785、调用边 +994；解析器 v41
 - Shell heredoc 调用点（v0.293.0）：`<<'EOF'` 内嵌 Python/JSON 不再产生虚假 Shell 调用点；AITester `callsUnresolved` 7,050→4,783；解析器 v40
 - 可复现的调用图基准报告（v0.292.0）：`npm run bench:report -- <目录 ...>` 生成 `docs/benchmarks-callgraph.md`，含里程碑趋势与当前合成/真实仓库表格；仅 dev 脚本，不改索引
 - 全符号外部守卫与标准库类型分流（v0.291.0）：本地同名 class/type 不再被误标为外部 API；Python `Path`/`RuntimeError`/`Counter` 等仅在守卫通过后分流；`callsUnresolved` AITester 8,460→7,050；解析器 v39
