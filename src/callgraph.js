@@ -1407,6 +1407,15 @@ export function buildCallEdges(files, edges, diagnostics = null) {
         }
       }
       const binding = receiver ? undefined : fileBindings?.get(site.name)
+      // receiver 形态的模块限定证据：`from src.agents import executor as ex`
+      // 后的 `ex.ExecutorAgent()`——receiver 经导入绑定唯一解析到仓库文件时，
+      // 构造归因可以限定在该文件内；局部变量/外部库别名/多文件 barrel 一律
+      // 不给证据，保持未解析（不凭类名猜目标）
+      const receiverBinding = receiver && fileBindings ? fileBindings.get(receiver) : undefined
+      const receiverScope = !receiver
+        ? { paths: null }
+        : (receiverBinding && receiverBinding.paths.size === 1
+          ? { paths: /** @type {Set<string>} */ (receiverBinding.paths) } : null)
       if (binding) {
         for (const original of binding.names) {
           if (original === site.name) continue
@@ -1427,16 +1436,22 @@ export function buildCallEdges(files, edges, diagnostics = null) {
         if (byImport.length > 0 && byImport.length < pool.length) pool = byImport
       }
       let target = pool.length === 1 ? pool[0] : null
-      // 构造调用归因：无函数/方法候选的裸 Foo() 可能是实例化仓库内类。
-      // 类符号本身即归因目标（影响面按类名匹配，实例化点就是类的使用证据）；
-      // 本地定义优先，其次导入绑定（含 barrel 唯一来源）收窄，仍不唯一则歧义。
-      if (!target && candidates.length === 0 && !receiver) {
+      // 构造调用归因：无函数/方法候选的裸 Foo() 或模块限定的 `ex.Foo()`
+      // 可能是实例化仓库内类。类符号本身即归因目标（影响面按类名匹配，
+      // 实例化点就是类的使用证据）；本地定义优先，其次导入绑定（含 barrel
+      // 唯一来源）收窄，仍不唯一则歧义。receiver 形态只在 receiverScope
+      // 唯一文件内找类——其余 receiver（self/局部变量/外部库）不给证据。
+      if (!target && candidates.length === 0 && receiverScope) {
         const ctorNames = new Set([site.name])
         if (binding) for (const original of binding.names) ctorNames.add(original)
         /** @type {Array<{path:string, name:string}>} */
         let ctorPool = []
         for (const name of ctorNames) {
-          for (const ctorPath of classPaths.get(name) ?? []) ctorPool.push({ path: ctorPath, name })
+          for (const ctorPath of classPaths.get(name) ?? []) {
+            if (!receiverScope.paths || receiverScope.paths.has(ctorPath)) {
+              ctorPool.push({ path: ctorPath, name })
+            }
+          }
         }
         if (ctorPool.length > 0) {
           const localCtor = ctorPool.filter(candidate => candidate.path === file.path)

@@ -1290,6 +1290,91 @@ test('buildCallEdges：本地 class 与内置类型同名时不误标 external�
   assert.equal(unresolved, 0)
 })
 
+test('buildCallEdges：receiver 模块绑定唯一时构造调用归因到该文件的类', () => {
+  const files = [
+    {
+      path: 'tests/t.py',
+      lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 100, endLine: 140 }],
+      imports: [
+        { specifier: 'src.agents.executor', line: 6, kind: 'import', relative: false,
+          imported: ['executor'], aliases: [{ from: 'executor', to: 'ex' }] },
+      ],
+      callSites: [{ name: 'ExecutorAgent', line: 132, owner: 'test_x', receiver: 'ex' }],
+    },
+    {
+      path: 'src/agents/executor.py',
+      lang: 'python',
+      symbols: [{ name: 'ExecutorAgent', kind: 'class', line: 30, endLine: 60, exported: true }],
+    },
+    {
+      path: 'src/other.py',
+      lang: 'python',
+      symbols: [{ name: 'ExecutorAgent', kind: 'class', line: 5, endLine: 9, exported: true }],
+    },
+  ]
+  const edges = [
+    { from: 'tests/t.py', to: 'src/agents/executor.py', kind: 'import', line: 6,
+      symbols: ['executor'], aliases: [{ from: 'executor', to: 'ex' }] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 132, to: 'src/agents/executor.py', toSymbol: 'ExecutorAgent' },
+  ], 'ex.ExecutorAgent() 经 import 绑定限定到 executor 模块的类，other.py 的同名类不干扰')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：receiver 无导入绑定时构造调用保持未解析', () => {
+  const files = [
+    {
+      path: 'tests/t.py',
+      lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 100, endLine: 140 }],
+      // obj 是局部变量：没有模块限定证据，不凭类名猜目标
+      callSites: [{ name: 'ExecutorAgent', line: 132, owner: 'test_x', receiver: 'obj' }],
+    },
+    {
+      path: 'src/agents/executor.py',
+      lang: 'python',
+      symbols: [{ name: 'ExecutorAgent', kind: 'class', line: 30, endLine: 60, exported: true }],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [])
+  assert.equal(unresolved, 1, '局部变量的 .Foo() 无模块证据，保守保留召回缺口')
+})
+
+test('buildCallEdges：receiver 绑定多文件（barrel）时不收窄构造候选', () => {
+  const files = [
+    {
+      path: 'tests/t.py',
+      lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 100, endLine: 140 }],
+      imports: [
+        { specifier: 'src.mod', line: 6, kind: 'import', relative: false,
+          imported: ['*'], namespace: 'mod' },
+      ],
+      callSites: [{ name: 'Widget', line: 132, owner: 'test_x', receiver: 'mod' }],
+    },
+    {
+      path: 'src/mod/a.py', lang: 'python',
+      symbols: [{ name: 'Widget', kind: 'class', line: 1, endLine: 3, exported: true }],
+    },
+    {
+      path: 'src/mod/b.py', lang: 'python',
+      symbols: [{ name: 'Widget', kind: 'class', line: 1, endLine: 3, exported: true }],
+    },
+  ]
+  const edges = [
+    { from: 'tests/t.py', to: 'src/mod/a.py', kind: 'import', line: 6, symbols: ['*'] },
+    { from: 'tests/t.py', to: 'src/mod/b.py', kind: 'import', line: 6, symbols: ['*'] },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [])
+  assert.equal(ambiguous, 0)
+  assert.equal(unresolved, 1, 'namespace 绑定两个文件时无唯一模块证据——保守保留召回缺口而非猜测')
+})
+
 test('buildCallEdges：JS 的 Path 构造不套用 Python 类型白名单', () => {
   const files = [{
     path: 'task.js',

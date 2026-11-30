@@ -5,6 +5,43 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.320.0] - 2026-12-01
+
+### Added
+
+- **Receiver-qualified constructor attribution** (debt re-evaluated and
+  implemented): `ex.ExecutorAgent()` / `live_mc.CandidateResult()` —
+  `from src.agents import executor as ex` followed by a receiver-qualified
+  construction — had no candidates because classes are excluded from the
+  callable definition index, and the bare-constructor block rejected any
+  receiver. Corpus re-quantification after v0.313 found **75 unresolved sites
+  on AITester** whose receiver resolves through an import binding to exactly
+  one repository file. When that holds, the constructor is now attributed to
+  the class in that file (same edge shape as the existing
+  bare-constructor attribution). All other receivers — local variables,
+  external library aliases, multi-file barrels — stay unresolved rather than
+  guessing a class target by name.
+
+### Changed
+
+- Parser v57 (schema stays v10): attribution-only; existing indexes need a
+  rebuild.
+
+### Measured
+
+- AITester: `callsUnresolved` 403 → 386, ambiguity 6,523 → 6,508 (several
+  ambiguous sites resolved to unique edges); skillspector unchanged at 182.
+  Three regression tests cover the unique-binding attribution, the
+  no-binding conservative path, and the multi-file barrel guard. 1027 tests
+  green.
+
+### Debt ledger update
+
+- Module-level alias attribution (`_suite = real_fn` re-exported by name):
+  re-quantified at **14 sites across 1 of 954 Python files** — the v0.307
+  YAGNI decision holds (schema cost still not justified at this corpus
+  scale).
+
 ## [0.319.0] - 2026-12-01
 
 ### Changed

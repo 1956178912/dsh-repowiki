@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.320.0] - 2026-12-01
+
+- **receiver 限定的构造归因**（债务复核后实施）：`ex.ExecutorAgent()`、`live_mc.CandidateResult()`
+  这类"`from src.agents import executor as ex` 后 receiver 形态构造"此前无候选——class 不进
+  可调用定义索引、裸构造块又拒绝任何 receiver。v0.313 后重新量化发现 AITester 有 **75 个未解析
+  站点**的 receiver 经导入绑定唯一解析到仓库文件；成立时构造归因到该文件的类（与既有裸构造
+  归因同一边形态）。其余 receiver（局部变量、外部库别名、多文件 barrel）一律保持未解析，
+  不凭类名猜目标。
+- 解析器 v57（schema 仍 v10），需重建索引。
+- AITester unresolved 403→**386**、歧义 6,523→6,508（部分歧义收窄为唯一边）、skillspector 不变 182；
+  3 个回归测试（唯一绑定归因/无绑定保守/多文件 barrel 守卫），1027 测试全绿。
+- **债务台账更新**：模块别名归因（`_suite = real_fn` 具名再导出）重新量化为**14 站点 / 954 个
+  Python 文件中仅 1 个文件**——v0.307 的 YAGNI 决策仍然成立。
+
 ## [0.319.0] - 2026-12-01
 
 - **纯测试批次：客户端事件效应覆盖**：此前 document 桩的 addEventListener 是空函数，
