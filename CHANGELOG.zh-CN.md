@@ -3,6 +3,14 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.322.0] - 2026-12-01
+
+- **无卡片时确定性架构页保底生成**：repowiki-generate 此前在无知识卡片时于页面流水线之前整体短路
+  （`No knowledge cards found …`），导致新索引仓库的 wiki 全空——连只依赖索引事实（层级/循环/
+  PageRank/基线）的零模型架构总览都没有。卡片门现降级为提示而非短路：module 颗粒（或主题合成
+  为空）时架构页照常写出，且无卡片提示优先于主题空提示，引导用户先跑 repowiki-extract。
+  端到端验证：本仓库自资产现在含可验证的架构页（33 引用全跟踪，verify:wiki 严格模式 PASS）。
+
 ## [0.321.0] - 2026-12-01
 
 - **性能预算门禁**：`npm run verify:bench`（scripts/verify-bench.mjs）跑合成基准（与

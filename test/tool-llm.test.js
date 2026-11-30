@@ -436,7 +436,7 @@ test('repowiki-extract execute：源文件索引后被删除记 unreadable（不
 test('repowiki-generate execute：无卡片时给出可读提示（hint 分支）', async () => {
   const { ctx } = await makeIndexedCtx({ 'repowiki-generate': generateResult([]) })
   const out = await repowikiGenerateTool(ctx).execute({ locale: 'zh' }, fakeExec)
-  assert.deepStrictEqual(out.pages, [])
+  assert.deepStrictEqual(out.pages, ['architecture'], '无卡片时仍写出确定性架构页（只依赖索引事实）')
   assert.ok(out.hint, '无卡片应返回提示')
   assert.ok(out.hint.includes('repowiki-extract'), '提示应引导先抽取')
 })
@@ -945,7 +945,8 @@ test('repowiki-generate execute：某 locale 无卡片时其它 locale 仍生成
 
   const out = await repowikiGenerateTool(ctx).execute({ locales: ['en', 'zh'] }, fakeExec)
   assert.strictEqual(out.byLocale[0].locale, 'en')
-  assert.deepStrictEqual(out.byLocale[0].pages, [])
+  // en 无卡片：不再整体短路——确定性架构页保底，子代理的模拟主题页照常写入
+  assert.deepStrictEqual(out.byLocale[0].pages, ['architecture', 'overview'])
   assert.match(out.byLocale[0].hint, /No knowledge cards/)
   assert.strictEqual(out.byLocale[1].locale, 'zh')
   assert.deepStrictEqual(out.byLocale[1].pages, ['architecture', 'overview'])

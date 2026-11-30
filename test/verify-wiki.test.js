@@ -12,6 +12,9 @@ import { fileURLToPath } from 'node:url'
 import { verifyWiki, parseArgs, formatReport, main } from '../scripts/verify-wiki.mjs'
 import { citationDigest } from '../src/citation-digest.js'
 import { MEMORY_SCHEMA_VERSION } from '../src/schema.js'
+import { makeFakeFs } from './fake-fs.mjs'
+import { repowikiIndexTool } from '../src/tool-index.js'
+import { repowikiGenerateTool } from '../src/tool-generate.js'
 import { digestText, encodeFrontmatter } from '../src/util.js'
 import { wikiGraphText } from '../src/wiki-graph.js'
 
@@ -669,4 +672,22 @@ test('verify-wiki：结构指纹包含依赖边（含边的仓库不误报陈旧
   const fresh = await verifyWiki({ root })
   assert.equal(fresh.ok, true, '边参与指纹计算时不应误报结构陈旧')
   assert.equal(fresh.locales[0].stale, false)
+})
+
+test('repowiki-generate → verify-wiki：零卡片新仓库的全链路', async () => {
+  const root = makeRoot()
+  writeText(path.join(root, 'a.ts'), 'export function foo() {}\n')
+  writeText(path.join(root, 'b.ts'), "import { foo } from './a';\nexport function bar() { foo() }\n")
+  const ctx = { fs: makeFakeFs(root), workingDirectory: { get: () => root } }
+  const exec = { signal: new AbortController().signal, agent: { id: 'owner' } }
+  await repowikiIndexTool(ctx).execute({}, exec)
+  const out = await repowikiGenerateTool(ctx).execute({ granularity: 'module' }, exec)
+  assert.ok(out.pages.includes('architecture'), '零卡片时确定性架构页保底')
+  assert.match(out.hint, /No knowledge cards/)
+  const result = await verifyWiki({ root, strict: true })
+  assert.equal(result.ok, true, '生成的架构页经严格门禁校验通过')
+  assert.ok(result.totals.pages >= 1)
+  assert.equal(result.totals.broken, 0)
+  assert.equal(result.totals.outOfRange, 0)
+  assert.equal(result.totals.untracked, 0, '架构页引用全部可跟踪')
 })

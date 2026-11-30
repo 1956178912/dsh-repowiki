@@ -361,13 +361,11 @@ export function repowikiGenerateTool(ctx) {
        */
       const runForLocale = async (locale) => {
       const cardsMap = await readExistingCards(fs, root, locale)
-      if (cardsMap.size === 0) {
-        return {
-          locale, wikiDir: '', pages: [], cardsRead: 0, memoriesRead: 0,
-          cardsTruncated: 0, memoriesTruncated: 0, failed: [], orphaned: [], renamed: [],
-          hint: 'No knowledge cards found for this locale. Run repowiki-extract first (and repowiki-index before that).',
-        }
-      }
+      // 无卡片时不整体返回：确定性架构页只依赖索引/基线事实，仍然生成；
+      // 模块/主题页需要卡片，用提示如实说明（贯穿下面的空返回与收尾返回）
+      const noCardsHint = cardsMap.size === 0
+        ? 'No knowledge cards found for this locale. Module and theme pages need repowiki-extract first (and repowiki-index before that); the deterministic architecture page is generated regardless.'
+        : ''
 
       // 输入指纹：卡片 path:sourceDigest 排序后哈希，供 Wiki 陈旧检测（v0.45）
       const inputDigest = digestText(
@@ -557,7 +555,7 @@ export function repowikiGenerateTool(ctx) {
           cardsTruncated, memoriesTruncated, failed: [], orphaned: [], renamed: [],
           attempts: attemptsUsed, retried,
           ...(citationDriftCount > 0 ? { citationDrift: citationDriftCount } : {}),
-          hint: themeHint || freshnessHint || 'No pages generated.',
+          hint: noCardsHint || themeHint || freshnessHint || 'No pages generated.',
         }
       }
 
@@ -741,7 +739,7 @@ export function repowikiGenerateTool(ctx) {
         retried,
         ...(citationDriftCount > 0 ? { citationDrift: citationDriftCount } : {}),
         ...(citationCoverage && citationCoverage.total > 0 ? { citationCoverage } : {}),
-        ...(themeHint || freshnessHint ? { hint: themeHint || freshnessHint } : {}),
+        ...(noCardsHint || themeHint || freshnessHint ? { hint: noCardsHint || themeHint || freshnessHint } : {}),
         ...(aborted ? { aborted: true } : {}),
       }
       }

@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.322.0] - 2026-12-01
+
+### Changed
+
+- **The deterministic architecture page is now generated even without
+  knowledge cards**: `repowiki-generate` used to return early with
+  `No knowledge cards found …` before reaching the page pipeline, so a newly
+  indexed repository had an empty wiki — not even the zero-model architecture
+  overview, which only depends on index facts (layers, cycles, PageRank,
+  baseline). The card gate is now a hint, not a short-circuit: with
+  `granularity: 'module'` (or a theme run whose synthesis is empty) the
+  architecture page is still written, and the card hint takes precedence over
+  the theme-empty hint so users are guided to `repowiki-extract` first. Also
+  verified end-to-end: this repository's own assets now include a verifiable
+  architecture page (33 citations, all tracked, `verify:wiki` strict PASS).
+
 ## [0.321.0] - 2026-12-01
 
 ### Added
