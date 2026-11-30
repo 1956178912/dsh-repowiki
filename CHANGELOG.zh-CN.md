@@ -3,6 +3,16 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.325.0] - 2026-12-01
+
+- **技术栈检测器表驱动重构**（纯重构，行为零变化）：detectStack 已膨胀为 29 分支
+  else-if 分发器（圈复杂度 130，自索引热点之一），现改为 STACK_DETECTORS 表
+  （match + run）驱动 30 个导出的 detectXxxManifest 纯函数，detectStack 仅保留
+  遍历、首匹配 break（等价原 else-if 语义）与技术去重。
+- 等价性经 differential 验证：24 份覆盖全部检测器的合成清单 + 4 份真实语料清单
+  下新旧输出逐字节一致；自索引重建统计不变（152 文件/418 边/285 unresolved），
+  无 parser bump。stack.js 高复杂度函数 1→0（文件内最高 21）、全仓 140→139。
+
 ## [0.324.0] - 2026-12-01
 
 - **修复符号块范围吞掉文件后半的真实缺陷**（跨语言精度）：findBlockEnd 此前朴素计数花括号——

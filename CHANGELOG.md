@@ -5,6 +5,25 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.325.0] - 2026-12-01
+
+### Changed
+
+- **Stack detector refactor (pure refactor, zero behaviour change)**:
+  `detectStack` had grown into a 29-branch `else if` dispatcher (cyclomatic
+  complexity 130, one of the self-index hotspots). It is now driven by a
+  `STACK_DETECTORS` table of `{match, run}` pairs over 30 exported
+  `detectXxxManifest(info, path, text)` pure functions; `detectStack` itself
+  keeps only traversal, first-match `break` (equivalent to the else-if chain)
+  and technology dedup. Equivalence was proven differentially: 24 synthetic
+  manifests covering every detector plus 4 real corpus manifests
+  (AITester/skillspector/self) produce byte-identical output (technologies,
+  dependency counts, project name) against the previous implementation, and
+  the rebuilt self-index statistics are unchanged (152 files / 418 edges /
+  285 unresolved). `src/stack.js` high-complexity functions 1 → 0
+  (max now 21); repository-wide 140 → 139 and the architecture baseline was
+  re-tightened accordingly. No index content change, no parser bump.
+
 ## [0.324.0] - 2026-12-01
 
 ### Fixed

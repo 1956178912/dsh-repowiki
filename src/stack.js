@@ -1263,281 +1263,597 @@ function cmakeProjectName(text) {
  * @param {Record<string, string>} manifests - 相对路径 → 清单文件文本。
  * @returns {StackInfo} 识别结果。
  */
+/**
+ * 技术栈检测：package.json（npm 依赖、项目元数据）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectNpmManifest(info, path, text) {
+    let pkg
+    try { pkg = JSON.parse(text) } catch { return }
+    if (typeof pkg !== 'object' || pkg === null) return
+    if (typeof pkg.name === 'string') info.projectName = pkg.name
+    if (typeof pkg.version === 'string') info.projectVersion = pkg.version
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies }
+    info.dependencyCounts.npm = Object.keys(deps).length
+    info.technologies.push(...npmTechnologies(deps, path))
+}
+
+/**
+ * 技术栈检测：requirements.txt（pip 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectPipManifest(info, path, text) {
+    const lines = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))
+    info.dependencyCounts.pip = lines.length
+    info.technologies.push(...pipTechnologies(lines, path))
+}
+
+/**
+ * 技术栈检测：go.mod（Go module 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectGoManifest(info, path, text) {
+    const modules = goRequires(text)
+    info.dependencyCounts.go = modules.length
+    for (const mod of modules) {
+      const name = GO_TECH[mod]
+      if (name) info.technologies.push({ name, ecosystem: 'go', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：Cargo.toml（crate 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectCargoManifest(info, path, text) {
+    const deps = cargoDeps(text)
+    info.dependencyCounts.cargo = deps.length
+    for (const dep of deps) {
+      const name = CARGO_TECH[dep.name]
+      if (name) info.technologies.push({ name, ecosystem: 'cargo', source: path, version: dep.version })
+    }
+}
+
+/**
+ * 技术栈检测：composer.json（PHP 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectComposerManifest(info, path, text) {
+    let pkg
+    try { pkg = JSON.parse(text) } catch { return }
+    if (typeof pkg !== 'object' || pkg === null) return
+    if (typeof pkg.name === 'string') info.projectName = info.projectName ?? pkg.name
+    const deps = { ...pkg.require, ...pkg['require-dev'] }
+    info.dependencyCounts.composer = Object.keys(deps).length
+    for (const [dep, version] of Object.entries(deps)) {
+      if (dep === 'php') continue
+      const display = COMPOSER_TECH[dep]
+        ?? COMPOSER_PREFIX_TECH.find(([prefix]) => dep.startsWith(prefix))?.[1]
+      if (display) {
+        info.technologies.push({
+          name: display,
+          ecosystem: 'composer',
+          source: path,
+          ...(typeof version === 'string' ? { version } : {}),
+        })
+      }
+    }
+}
+
+/**
+ * 技术栈检测：pom.xml（Maven 依赖与项目名）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectMavenManifest(info, path, text) {
+    const deps = pomDependencies(text)
+    info.dependencyCounts.maven = deps.length
+    if (!info.projectName) info.projectName = pomProjectName(text)
+    for (const dep of deps) {
+      const name = jvmTechName(dep)
+      if (name) info.technologies.push({ name, ecosystem: 'jvm', source: path, version: dep.version })
+    }
+}
+
+/**
+ * 技术栈检测：build.gradle / build.gradle.kts（Gradle 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectGradleManifest(info, path, text) {
+    const deps = gradleDependencies(text)
+    info.dependencyCounts.gradle = deps.length
+    if (!info.projectName) {
+      info.projectName = /rootProject\.name\s*=\s*['"]([^'"]+)['"]/.exec(text)?.[1]
+    }
+    for (const dep of deps) {
+      const name = jvmTechName(dep)
+      if (name) info.technologies.push({ name, ecosystem: 'jvm', source: path, version: dep.version })
+    }
+}
+
+/**
+ * 技术栈检测：Gemfile（bundler 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectBundlerManifest(info, path, text) {
+    const deps = bundlerDeps(text)
+    info.dependencyCounts.bundler = deps.length
+    for (const dep of deps) {
+      const name = BUNDLER_TECH[dep.name]
+      if (name) info.technologies.push({ name, ecosystem: 'bundler', source: path, version: dep.version })
+    }
+}
+
+/**
+ * 技术栈检测：Package.swift（SwiftPM 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectSwiftpmManifest(info, path, text) {
+    const deps = swiftPackageDeps(text)
+    info.dependencyCounts.swiftpm = deps.length
+    if (!info.projectName) info.projectName = /name:\s*"([^"]+)"/.exec(text)?.[1]
+    for (const dep of deps) {
+      const name = SWIFT_TECH[dep.name]
+      if (name) info.technologies.push({ name, ecosystem: 'swiftpm', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：*.podspec / *.podspec.json（CocoaPods 元数据与依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectCocoapodsPodspecManifest(info, path, text) {
+    const pod = path.endsWith('.podspec.json') ? podspecJsonInfo(text) : podspecInfo(text)
+    info.dependencyCounts.cocoapods = (info.dependencyCounts.cocoapods ?? 0) + pod.dependencies.length
+    if (!info.projectName && pod.name) info.projectName = pod.name
+    if (!info.projectVersion && pod.version) info.projectVersion = pod.version
+    for (const dep of pod.dependencies) {
+      const name = iosTechName(dep.name)
+      if (name) {
+        info.technologies.push({
+          name,
+          ecosystem: 'cocoapods',
+          source: path,
+          ...(dep.version ? { version: dep.version } : {}),
+        })
+      }
+    }
+}
+
+/**
+ * 技术栈检测：Podfile（CocoaPods 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectCocoapodsPodfileManifest(info, path, text) {
+    const deps = podfileDeps(text)
+    info.dependencyCounts.cocoapods = (info.dependencyCounts.cocoapods ?? 0) + deps.length
+    for (const dep of deps) {
+      const name = iosTechName(dep.name)
+      if (name) {
+        info.technologies.push({
+          name,
+          ecosystem: 'cocoapods',
+          source: path,
+          ...(dep.version ? { version: dep.version } : {}),
+        })
+      }
+    }
+}
+
+/**
+ * 技术栈检测：Cartfile / Cartfile.private（Carthage 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectCarthageManifest(info, path, text) {
+    const deps = cartfileDeps(text)
+    info.dependencyCounts.carthage = (info.dependencyCounts.carthage ?? 0) + deps.length
+    for (const dep of deps) {
+      const name = iosTechName(dep.name)
+      if (name) {
+        info.technologies.push({
+          name,
+          ecosystem: 'carthage',
+          source: path,
+          ...(dep.version ? { version: dep.version } : {}),
+        })
+      }
+    }
+}
+
+/**
+ * 技术栈检测：build.sbt（sbt 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectSbtManifest(info, path, text) {
+    const deps = sbtDependencies(text)
+    info.dependencyCounts.sbt = deps.length
+    if (!info.projectName) info.projectName = /name\s*:=\s*"([^"]+)"/.exec(text)?.[1]
+    for (const dep of deps) {
+      const name = sbtTechName(dep)
+      if (name) info.technologies.push({ name, ecosystem: 'sbt', source: path, version: dep.version })
+    }
+}
+
+/**
+ * 技术栈检测：pubspec.yaml（Flutter/Dart pub 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectPubManifest(info, path, text) {
+    const deps = pubspecDependencies(text)
+    info.dependencyCounts.pub = (info.dependencyCounts.pub ?? 0) + deps.length
+    if (path === 'pubspec.yaml' && !info.projectName) info.projectName = pubspecName(text)
+    for (const dep of deps) {
+      const name = PUB_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'pub', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：project.godot（引擎版本）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectGodotManifest(info, path, text) {
+    // Godot 项目：INI 风格的 config/name；引擎版本在 config/features 首项
+    const name = /^config\/name\s*=\s*"([^"]*)"/m.exec(text)?.[1]
+    const engine = /^config\/features=PackedStringArray\("([^"]+)"/m.exec(text)?.[1]
+    if (name && !info.projectName) info.projectName = name
+    info.technologies.push({
+      name: 'Godot',
+      ecosystem: 'godot',
+      source: path,
+      ...(engine ? { version: engine } : {}),
+    })
+}
+
+/**
+ * 技术栈检测：mix.exs（Elixir 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectMixManifest(info, path, text) {
+    const deps = mixDependencies(text)
+    // umbrella：根清单通常只管 app，依赖分布在各 app 的 mix.exs
+    info.dependencyCounts.mix = (info.dependencyCounts.mix ?? 0) + deps.length
+    if (path === 'mix.exs' && !info.projectName) info.projectName = mixAppName(text)
+    for (const dep of deps) {
+      const name = MIX_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'mix', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：build.zig.zon（Zig 依赖计数）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectZigManifest(info, path, text) {
+    const zon = zigZonInfo(text)
+    // monorepo：根清单管项目元数据，子包清单只在依赖计数上累加；
+    // zon 的依赖键是用户自定义别名，不做技术名映射以避免误判
+    info.dependencyCounts.zig = (info.dependencyCounts.zig ?? 0) + zon.dependencies.length
+    if (path === 'build.zig.zon' && !info.projectName && zon.name) info.projectName = zon.name
+    if (path === 'build.zig.zon' && !info.projectVersion && zon.version) info.projectVersion = zon.version
+}
+
+/**
+ * 技术栈检测：gleam.toml（Gleam 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectGleamManifest(info, path, text) {
+    const gleam = gleamTomlInfo(text)
+    // monorepo：根清单管项目元数据，子包清单合并依赖计数/技术栈
+    info.dependencyCounts.gleam = (info.dependencyCounts.gleam ?? 0) + gleam.dependencies.length
+    if (path === 'gleam.toml' && !info.projectName && gleam.name) info.projectName = gleam.name
+    if (path === 'gleam.toml' && !info.projectVersion && gleam.version) info.projectVersion = gleam.version
+    for (const dep of gleam.dependencies) {
+      const name = GLEAM_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'gleam', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：DESCRIPTION（R 包依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectRManifest(info, path, text) {
+    const r = rDescriptionInfo(text)
+    info.dependencyCounts.r = r.dependencies.length
+    if (!info.projectName && r.name) info.projectName = r.name
+    if (!info.projectVersion && r.version) info.projectVersion = r.version
+    for (const dep of r.dependencies) {
+      const name = R_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'r', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：Project.toml（Julia 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectJuliaManifest(info, path, text) {
+    const julia = juliaProjectInfo(text)
+    info.dependencyCounts.julia = julia.dependencies.length
+    if (!info.projectName && julia.name) info.projectName = julia.name
+    if (!info.projectVersion && julia.version) info.projectVersion = julia.version
+    for (const dep of julia.dependencies) {
+      const name = JULIA_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'julia', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：*.nimble（Nim 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectNimManifest(info, path, text) {
+    const nimble = nimbleInfo(path, text)
+    info.dependencyCounts.nim = (info.dependencyCounts.nim ?? 0) + nimble.dependencies.length
+    if (!info.projectName && nimble.name) info.projectName = nimble.name
+    if (!info.projectVersion && nimble.version) info.projectVersion = nimble.version
+    for (const dep of nimble.dependencies) {
+      const name = NIM_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'nim', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：dune-project（OCaml dune 元数据）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectDuneManifest(info, path, text) {
+    const dune = duneProjectInfo(text)
+    if (!info.projectName && dune.name) info.projectName = dune.name
+    if (!info.projectVersion && dune.version) info.projectVersion = dune.version
+}
+
+/**
+ * 技术栈检测：*.opam（OCaml opam 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectOpamManifest(info, path, text) {
+    const opam = opamInfo(path, text)
+    info.dependencyCounts.ocaml = (info.dependencyCounts.ocaml ?? 0) + opam.dependencies.length
+    if (!info.projectName && opam.name) info.projectName = opam.name
+    if (!info.projectVersion && opam.version) info.projectVersion = opam.version
+    for (const dep of opam.dependencies) {
+      const name = OCAML_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'opam', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：*.cabal（Haskell cabal 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectCabalManifest(info, path, text) {
+    const cabal = cabalInfo(text)
+    // monorepo：根清单（顶层 *.cabal）管元数据，子包清单只累加依赖/技术
+    info.dependencyCounts.haskell = (info.dependencyCounts.haskell ?? 0) + cabal.dependencies.length
+    if (!path.includes('/')) {
+      if (!info.projectName && cabal.name) info.projectName = cabal.name
+      if (!info.projectVersion && cabal.version) info.projectVersion = cabal.version
+    }
+    for (const dep of cabal.dependencies) {
+      const name = HASKELL_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'cabal', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：rebar.config（Erlang rebar 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectRebarManifest(info, path, text) {
+    const deps = rebarDependencies(text)
+    info.dependencyCounts.erlang = (info.dependencyCounts.erlang ?? 0) + deps.length
+    for (const dep of deps) {
+      const name = ERLANG_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'rebar', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：foundry.toml（Foundry 工具链）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} _text - 清单文本（未使用，保持检测器签名一致）。
+ * @returns {void}
+ */
+function detectFoundryManifest(info, path, _text) {
+    // Foundry 清单只表明工具链（依赖在 lib/ 子模块，不在清单内）
+    info.technologies.push({ name: 'Foundry', ecosystem: 'foundry', source: path })
+}
+
+/**
+ * 技术栈检测：deps.edn（Clojure CLI 依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectClojureDepsManifest(info, path, text) {
+    const deps = depsEdnDependencies(text)
+    info.dependencyCounts.clojure = (info.dependencyCounts.clojure ?? 0) + deps.length
+    for (const dep of deps) {
+      const name = CLOJURE_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'clojure', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：.terraform.lock.hcl（Terraform lock 里的 provider）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectTerraformManifest(info, path, text) {
+    const providers = terraformLockProviders(text)
+    info.dependencyCounts.terraform = providers.length
+    for (const provider of providers) {
+      const name = TERRAFORM_TECH[provider]
+      if (name) info.technologies.push({ name, ecosystem: 'terraform', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：project.clj（Leiningen 项目与依赖）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectClojureProjectManifest(info, path, text) {
+    const proj = projectCljInfo(text)
+    info.dependencyCounts.clojure = (info.dependencyCounts.clojure ?? 0) + proj.dependencies.length
+    if (!info.projectName && proj.name) info.projectName = proj.name
+    if (!info.projectVersion && proj.version) info.projectVersion = proj.version
+    for (const dep of proj.dependencies) {
+      const name = CLOJURE_TECH[dep]
+      if (name) info.technologies.push({ name, ecosystem: 'clojure', source: path })
+    }
+}
+
+/**
+ * 技术栈检测：CMakeLists.txt（CMake 包依赖与项目名）。
+ * @param {StackInfo} info - 就地更新的识别结果。
+ * @param {string} path - 清单相对路径。
+ * @param {string} text - 清单文本。
+ * @returns {void}
+ */
+function detectCmakeManifest(info, path, text) {
+    const packages = cmakePackages(text)
+    // 根清单 + 嵌套子项目清单：依赖按出现次数累加，技术名在末尾统一去重
+    info.dependencyCounts.cmake = (info.dependencyCounts.cmake ?? 0) + packages.length
+    if (path === 'CMakeLists.txt' && !info.projectName) info.projectName = cmakeProjectName(text)
+    for (const pkg of packages) {
+      const name = CMAKE_TECH[pkg]
+      if (name) info.technologies.push({ name, ecosystem: 'cmake', source: path })
+    }
+}
+
+/**
+ * 各包管理器清单的技术栈检测器（表驱动分发）。
+ * 每项 {match, run}：路径互斥（清单文件只命中一个），run 就地更新 info。
+ */
+const STACK_DETECTORS = [
+  { match: p => p === 'package.json', run: detectNpmManifest },
+  { match: p => p === 'requirements.txt', run: detectPipManifest },
+  { match: p => p === 'go.mod', run: detectGoManifest },
+  { match: p => p === 'Cargo.toml', run: detectCargoManifest },
+  { match: p => p === 'composer.json', run: detectComposerManifest },
+  { match: p => p === 'pom.xml', run: detectMavenManifest },
+  { match: p => p === 'build.gradle' || p === 'build.gradle.kts', run: detectGradleManifest },
+  { match: p => p === 'Gemfile', run: detectBundlerManifest },
+  { match: p => p === 'Package.swift', run: detectSwiftpmManifest },
+  { match: p => p.endsWith('.podspec') || p.endsWith('.podspec.json'), run: detectCocoapodsPodspecManifest },
+  { match: p => p === 'Podfile' || p.endsWith('/Podfile'), run: detectCocoapodsPodfileManifest },
+  { match: p => p === 'Cartfile' || p === 'Cartfile.private' || p.endsWith('/Cartfile') || p.endsWith('/Cartfile.private'), run: detectCarthageManifest },
+  { match: p => p === 'build.sbt', run: detectSbtManifest },
+  { match: p => p === 'pubspec.yaml' || p.endsWith('/pubspec.yaml'), run: detectPubManifest },
+  { match: p => p === 'project.godot', run: detectGodotManifest },
+  { match: p => p === 'mix.exs' || p.endsWith('/mix.exs'), run: detectMixManifest },
+  { match: p => p === 'build.zig.zon' || p.endsWith('/build.zig.zon'), run: detectZigManifest },
+  { match: p => p === 'gleam.toml' || p.endsWith('/gleam.toml'), run: detectGleamManifest },
+  { match: p => p === 'DESCRIPTION', run: detectRManifest },
+  { match: p => p === 'Project.toml', run: detectJuliaManifest },
+  { match: p => p.endsWith('.nimble'), run: detectNimManifest },
+  { match: p => p === 'dune-project', run: detectDuneManifest },
+  { match: p => p.endsWith('.opam'), run: detectOpamManifest },
+  { match: p => p.endsWith('.cabal'), run: detectCabalManifest },
+  { match: p => p === 'rebar.config' || p.endsWith('/rebar.config'), run: detectRebarManifest },
+  { match: p => p === 'foundry.toml', run: detectFoundryManifest },
+  { match: p => p === 'deps.edn', run: detectClojureDepsManifest },
+  { match: p => p === '.terraform.lock.hcl', run: detectTerraformManifest },
+  { match: p => p === 'project.clj', run: detectClojureProjectManifest },
+  { match: p => p === 'CMakeLists.txt' || p.endsWith('/CMakeLists.txt'), run: detectCmakeManifest },
+]
+
+/**
+ * 识别技术栈（纯函数入口）。
+ * @param {Record<string, string>} manifests - 相对路径 → 清单文件文本。
+ * @returns {StackInfo} 识别结果。
+ */
 export function detectStack(manifests) {
   /** @type {StackInfo} */
   const info = { technologies: [], dependencyCounts: {} }
   for (const [path, text] of Object.entries(manifests)) {
-    if (path === 'package.json') {
-      let pkg
-      try { pkg = JSON.parse(text) } catch { continue }
-      if (typeof pkg !== 'object' || pkg === null) continue
-      if (typeof pkg.name === 'string') info.projectName = pkg.name
-      if (typeof pkg.version === 'string') info.projectVersion = pkg.version
-      const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies }
-      info.dependencyCounts.npm = Object.keys(deps).length
-      info.technologies.push(...npmTechnologies(deps, path))
-    } else if (path === 'requirements.txt') {
-      const lines = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))
-      info.dependencyCounts.pip = lines.length
-      info.technologies.push(...pipTechnologies(lines, path))
-    } else if (path === 'go.mod') {
-      const modules = goRequires(text)
-      info.dependencyCounts.go = modules.length
-      for (const mod of modules) {
-        const name = GO_TECH[mod]
-        if (name) info.technologies.push({ name, ecosystem: 'go', source: path })
-      }
-    } else if (path === 'Cargo.toml') {
-      const deps = cargoDeps(text)
-      info.dependencyCounts.cargo = deps.length
-      for (const dep of deps) {
-        const name = CARGO_TECH[dep.name]
-        if (name) info.technologies.push({ name, ecosystem: 'cargo', source: path, version: dep.version })
-      }
-    } else if (path === 'composer.json') {
-      let pkg
-      try { pkg = JSON.parse(text) } catch { continue }
-      if (typeof pkg !== 'object' || pkg === null) continue
-      if (typeof pkg.name === 'string') info.projectName = info.projectName ?? pkg.name
-      const deps = { ...pkg.require, ...pkg['require-dev'] }
-      info.dependencyCounts.composer = Object.keys(deps).length
-      for (const [dep, version] of Object.entries(deps)) {
-        if (dep === 'php') continue
-        const display = COMPOSER_TECH[dep]
-          ?? COMPOSER_PREFIX_TECH.find(([prefix]) => dep.startsWith(prefix))?.[1]
-        if (display) {
-          info.technologies.push({
-            name: display,
-            ecosystem: 'composer',
-            source: path,
-            ...(typeof version === 'string' ? { version } : {}),
-          })
-        }
-      }
-    } else if (path === 'pom.xml') {
-      const deps = pomDependencies(text)
-      info.dependencyCounts.maven = deps.length
-      if (!info.projectName) info.projectName = pomProjectName(text)
-      for (const dep of deps) {
-        const name = jvmTechName(dep)
-        if (name) info.technologies.push({ name, ecosystem: 'jvm', source: path, version: dep.version })
-      }
-    } else if (path === 'build.gradle' || path === 'build.gradle.kts') {
-      const deps = gradleDependencies(text)
-      info.dependencyCounts.gradle = deps.length
-      if (!info.projectName) {
-        info.projectName = /rootProject\.name\s*=\s*['"]([^'"]+)['"]/.exec(text)?.[1]
-      }
-      for (const dep of deps) {
-        const name = jvmTechName(dep)
-        if (name) info.technologies.push({ name, ecosystem: 'jvm', source: path, version: dep.version })
-      }
-    } else if (path === 'Gemfile') {
-      const deps = bundlerDeps(text)
-      info.dependencyCounts.bundler = deps.length
-      for (const dep of deps) {
-        const name = BUNDLER_TECH[dep.name]
-        if (name) info.technologies.push({ name, ecosystem: 'bundler', source: path, version: dep.version })
-      }
-    } else if (path === 'Package.swift') {
-      const deps = swiftPackageDeps(text)
-      info.dependencyCounts.swiftpm = deps.length
-      if (!info.projectName) info.projectName = /name:\s*"([^"]+)"/.exec(text)?.[1]
-      for (const dep of deps) {
-        const name = SWIFT_TECH[dep.name]
-        if (name) info.technologies.push({ name, ecosystem: 'swiftpm', source: path })
-      }
-    } else if (path.endsWith('.podspec') || path.endsWith('.podspec.json')) {
-      const pod = path.endsWith('.podspec.json') ? podspecJsonInfo(text) : podspecInfo(text)
-      info.dependencyCounts.cocoapods = (info.dependencyCounts.cocoapods ?? 0) + pod.dependencies.length
-      if (!info.projectName && pod.name) info.projectName = pod.name
-      if (!info.projectVersion && pod.version) info.projectVersion = pod.version
-      for (const dep of pod.dependencies) {
-        const name = iosTechName(dep.name)
-        if (name) {
-          info.technologies.push({
-            name,
-            ecosystem: 'cocoapods',
-            source: path,
-            ...(dep.version ? { version: dep.version } : {}),
-          })
-        }
-      }
-    } else if (path === 'Podfile' || path.endsWith('/Podfile')) {
-      const deps = podfileDeps(text)
-      info.dependencyCounts.cocoapods = (info.dependencyCounts.cocoapods ?? 0) + deps.length
-      for (const dep of deps) {
-        const name = iosTechName(dep.name)
-        if (name) {
-          info.technologies.push({
-            name,
-            ecosystem: 'cocoapods',
-            source: path,
-            ...(dep.version ? { version: dep.version } : {}),
-          })
-        }
-      }
-    } else if (path === 'Cartfile' || path === 'Cartfile.private'
-      || path.endsWith('/Cartfile') || path.endsWith('/Cartfile.private')) {
-      const deps = cartfileDeps(text)
-      info.dependencyCounts.carthage = (info.dependencyCounts.carthage ?? 0) + deps.length
-      for (const dep of deps) {
-        const name = iosTechName(dep.name)
-        if (name) {
-          info.technologies.push({
-            name,
-            ecosystem: 'carthage',
-            source: path,
-            ...(dep.version ? { version: dep.version } : {}),
-          })
-        }
-      }
-    } else if (path === 'build.sbt') {
-      const deps = sbtDependencies(text)
-      info.dependencyCounts.sbt = deps.length
-      if (!info.projectName) info.projectName = /name\s*:=\s*"([^"]+)"/.exec(text)?.[1]
-      for (const dep of deps) {
-        const name = sbtTechName(dep)
-        if (name) info.technologies.push({ name, ecosystem: 'sbt', source: path, version: dep.version })
-      }
-    } else if (path === 'pubspec.yaml' || path.endsWith('/pubspec.yaml')) {
-      const deps = pubspecDependencies(text)
-      info.dependencyCounts.pub = (info.dependencyCounts.pub ?? 0) + deps.length
-      if (path === 'pubspec.yaml' && !info.projectName) info.projectName = pubspecName(text)
-      for (const dep of deps) {
-        const name = PUB_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'pub', source: path })
-      }
-    } else if (path === 'project.godot') {
-      // Godot 项目：INI 风格的 config/name；引擎版本在 config/features 首项
-      const name = /^config\/name\s*=\s*"([^"]*)"/m.exec(text)?.[1]
-      const engine = /^config\/features=PackedStringArray\("([^"]+)"/m.exec(text)?.[1]
-      if (name && !info.projectName) info.projectName = name
-      info.technologies.push({
-        name: 'Godot',
-        ecosystem: 'godot',
-        source: path,
-        ...(engine ? { version: engine } : {}),
-      })
-    } else if (path === 'mix.exs' || path.endsWith('/mix.exs')) {
-      const deps = mixDependencies(text)
-      // umbrella：根清单通常只管 app，依赖分布在各 app 的 mix.exs
-      info.dependencyCounts.mix = (info.dependencyCounts.mix ?? 0) + deps.length
-      if (path === 'mix.exs' && !info.projectName) info.projectName = mixAppName(text)
-      for (const dep of deps) {
-        const name = MIX_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'mix', source: path })
-      }
-    } else if (path === 'build.zig.zon' || path.endsWith('/build.zig.zon')) {
-      const zon = zigZonInfo(text)
-      // monorepo：根清单管项目元数据，子包清单只在依赖计数上累加；
-      // zon 的依赖键是用户自定义别名，不做技术名映射以避免误判
-      info.dependencyCounts.zig = (info.dependencyCounts.zig ?? 0) + zon.dependencies.length
-      if (path === 'build.zig.zon' && !info.projectName && zon.name) info.projectName = zon.name
-      if (path === 'build.zig.zon' && !info.projectVersion && zon.version) info.projectVersion = zon.version
-    } else if (path === 'gleam.toml' || path.endsWith('/gleam.toml')) {
-      const gleam = gleamTomlInfo(text)
-      // monorepo：根清单管项目元数据，子包清单合并依赖计数/技术栈
-      info.dependencyCounts.gleam = (info.dependencyCounts.gleam ?? 0) + gleam.dependencies.length
-      if (path === 'gleam.toml' && !info.projectName && gleam.name) info.projectName = gleam.name
-      if (path === 'gleam.toml' && !info.projectVersion && gleam.version) info.projectVersion = gleam.version
-      for (const dep of gleam.dependencies) {
-        const name = GLEAM_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'gleam', source: path })
-      }
-    } else if (path === 'DESCRIPTION') {
-      const r = rDescriptionInfo(text)
-      info.dependencyCounts.r = r.dependencies.length
-      if (!info.projectName && r.name) info.projectName = r.name
-      if (!info.projectVersion && r.version) info.projectVersion = r.version
-      for (const dep of r.dependencies) {
-        const name = R_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'r', source: path })
-      }
-    } else if (path === 'Project.toml') {
-      const julia = juliaProjectInfo(text)
-      info.dependencyCounts.julia = julia.dependencies.length
-      if (!info.projectName && julia.name) info.projectName = julia.name
-      if (!info.projectVersion && julia.version) info.projectVersion = julia.version
-      for (const dep of julia.dependencies) {
-        const name = JULIA_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'julia', source: path })
-      }
-    } else if (path.endsWith('.nimble')) {
-      const nimble = nimbleInfo(path, text)
-      info.dependencyCounts.nim = (info.dependencyCounts.nim ?? 0) + nimble.dependencies.length
-      if (!info.projectName && nimble.name) info.projectName = nimble.name
-      if (!info.projectVersion && nimble.version) info.projectVersion = nimble.version
-      for (const dep of nimble.dependencies) {
-        const name = NIM_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'nim', source: path })
-      }
-    } else if (path === 'dune-project') {
-      const dune = duneProjectInfo(text)
-      if (!info.projectName && dune.name) info.projectName = dune.name
-      if (!info.projectVersion && dune.version) info.projectVersion = dune.version
-    } else if (path.endsWith('.opam')) {
-      const opam = opamInfo(path, text)
-      info.dependencyCounts.ocaml = (info.dependencyCounts.ocaml ?? 0) + opam.dependencies.length
-      if (!info.projectName && opam.name) info.projectName = opam.name
-      if (!info.projectVersion && opam.version) info.projectVersion = opam.version
-      for (const dep of opam.dependencies) {
-        const name = OCAML_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'opam', source: path })
-      }
-    } else if (path.endsWith('.cabal')) {
-      const cabal = cabalInfo(text)
-      // monorepo：根清单（顶层 *.cabal）管元数据，子包清单只累加依赖/技术
-      info.dependencyCounts.haskell = (info.dependencyCounts.haskell ?? 0) + cabal.dependencies.length
-      if (!path.includes('/')) {
-        if (!info.projectName && cabal.name) info.projectName = cabal.name
-        if (!info.projectVersion && cabal.version) info.projectVersion = cabal.version
-      }
-      for (const dep of cabal.dependencies) {
-        const name = HASKELL_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'cabal', source: path })
-      }
-    } else if (path === 'rebar.config' || path.endsWith('/rebar.config')) {
-      const deps = rebarDependencies(text)
-      info.dependencyCounts.erlang = (info.dependencyCounts.erlang ?? 0) + deps.length
-      for (const dep of deps) {
-        const name = ERLANG_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'rebar', source: path })
-      }
-    } else if (path === 'foundry.toml') {
-      // Foundry 清单只表明工具链（依赖在 lib/ 子模块，不在清单内）
-      info.technologies.push({ name: 'Foundry', ecosystem: 'foundry', source: path })
-    } else if (path === 'deps.edn') {
-      const deps = depsEdnDependencies(text)
-      info.dependencyCounts.clojure = (info.dependencyCounts.clojure ?? 0) + deps.length
-      for (const dep of deps) {
-        const name = CLOJURE_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'clojure', source: path })
-      }
-    } else if (path === '.terraform.lock.hcl') {
-      const providers = terraformLockProviders(text)
-      info.dependencyCounts.terraform = providers.length
-      for (const provider of providers) {
-        const name = TERRAFORM_TECH[provider]
-        if (name) info.technologies.push({ name, ecosystem: 'terraform', source: path })
-      }
-    } else if (path === 'project.clj') {
-      const proj = projectCljInfo(text)
-      info.dependencyCounts.clojure = (info.dependencyCounts.clojure ?? 0) + proj.dependencies.length
-      if (!info.projectName && proj.name) info.projectName = proj.name
-      if (!info.projectVersion && proj.version) info.projectVersion = proj.version
-      for (const dep of proj.dependencies) {
-        const name = CLOJURE_TECH[dep]
-        if (name) info.technologies.push({ name, ecosystem: 'clojure', source: path })
-      }
-    } else if (path === 'CMakeLists.txt' || path.endsWith('/CMakeLists.txt')) {
-      const packages = cmakePackages(text)
-      // 根清单 + 嵌套子项目清单：依赖按出现次数累加，技术名在末尾统一去重
-      info.dependencyCounts.cmake = (info.dependencyCounts.cmake ?? 0) + packages.length
-      if (path === 'CMakeLists.txt' && !info.projectName) info.projectName = cmakeProjectName(text)
-      for (const pkg of packages) {
-        const name = CMAKE_TECH[pkg]
-        if (name) info.technologies.push({ name, ecosystem: 'cmake', source: path })
+    for (const detector of STACK_DETECTORS) {
+      if (detector.match(path)) {
+        detector.run(info, path, text)
+        break
       }
     }
     // pyproject.toml：依赖段形态多样，当前只计入元数据，不做技术映射

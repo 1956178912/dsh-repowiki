@@ -1536,7 +1536,7 @@ test('Markdown 渲染：分隔线与引用块', async () => {
 })
 
 test('快捷键：cards 页按 / 聚焦搜索框，输入控件内不拦截', async () => {
-  const hooks = await mountReadyPage()
+  await mountReadyPage()
   await flush()
   let prevented = false
   dispatchDocEvent('keydown', {
