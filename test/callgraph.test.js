@@ -1086,6 +1086,58 @@ test('buildCallEdges：Python 标准库类型构造归入 external', () => {
   assert.equal(unresolved, 0)
 })
 
+test('buildCallEdges：pytest.mark 家族归入 external，仓库同名 mark 符号优先', () => {
+  // knownNames 是全仓库口径（与既有"仓库同名符号始终优先"一致）：只要
+  // 仓库任何一处定义了 mark 符号，mark.X() 就保持 unresolved 不假装覆盖
+  const clean = [{
+    path: 'test_a.py',
+    lang: 'python',
+    symbols: [{ name: 'test_alpha', kind: 'function', line: 2, endLine: 4 }],
+    callSites: [
+      { name: 'skipif', line: 1, owner: null, receiver: 'mark' },
+      { name: 'xfail', line: 2, owner: 'test_alpha', receiver: 'mark' },
+    ],
+  }]
+  const cleanResult = buildCallEdges(clean)
+  assert.equal(cleanResult.external, 2, 'mark.skipif/xfail 是 pytest MarkGenerator 的框架 API')
+  assert.equal(cleanResult.unresolved, 0)
+
+  const withMark = [...clean, {
+    path: 'test_b.py',
+    lang: 'python',
+    symbols: [
+      { name: 'mark', kind: 'function', line: 1, endLine: 2 },
+      { name: 'test_beta', kind: 'function', line: 3, endLine: 5 },
+    ],
+    callSites: [
+      { name: 'skipif', line: 4, owner: 'test_beta', receiver: 'mark' },
+    ],
+  }]
+  const withMarkResult = buildCallEdges(withMark)
+  assert.equal(withMarkResult.external, 0, '仓库内存在 mark 同名符号时不再判外部')
+  assert.equal(withMarkResult.unresolved, 3, '同名符号优先，三者全部保守保留为召回缺口')
+})
+
+test('buildCallEdges：pydantic 模型族归入 external，receiver 非仓库类则保守保留', () => {
+  const files = [{
+    path: 'runner.py',
+    lang: 'python',
+    symbols: [
+      { name: 'GapFillResult', kind: 'class', line: 5, endLine: 12 },
+      { name: 'load', kind: 'function', line: 1, endLine: 4 },
+    ],
+    callSites: [
+      { name: 'model_validate', line: 2, owner: 'load', receiver: 'GapFillResult' },
+      { name: 'model_dump', line: 3, owner: 'load', receiver: 'GapFillResult' },
+      // receiver 不是仓库符号：无法证明是 pydantic 模型，保持 unresolved
+      { name: 'model_validate', line: 4, owner: 'load', receiver: 'data' },
+    ],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 2, '仓库类的 model_validate/model_dump 继承自外部 BaseModel')
+  assert.equal(unresolved, 1, 'receiver 非仓库类时不判外部（可能是真实召回缺口）')
+})
+
 test('buildCallEdges：本地 class 与内置类型同名时不误标 external，且构造归因到类', () => {
   const files = [
     {

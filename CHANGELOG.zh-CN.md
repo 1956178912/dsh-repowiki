@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.306.0] - 2026-11-30
+
+- **pytest MarkGenerator 与 pydantic 模型族从 callsUnresolved 分流**：`pytest.mark.skipif(...)`
+  /`pytest.mark.xfail(...)` 与自定义 mark 的 receiver 是 `mark`（pytest 的 MarkGenerator），
+  仓库内无绑定证据，此前一直留在 `callsUnresolved`。isExternalCall 现在把框架属性生成器
+  的成员调用判 external（仓库内有同名 mark 符号时不判，保持"仓库同名符号优先"——此时
+  调用仍是真实召回缺口）。同理 receiver 是仓库内类、方法名属于 pydantic.BaseModel 的
+  `X.model_validate(...)`/`model_dump(...)` 判 external（方法继承自外部基类）；receiver
+  非仓库符号时保持 unresolved 不掩盖真实缺口。
+- AITester unresolved 581→557（external 41,415→41,439）；skillspector 261→231
+  （7,989→8,019）；两库 skipif/xfail 从未解析榜单消失，skillspector 剩余 3 个
+  model_validate 的 receiver 是 `self._schema`（非符号），按设计保留。
+- 解析器 v49（schema 仍 v9）：仅 external/unresolved 归因变化，callSites 负载不变，
+  stats.callsExternal/callsUnresolved 变化，需重建索引。
+
 ## [0.305.0] - 2026-11-30
 
 - **修复文档漂移（P0）**：三处版本/计数快照腐烂——两份 README 声称 535 用例（实际

@@ -186,6 +186,26 @@ const PYTHON_BUILTIN_METHODS = new Set([
 ])
 
 /**
+ * 框架属性生成器：receiver 是框架运行期提供的对象（不是导入的模块），
+ * 其成员调用属于框架 API。`mark` 即 pytest 的 `MarkGenerator`——
+ * `pytest.mark.skipif(...)`/`pytest.mark.custom(...)` 都不是仓库定义。
+ * 与模块表不同：这类名字常被普通变量使用，必须仓库内无同名符号
+ * （knownNames 优先）才判外部。
+ */
+const FRAMEWORK_PROPERTY_RECEIVERS = new Set(['mark'])
+
+/**
+ * pydantic BaseModel 的模型族方法。receiver 是仓库内类（knownNames 命中）
+ * 且方法名属于该族、仓库内又没有同名方法定义（knownNames 已经优先拦截）
+ * 时，方法只能继承自外部基类 pydantic.BaseModel，计 external 而不是
+ * 召回缺口。
+ */
+const PYDANTIC_MODEL_METHODS = new Set([
+  'model_validate', 'model_validate_json', 'model_dump', 'model_dump_json',
+  'model_json_schema', 'model_construct', 'model_copy', 'model_fields',
+])
+
+/**
  * Python 标准库类型/异常构造器：与内置方法同样只在无同名仓库符号时归入
  * external。类名守卫必须覆盖 class 等非 callable 符号，否则本地定义的
  * `class Path` 会被误判为外部 API。
@@ -927,8 +947,10 @@ function narrowByParent(candidates, site, inheritance) {
 
 /**
  * 判断一个没有本仓库定义的调用点是否属于已知外部 API。
- * 保守：只有命中明确的模块对象、全局函数或在无定义时命中内置原型方法名
- * 才算外部；Python 另按语言匹配内置函数与标准库/fixture receiver，其余仍
+ * 保守：只有命中明确的模块对象、框架属性生成器（pytest `mark`，仓库内
+ * 无同名符号时）、全局函数或在无定义时命中内置原型方法名才算外部；
+ * pydantic 模型族（receiver 是仓库内类、方法名属于 BaseModel）也计外部；
+ * Python 另按语言匹配内置函数与标准库/fixture receiver，其余仍
  * 计入 unresolved（真正的召回缺口，不假装覆盖）。
  * @param {{name:string, receiver?:string}} site - 调用点。
  * @param {string} [lang] - 语言 id；python 时启用 Python 白名单。
@@ -941,9 +963,15 @@ export function isExternalCall(site, lang = '', knownNames) {
   if (knownNames && knownNames.has(site.name)) return false
   if (lang === 'python') {
     if (receiver && PYTHON_MODULE_RECEIVERS.has(receiver)) return true
+    // 框架属性生成器（pytest.mark 等）：仓库内无同名 receiver 符号才判
+    if (receiver && FRAMEWORK_PROPERTY_RECEIVERS.has(receiver)
+        && !(knownNames && knownNames.has(receiver))) return true
     if (!receiver && (PYTHON_BUILTINS.has(site.name) || PYTHON_STDLIB_TYPES.has(site.name))) return true
     // 内置方法既可能带 receiver（lines.append）也可能 bare（导入的 patch）
     if (PYTHON_BUILTIN_METHODS.has(site.name)) return true
+    // pydantic 模型族：receiver 是仓库内类、方法继承自外部 BaseModel
+    if (receiver && PYDANTIC_MODEL_METHODS.has(site.name)
+        && knownNames && knownNames.has(receiver)) return true
   }
   if (receiver && EXTERNAL_RECEIVERS.has(receiver)) return true
   if (!receiver && EXTERNAL_GLOBALS.has(site.name)) return true

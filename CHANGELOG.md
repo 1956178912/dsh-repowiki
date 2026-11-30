@@ -5,6 +5,42 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.306.0] - 2026-11-30
+
+### Added
+
+- **pytest MarkGenerator and pydantic model families split out of `callsUnresolved`**:
+  `pytest.mark.skipif(...)`/`pytest.mark.xfail(...)`/custom marks had receiver
+  `mark` with no repository binding evidence, so they sat in `callsUnresolved`
+  even though `mark` is pytest's MarkGenerator and can never resolve to a
+  repository definition. `isExternalCall` now classifies a framework property
+  generator's member calls as external when the repository has no same-named
+  symbol (keeping the "repository names win" precedence — e.g. a repository
+  with its own `mark` function keeps the calls as genuine unresolved).
+  Likewise `GapFillResult.model_validate(data)` / `model_dump(...)` where the
+  receiver is a repository class and the method name belongs to
+  `pydantic.BaseModel` now classify as external (the method is inherited from
+  the external base); receivers that are not repository symbols stay
+  unresolved so real recall gaps are not masked.
+
+### Changed
+
+- Parser v49 (schema stays v9): only the external/unresolved attribution of
+  existing call sites changes; `callSites` payloads are unchanged, but
+  `stats.callsExternal` / `stats.callsUnresolved` shift, so existing indexes
+  need a rebuild.
+
+### Measured
+
+| Corpus | `callsUnresolved` | `callsExternal` |
+|---|---|---|
+| AITester | 581 → 557 | 41,415 → 41,439 |
+| skillspector | 261 → 231 | 7,989 → 8,019 |
+
+`skipif`/`xfail` leave both corpora's unresolved top-N; the 3 remaining
+skillspector `model_validate` sites have non-symbol receivers (`self._schema`)
+and stay unresolved by design.
+
 ## [0.305.0] - 2026-11-30
 
 ### Fixed
