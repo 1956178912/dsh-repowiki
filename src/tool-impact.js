@@ -19,6 +19,7 @@ import {
   MAX_IMPACT_DEPTH, MAX_IMPACT_ENTRIES, MAX_IMPACT_CYCLES, MAX_IMPACT_CYCLE_FILES, MAX_IMPACT_DOCS,
   MAX_CALL_IMPACT_ENTRIES,
 } from './impact.js'
+import { callCyclesContaining, MAX_CALL_INSIGHT_CYCLES } from './call-insights.js'
 import {
   findSymbolUsages, usageImporters, selectUsageFiles,
   MAX_USAGE_ENTRIES, MAX_USAGES_PER_SYMBOL, MAX_USAGE_FILES, MAX_LIBRARY_FILES,
@@ -211,6 +212,40 @@ export function repowikiImpactTool(ctx) {
             },
           },
           callImpactTruncated: { type: 'boolean', description: `True when more than ${MAX_CALL_IMPACT_ENTRIES} call sites target the changed symbols.` },
+          callCycles: {
+            type: 'array',
+            description: `Function-level mutually recursive cycle groups that contain at least one changed symbol (symbol scope only, bounded list of ${MAX_CALL_INSIGHT_CYCLES}); each row carries a representative cycle path.`,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                size: { type: 'integer', description: 'Exact number of functions in the group.' },
+                members: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+                    required: ['path', 'symbol'],
+                  },
+                },
+                membersTruncated: { type: 'boolean' },
+                path: {
+                  type: 'array',
+                  description: 'Deterministic representative cycle; first and last entries are the same function.',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+                    required: ['path', 'symbol'],
+                  },
+                },
+              },
+              required: ['size', 'members', 'membersTruncated', 'path'],
+            },
+          },
+          callCyclesTotal: { type: 'integer', description: 'Exact number of cycle groups containing changed symbols.' },
+          callCyclesTruncated: { type: 'boolean' },
           conservativeImpactedTotal: { type: 'integer', description: 'Unfiltered file-level impact total, retained as an upper bound in symbol scope.' },
           usages: {
             type: 'array',
@@ -440,6 +475,14 @@ export function repowikiImpactTool(ctx) {
           }
           if (callImpact.length > 8) lines.push(`… ${callImpact.length - 8} more call site(s) omitted`)
           if (value.callImpactTruncated) lines.push(`… call evidence capped at ${MAX_CALL_IMPACT_ENTRIES}`)
+          for (const group of (value.callCycles ?? []).slice(0, 3)) {
+            // 代表回路超长时模块只给成员，不再硬凑一条读不完的路径
+            const route = group.path.length > 0
+              ? group.path.map(step => `${step.symbol}${step.path ? ` (${step.path})` : ''}`).join(' → ')
+              : group.members.map(step => `${step.symbol}${step.path ? ` (${step.path})` : ''}`).join(', ')
+            lines.push(`- call cycle (${group.size} function(s)): ${route}${group.path.length === 0 ? ' (route omitted: cycle larger than display cap)' : ''}`)
+          }
+          if ((value.callCyclesTotal ?? 0) > 3) lines.push(`… ${value.callCyclesTotal - 3} more call cycle(s) containing changed symbol(s)`)
           const usages = value.usages ?? []
           if (usages.length > 0) {
             lines.push('Usage evidence (lexical occurrences, not resolved call sites):')
@@ -696,9 +739,14 @@ export function repowikiImpactTool(ctx) {
         limit: MAX_IMPACT_CYCLES, filesPerCycle: MAX_IMPACT_CYCLE_FILES,
       })
       const hubs = hubsForChanged(index.edges ?? [], match.matched)
+      // 函数级调用环：只对符号作用域计算，判定"变更符号是否落在互相调用环内"
+      const callCycles = scope === 'symbol' && includeCallGraph
+        ? callCyclesContaining(index.calls ?? [], symbolChanges.resolved)
+        : { groups: [], total: 0, truncated: false }
       const risk = assessRisk({
         direct: impact.direct, total: impact.total, cycles: cycleResult.cycles.length, hubs,
         callSites: includeCallGraph ? (symbolImpact?.callImpact.length ?? 0) : 0,
+        callCycle: callCycles.total,
       })
       // 架构上下文：改动落在哪个声明层、受影响的层分布、跨层边与热点函数
       const { plan } = await readPlan(fs, root)
@@ -762,6 +810,9 @@ export function repowikiImpactTool(ctx) {
           symbolReferences: symbolImpact?.references ?? [],
           callImpact: symbolImpact?.callImpact ?? [],
           callImpactTruncated: symbolImpact?.callImpactTruncated ?? false,
+          callCycles: callCycles.groups,
+          callCyclesTotal: callCycles.total,
+          callCyclesTruncated: callCycles.truncated,
           conservativeImpactedTotal: fileImpact.total,
           usages,
           usagesScanned,

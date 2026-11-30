@@ -29,6 +29,7 @@ import { evaluateLayers } from './layers.js'
 import { findDuplicates, MAX_DUPLICATE_FILES } from './duplicates.js'
 import { computeComplexity } from './complexity.js'
 import { findUnresolvedImports, MAX_UNRESOLVED_DETAILS } from './unresolved.js'
+import { analyzeCallGraph } from './call-insights.js'
 import {
   architectureFactsSnapshot, normalizeBaseline, compareArchitecture,
   MAX_BASELINE_CYCLES, MAX_BASELINE_UNRESOLVED,
@@ -192,6 +193,20 @@ function formatCycles(cycles) {
 }
 
 /**
+ * 渲染一个调用环分组的代表回路；回路超长被模块省略时退回成员列表。
+ * @param {{size:number, path:Array<{path:string, symbol:string}>,
+ *   members:Array<{path:string, symbol:string}>}} group - 环分组。
+ * @returns {string} 可读回路或成员摘要。
+ */
+function routeOfCycle(group) {
+  if (Array.isArray(group.path) && group.path.length > 0) {
+    return group.path.map(step => step.symbol).join(' → ')
+  }
+  const members = Array.isArray(group.members) ? group.members : []
+  return `${group.size} function(s): ${members.map(step => step.symbol).join(', ')}${group.size > members.length ? ', …' : ''}`
+}
+
+/**
  * 渲染行号越界摘要：示例页面 + 首个越界引用 + 未检查数量。
  * @param {{total:number, unchecked:number, truncated:boolean,
  *   pages:Array<{title:string, issues:Array<{path:string,start:number,end:number,lines:number}>}>}} info
@@ -352,6 +367,84 @@ export function repowikiStatusTool(ctx) {
                   truncated: { type: 'boolean', description: 'The global call-edge budget was reached.' },
                 },
                 required: ['available', 'calls', 'external', 'ambiguous', 'unresolved', 'truncated'],
+              },
+              callInsights: {
+                type: 'object',
+                additionalProperties: false,
+                description: 'Deterministic function-level call insights computed on demand from index.calls (no index change): call hubs (functions with 2+ calling functions) and mutually recursive cycle groups (SCC size 2+). available=false means the index has no calls array. Counts are exact; displayed lists are bounded and flagged.',
+                properties: {
+                  available: { type: 'boolean' },
+                  functions: { type: 'integer', description: 'Function/method symbols appearing in the call array (callers and callees).' },
+                  hubs: {
+                    type: 'array',
+                    description: 'Most-called functions, sorted by distinct caller functions then call sites.',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        path: { type: 'string' },
+                        symbol: { type: 'string' },
+                        callers: { type: 'integer', description: 'Distinct calling functions.' },
+                        callSites: { type: 'integer', description: 'Resolved call sites, including module top level.' },
+                        sampleCallers: { type: 'array', items: { type: 'string' }, description: 'Bounded path#symbol samples.' },
+                      },
+                      required: ['path', 'symbol', 'callers', 'callSites', 'sampleCallers'],
+                    },
+                  },
+                  hubsTruncated: { type: 'boolean' },
+                  cycles: {
+                    type: 'array',
+                    description: 'Mutually recursive function groups (strongly connected components of size 2+); each row carries a deterministic representative cycle path.',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        size: { type: 'integer', description: 'Exact number of functions in the group.' },
+                        members: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            additionalProperties: false,
+                            properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+                            required: ['path', 'symbol'],
+                          },
+                        },
+                        membersTruncated: { type: 'boolean' },
+                        path: {
+                          type: 'array',
+                          description: 'Shortest deterministic cycle from the lexicographically smallest member; first and last entries are the same function.',
+                          items: {
+                            type: 'object',
+                            additionalProperties: false,
+                            properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+                            required: ['path', 'symbol'],
+                          },
+                        },
+                      },
+                      required: ['size', 'members', 'membersTruncated', 'path'],
+                    },
+                  },
+                  cyclesTruncated: { type: 'boolean' },
+                  cycleTotal: { type: 'integer', description: 'Exact number of cycle groups (not capped by the display limit).' },
+                  recursive: {
+                    type: 'array',
+                    description: 'Self-recursive functions (a direct self call), listed separately from cycle groups.',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        path: { type: 'string' },
+                        symbol: { type: 'string' },
+                        callSites: { type: 'integer' },
+                      },
+                      required: ['path', 'symbol', 'callSites'],
+                    },
+                  },
+                  recursiveTotal: { type: 'integer' },
+                  recursiveTruncated: { type: 'boolean' },
+                  moduleCallSites: { type: 'integer', description: 'Call sites at module top level; counted but not cycle members.' },
+                },
+                required: ['available'],
               },
               generatedAt: { type: 'string' },
             },
@@ -985,6 +1078,11 @@ export function repowikiStatusTool(ctx) {
               ? `${value.index.callGraph.calls} call(s), ${value.index.callGraph.external} external, ${value.index.callGraph.ambiguous} ambiguous, ${value.index.callGraph.unresolved} unresolved${value.index.callGraph.truncated ? ' (truncated)' : ''}`
               : 'not available in this index (rebuild to populate)'}`]
             : []),
+          ...(value.index.exists && value.index.callInsights?.available
+            ? [`Call insights: ${value.index.callInsights.hubs.length > 0
+              ? `${value.index.callInsights.hubs.length} hub(s) — e.g. ${value.index.callInsights.hubs[0].symbol} ← ${value.index.callInsights.hubs[0].callers} caller(s)`
+              : 'no multi-caller function'}${value.index.callInsights.hubsTruncated ? ' (more)' : ''}; ${value.index.callInsights.cycleTotal} call cycle(s)${value.index.callInsights.cyclesTruncated ? ' (more)' : ''}${value.index.callInsights.cycleTotal > 0 && value.index.callInsights.cycles.length > 0 ? ` — e.g. ${routeOfCycle(value.index.callInsights.cycles[0])}` : ''}; ${value.index.callInsights.recursiveTotal} recursive${value.index.callInsights.recursiveTruncated ? ' (more)' : ''}`]
+            : []),
           `Cards: ${value.cards.count} (stale ${value.cards.stale}, orphaned ${value.cards.orphaned})`,
           `Wiki: ${value.wiki.count} page(s), manifest ${value.wiki.manifest ? 'present' : 'missing'}, stale ${value.wiki.stale}${value.wiki.staleReasons ? ` (${value.wiki.staleReasons.join(', ')})` : ''}, failed ${value.wiki.failed}, missing ${value.wiki.missing}, invalid ${value.wiki.invalid}, duplicate ${value.wiki.duplicate}, orphaned ${value.wiki.orphaned}`,
           ...(value.brokenCitations
@@ -1476,6 +1574,25 @@ export function repowikiStatusTool(ctx) {
             unresolved: index?.stats?.callsUnresolved ?? 0,
             truncated: index?.stats?.callsTruncated === true,
           },
+          // 调用图洞察：从已有 calls 数组按需计算（不改索引结构），有界输出
+          callInsights: Number.isInteger(index?.stats?.calls)
+            ? (() => {
+              const insights = analyzeCallGraph(index?.calls ?? [])
+              return {
+                available: true,
+                functions: insights.functions,
+                hubs: insights.hubs,
+                hubsTruncated: insights.hubsTruncated,
+                cycles: insights.cycles,
+                cyclesTruncated: insights.cyclesTruncated,
+                cycleTotal: insights.cycleTotal,
+                recursive: insights.recursive,
+                recursiveTotal: insights.recursiveTotal,
+                recursiveTruncated: insights.recursiveTruncated,
+                moduleCallSites: insights.moduleCallSites,
+              }
+            })()
+            : { available: false },
           generatedAt: typeof index?.generatedAt === 'string' ? index.generatedAt : '',
         },
         ...(git ? { git } : {}),

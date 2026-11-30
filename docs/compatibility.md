@@ -217,3 +217,4 @@ accept 与 entry 不产符号；记录变体部与 `declare` 块的复杂嵌套�
 4. 会话内最小冒烟：`repowiki-index` → `repowiki-cards` → `repowiki-status`
 5. GUI 冒烟：面板分组/分页/排序/Wiki 清单/目录锚点/深色模式
 6. 调用覆盖冒烟：`repowiki-status` 的 `index.callGraph`/`Call graph:` 行与面板统计行应在有统计时显示归因/外部/歧义/未解析/截断，旧索引显示"不可用"而非 0 全覆盖（v0.289.0）
+7. 调用洞察冒烟：`repowiki-status` 的 `index.callInsights`/`Call insights:` 行应给出中枢数、调用环数与递归数（旧索引 `available:false` 而非"0 个环"）；`repowiki-impact` 对落在函数级回路的符号应列出环成员并附 `function-level call cycle` 风险因子（v0.295.0）

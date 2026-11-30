@@ -492,13 +492,22 @@ test('buildImportBindings：具名导入与本地别名登记，再导出/通配
     { from: 'b.js', to: 'barrel.js', kind: 'export-from', symbols: ['foo'], aliases: [{ from: 'foo', to: 'hidden' }] },
     { from: 'c.js', to: 'x.js', kind: 'import', symbols: ['*'] },
   ])
-  assert.deepEqual([...bindings.get('b.js').keys()].sort(), ['bar', 'foo'])
+  assert.deepEqual([...bindings.get('b.js').keys()].sort(), ['bar'], '`foo as bar` 只登记本地名 bar，原名 foo 不在作用域内')
   assert.deepEqual([...bindings.get('b.js').get('bar').paths], ['a.js'])
   assert.deepEqual([...bindings.get('b.js').get('bar').names], ['foo'])
   assert.equal(bindings.has('c.js'), false, '通配符导入没有本地绑定名')
 })
 
-test('buildCallEdges：导入别名按原始名与来源文件收窄歧义调用', () => {
+test('buildImportBindings：未改名的同批导入仍登记原名', () => {
+  const bindings = buildImportBindings([
+    { from: 'b.js', to: 'a.js', kind: 'import', symbols: ['keep', 'renamed'], aliases: [{ from: 'renamed', to: 'alias' }] },
+  ])
+  assert.deepEqual([...bindings.get('b.js').keys()].sort(), ['alias', 'keep'], '同一批导入里未改名的名字照常绑定')
+  assert.deepEqual([...bindings.get('b.js').get('keep').names], ['keep'])
+  assert.deepEqual([...bindings.get('b.js').get('alias').names], ['renamed'])
+})
+
+test('buildCallEdges：别名导入只归因本地名，原名调用不借道来源文件', () => {
   const shared = path => ({ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true, path })
   const files = [
     { path: 'a.js', symbols: [shared('a.js')], callSites: [] },
@@ -518,13 +527,34 @@ test('buildCallEdges：导入别名按原始名与来源文件收窄歧义调用
   const { calls, ambiguous } = buildCallEdges(files, edges)
   assert.deepEqual(calls, [
     { from: 'b.js', fromSymbol: 'run', line: 2, to: 'a.js', toSymbol: 'shared' },
-    { from: 'b.js', fromSymbol: 'run', line: 3, to: 'a.js', toSymbol: 'shared' },
-  ], '本地别名 bar() 与原名 shared() 都归因到被导入的定义')
-  assert.equal(ambiguous, 0)
+  ], '本地别名 bar() 归因；原名 shared() 在 b.js 不在作用域，不建边')
+  assert.equal(ambiguous, 1, 'shared() 两个同名定义，保持歧义')
   const withoutImports = buildCallEdges(files)
   assert.deepEqual(withoutImports.calls, [], '没有导入证据时保持歧义')
   assert.equal(withoutImports.ambiguous, 1, 'shared() 两个同名定义仍歧义')
   assert.equal(withoutImports.unresolved, 1, 'bar() 没有同名定义，计入未解析')
+})
+
+test('buildCallEdges：别名导入不把同一个调用凭空判成歧义', () => {
+  const shared = path => ({ name: 'shared', kind: 'function', line: 1, endLine: 2, exported: true, path })
+  const files = [
+    { path: 'core.js', symbols: [shared('core.js')], callSites: [] },
+    { path: 'decoy.js', symbols: [shared('decoy.js')], callSites: [] },
+    {
+      path: 'use.js',
+      symbols: [{ name: 'one', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'again', line: 2, owner: 'one', receiver: '' }],
+    },
+  ]
+  const edges = [
+    { from: 'use.js', to: 'core.js', kind: 'import', symbols: ['shared'], aliases: [{ from: 'shared', to: 'again' }] },
+    { from: 'use.js', to: 'decoy.js', kind: 'import', symbols: ['shared'], aliases: [{ from: 'shared', to: 'decoyAgain' }] },
+  ]
+  const { calls, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'use.js', fromSymbol: 'one', line: 2, to: 'core.js', toSymbol: 'shared' },
+  ], 'again() 只绑定 core.js，不被第二个别名导入拖成歧义')
+  assert.equal(ambiguous, 0)
 })
 
 test('buildCallEdges：receiver 类型按导入类定义文件收窄同名方法', () => {

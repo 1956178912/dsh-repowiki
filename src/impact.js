@@ -574,14 +574,16 @@ export function affectedDocs({ changed = [], cardsMap = new Map(), digests = new
  * 计分因子全部显式列出，便于调用方复核：
  * 直接依赖方每个 +4（上限 40）；已解析调用点每两个 +1（上限 15）；
  * 传递依赖方每个 +1（上限 20）；相关循环组每组 +15（上限 30）；
+ * 变更符号落在函数级互相调用环里每组 +10（上限 20）；
  * 最高 fan-in ≥10 再 +10、≥5 再 +5。
  * 总分 0–100：≥70 critical，≥40 high，≥15 moderate，否则 low。
  * @param {{direct:number, total:number, cycles:number, hubs:Array<{path:string,dependents:number}>,
- *   callSites?:number}} input - 影响面事实（callSites 为调用图直接证据数）。
+ *   callSites?:number, callCycle?:number}} input - 影响面事实（callSites 为调用图
+ *   直接证据数；callCycle 为包含变更符号的函数级调用环组数）。
  * @returns {{score:number, level:'low'|'moderate'|'high'|'critical', factors:string[]}}
  *   风险分、等级与计分因子。
  */
-export function assessRisk({ direct = 0, total = 0, cycles = 0, hubs = [], callSites = 0 }) {
+export function assessRisk({ direct = 0, total = 0, cycles = 0, hubs = [], callSites = 0, callCycle = 0 }) {
   const factors = []
   let score = 0
   if (direct > 0) {
@@ -604,6 +606,12 @@ export function assessRisk({ direct = 0, total = 0, cycles = 0, hubs = [], callS
     const points = Math.min(30, cycles * 15)
     score += points
     factors.push(`${cycles} cycle group(s) touched (+${points})`)
+  }
+  if (callCycle > 0) {
+    // 函数级互相调用环：改动会改变环内其他函数的调用行为，验证成本更高
+    const points = Math.min(20, callCycle * 10)
+    score += points
+    factors.push(`${callCycle} function-level call cycle(s) contain changed symbol(s) (+${points})`)
   }
   const topHub = hubs[0]?.dependents ?? 0
   if (topHub >= 5) {

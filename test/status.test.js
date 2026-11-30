@@ -868,3 +868,48 @@ test('repowiki-status：坏基线 JSON 与不支持的版本都报告不可用',
   assert.ok(outdated.warnings.some(w => /schemaVersion/.test(w)))
   assert.match(repowikiStatusTool(ctx).output.render({}, outdated)[0].text, /Arch baseline: unusable/)
 })
+
+test('repowiki-status：调用洞察暴露调用中枢、互相调用环与递归函数', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-status-insights-'))
+  nodefs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  nodefs.writeFileSync(path.join(dir, 'src/core.ts'), [
+    'export function ping() { pong() }',
+    'export function pong() { ping() }',
+    'export function rec() {',
+    '  rec()',
+    '}',
+    'export function shared() {}',
+  ].join('\n'))
+  nodefs.writeFileSync(path.join(dir, 'src/users.ts'), [
+    "import { shared } from './core'",
+    "import { shared as again } from './extra'",
+    'export function one() { shared() }',
+    'export function two() { shared() }',
+  ].join('\n'))
+  nodefs.writeFileSync(path.join(dir, 'src/extra.ts'), 'export function shared() {}\n')
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const out = await repowikiStatusTool(ctx).execute({ locale: 'zh' }, fakeExec)
+  assert.equal(out.index.callInsights.available, true)
+  assert.equal(out.index.callInsights.cycleTotal, 1, 'ping/pong 构成一个互相调用环')
+  assert.equal(out.index.callInsights.cycles[0].path.length, 3)
+  assert.equal(out.index.callInsights.recursiveTotal, 1, 'rec 的自调用单独统计')
+  assert.deepEqual(out.index.callInsights.recursive[0].symbol, 'rec')
+  assert.equal(out.index.callInsights.hubs[0].symbol, 'shared')
+  assert.equal(out.index.callInsights.hubs[0].callers, 2)
+  const rendered = repowikiStatusTool(ctx).output.render({}, out)[0].text
+  assert.match(rendered, /Call insights: 1 hub\(s\) — e\.g\. shared ← 2 caller\(s\)/)
+  assert.match(rendered, /1 call cycle\(s\) — e\.g\. ping → pong → ping/)
+  assert.match(rendered, /1 recursive/)
+})
+
+test('repowiki-status：旧索引无 calls 数组时调用洞察标记不可用', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-status-insights-legacy-'))
+  nodefs.mkdirSync(path.join(dir, '.dsh-repowiki'), { recursive: true })
+  nodefs.writeFileSync(path.join(dir, '.dsh-repowiki/index.json'), JSON.stringify({
+    schemaVersion: 8, parserVersion: 40, root: '.', files: [], edges: [], stats: { files: 0 },
+  }))
+  const out = await repowikiStatusTool(makeCtx(dir)).execute({ locale: 'zh' }, fakeExec)
+  assert.deepEqual(out.index.callInsights, { available: false }, '没有调用统计就不假装有洞察')
+  assert.doesNotMatch(repowikiStatusTool(makeCtx(dir)).output.render({}, out)[0].text, /Call insights:/)
+})

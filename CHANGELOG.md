@@ -5,6 +5,73 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.295.0] - 2026-11-30
+
+### Added
+
+- **Call-graph insights**: new `src/call-insights.js` turns the existing symbol
+  call graph into structural findings — shared hubs, mutually recursive
+  functions and self-recursive functions — without re-indexing, changing the
+  index schema or bumping the parser. Strongly connected components come from
+  an iterative Tarjan (explicit stack, no recursion limit); components of size
+  ≥2 are reported as call cycles, each with one deterministic representative
+  route (BFS from the lexicographically smallest member, depth cap 8, omitted
+  when even the shortest route is longer, so a 12-member cycle reports members
+  instead of an unreadable chain), never an attempt to enumerate every cycle.
+  Self-calls are reported separately as `recursive`, so a single function
+  calling itself is never called a "cycle".
+  Hubs need ≥2 distinct caller functions (one caller is an ordinary call); ties
+  sort by symbol key. Member/group lists are capped and explicitly marked
+  truncated while the counts stay exact. Module-level call sites (`fromSymbol`
+  empty) count toward `moduleCallSites` but are never cycle members — a module
+  is not a callable symbol.
+- **`repowiki-status` exposes the insights**: `index.callInsights` (with
+  `available: false` for indexes that predate `calls`, rather than a fake
+  "no cycles" answer) plus a `Call insights: N hub(s) — e.g. shared ← N
+  caller(s); N call cycle(s) — e.g. ping → pong → ping; N recursive` line.
+- **`repowiki-impact` discloses call cycles**: when a changed symbol belongs to
+  a function-level cycle, the report lists the cycle (members, representative
+  route) up to three groups and adds a risk factor
+  `N function-level call cycle(s) contain changed symbol(s)` (10 points per
+  group, capped at 20), because one edit propagates around the cycle.
+
+### Fixed
+
+- **Alias imports no longer bind the original name**: extraction records an
+  aliased import as `imported: ['shared'] + aliases: [{from:'shared',
+  to:'bar'}]` (identically in JS and Python), so `shared` is not in scope in
+  the importing file. `buildImportBindings` nevertheless registered both
+  `shared` and `bar`, which could attribute a call to a name the file never
+  imported, and — when the same file also aliased imports from another module —
+  fabricated a second target for one local name, turning a uniquely
+  attributable call into an `ambiguous` one. Only the alias is bound now;
+  un-renamed imports in the same statement still bind their original name.
+
+### Measured effect
+
+- Insight cost on real repositories (7-run minimum, `analyzeCallGraph` alone):
+  AITester 20,000 edges 20.2 ms, skillspector 4,673 edges 3.1 ms.
+- AITester: 8 call cycles (largest 12 members), 83 recursive functions, 3,147
+  module-level call sites, top hub `group` with 141 callers. skillspector: 4
+  cycles (largest 5), 18 recursive, 1,121 module-level, top hub
+  `run_static_patterns` with 93 callers. This repository: 0 cycles, 13
+  recursive.
+- The alias fix leaves real-repo call/ambiguity counts unchanged (skillspector
+  `calls` 4,673, `ambiguous` 632) — the defect was latent, firing only when the
+  importing file aliased the symbol from a single source and no local
+  definition of the original name existed. It is fixed at the source rather
+  than patched downstream.
+
+### Tests
+
+- 928 cases pass (LANG=en and zh): 12 new insight cases (hubs ordering and
+  threshold, cycle detection and truncation, representative route determinism,
+  recursion vs cycle, module-level exclusion, bounded options), 2 status cases
+  (insights exposed / unavailable on old indexes), 1 impact case (cycle
+  disclosure and risk factor), 3 callgraph cases (alias-only binding, mixed
+  batch, false-ambiguity regression); 2 existing assertions updated to the
+  corrected alias semantics.
+
 ## [0.294.0] - 2026-11-30
 
 ### Added

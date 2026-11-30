@@ -3,6 +3,40 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.295.0] - 2026-11-30
+
+- **调用图洞察**：新增 `src/call-insights.js`，把符号级调用图变成结构结论——
+  调用中枢（被多少函数共享）、互相调用环、自递归函数——不改索引结构、不重算
+  调用图、不动解析器版本（v41 不变），按需计算。强连通分量用迭代式 Tarjan
+  （显式栈，不受递归深度限制）；大小 ≥2 的分量报告为调用环，每个环给一条
+  确定性代表回路（从字典序最小成员 BFS，深度上限 8；最短回路本身超限时省略
+  路径、只报成员，不拼读不完的链路），不枚举全部回路。自调用
+  单独计为"递归"，不把单函数自调用说成"环"。中枢要求 ≥2 个 distinct 调用方
+  （单一调用方只是普通调用），同分按符号键稳定排序。成员/分组展示有上限并标注
+  truncated，计数保持精确；模块顶层调用点（`fromSymbol` 为空）只计入
+  `moduleCallSites`，不作为环成员。
+- **`repowiki-status` 披露洞察**：新增 `index.callInsights`（早于 `calls` 的旧索引
+  返回 `available:false`，不伪装成"没有环"），文本新增
+  `Call insights: N hub(s) — e.g. shared ← N caller(s); N call cycle(s) — e.g.
+  ping → pong → ping; N recursive` 行。
+- **`repowiki-impact` 披露调用环**：变更符号落在函数级环内时，报告最多 3 组环
+  （成员 + 代表回路），并加风险因子 `N function-level call cycle(s) contain
+  changed symbol(s)`（每组 +10，上限 20）——一次改动会沿环传导。
+- **修复别名导入覆盖原名**：提取层记录 `imported:['shared'] + aliases:[{from:
+  'shared',to:'bar'}]`（JS 与 Python 同形），`shared` 在导入文件里并不在作用域；
+  旧实现却同时绑定 `shared` 与 `bar`，既可能把"根本没导入"的调用归因过去，也会
+  在同一文件另有别名导入时为同一个本地名造出第二条目标路径，把可唯一归因的调用
+  判成歧义。现在只绑定别名，同一语句里未改名的导入照常绑定原名。
+- **实测**：洞察成本（7 次最小值）AITester 20,000 边 20.2ms、skillspector
+  4,673 边 3.1ms。AITester 8 个调用环（最大 12 成员）、83 个递归函数、3,147
+  个模块顶层调用点，最大中枢 `group`（141 个调用方）；skillspector 4 个环
+  （最大 5 成员）、18 个递归、最大中枢 `run_static_patterns`（93 个调用方）；
+  本仓库 0 环、13 个递归。别名修复不改变真实仓库计数（skillspector `calls`
+  4,673、`ambiguous` 632），缺陷是潜伏性的，修在源头而非下游打补丁。
+- **测试**：928 例通过（LANG=en 与 zh）；新增 12 例洞察、2 例 status 披露、
+  1 例 impact 环披露、3 例别名绑定（含"凭空歧义"回归）；2 例既有断言按修正后
+  语义更新。
+
 ## [0.294.0] - 2026-11-30
 
 - **构造调用归因**：没有任何函数/方法候选的裸 `Foo()`（含 JS `new Foo()`，

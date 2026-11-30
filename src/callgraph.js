@@ -532,10 +532,11 @@ export function buildImportBindings(edges, files = []) {
     const aliases = Array.isArray(edge.aliases) ? edge.aliases : []
     for (const name of Array.isArray(edge.symbols) ? edge.symbols : []) {
       if (typeof name !== 'string' || !name || name === '*' || name.startsWith('default:')) continue
-      add(name, name)
-      for (const alias of aliases) {
-        if (alias && alias.from === name) add(alias.to, name)
-      }
+      // `import { foo as bar }` 只把 bar 作为本地绑定：原名 foo 不是本文件可用名，
+      // 若一并登记会为 foo 造出第二条目标、把同一个调用判成歧义
+      const renamed = aliases.filter(alias => alias && alias.from === name)
+      if (renamed.length === 0) add(name, name)
+      for (const alias of renamed) add(alias.to, name)
     }
   }
   return bindings

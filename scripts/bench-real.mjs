@@ -13,6 +13,7 @@ import * as path from 'node:path'
 import { makeFakeFs } from '../test/fake-fs.mjs'
 import { buildIndex } from '../src/indexer.js'
 import { buildCallEdges } from '../src/callgraph.js'
+import { analyzeCallGraph } from '../src/call-insights.js'
 
 /** 单次基准的目录上限（防御误传整个文件系统根目录）。 */
 const MAX_DIRS = 20
@@ -40,6 +41,10 @@ async function benchmark(dir) {
   if (doc.stats.calls !== withInheritance.calls.length) {
     throw new Error(`index/callgraph drift: ${doc.stats.calls} → ${withInheritance.calls.length}`)
   }
+  // 洞察按需计算（与 repowiki-status 同一入口），不影响索引与调用图计数
+  const insights = analyzeCallGraph(doc.calls)
+  const topHub = insights.hubs[0]
+  const biggestCycle = insights.cycles.reduce((max, cycle) => (cycle.size > (max?.size ?? 0) ? cycle : max), null)
   const langs = Object.entries(doc.stats.languages ?? {})
     .sort((a, b) => b[1] - a[1])
     .slice(0, 5)
@@ -60,6 +65,11 @@ async function benchmark(dir) {
     noImportAmbiguous: noImports.ambiguous,
     noImportUnresolved: noImports.unresolved,
     inheritancePairs,
+    cycleTotal: insights.cycleTotal,
+    recursiveTotal: insights.recursiveTotal,
+    moduleSites: insights.moduleCallSites,
+    topHub: topHub ? `${topHub.symbol}(${topHub.callers})` : '',
+    biggestCycle: biggestCycle ? `${biggestCycle.size}x${(biggestCycle.path[0] ?? biggestCycle.members[0])?.symbol ?? ''}` : '',
     langs,
     ms,
   }
@@ -79,6 +89,11 @@ async function main() {
   console.log('|---|---|---|---|---|')
   for (const row of rows) {
     console.log(`| ${row.dir} | ${row.calls} | ${row.strippedCalls} | ${row.unresolved} | ${row.strippedUnresolved} |`)
+  }
+  console.log('\n| repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |')
+  console.log('|---|---|---|---|---|---|')
+  for (const row of rows) {
+    console.log(`| ${row.dir} | ${row.cycleTotal} | ${row.recursiveTotal} | ${row.moduleSites} | ${row.topHub} | ${row.biggestCycle} |`)
   }
   console.log('\n| repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |')
   console.log('|---|---|---|---|---|---|---|')

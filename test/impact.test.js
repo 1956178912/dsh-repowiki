@@ -627,3 +627,29 @@ test('impact：符号级工具经独立 calls 报告无 import 的调用方（�
   assert.ok(!off.impacted.some(item => item.path === 'd.ts'), '关闭后无 import 的调用方不再受影响')
   assert.ok(off.impacted.some(item => item.path === 'c.ts'), 'import 方仍正常报告')
 })
+
+test('repowiki-impact：变更符号落在函数级调用环时披露并提高风险', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-call-cycle-'))
+  nodefs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  nodefs.writeFileSync(path.join(dir, 'src/loop.ts'), [
+    'export function ping() {',
+    '  pong()',
+    '}',
+    'export function pong() {',
+    '  ping()',
+    '}',
+    'export function plain() {}',
+  ].join('\n'))
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const tool = repowikiImpactTool(ctx)
+  const inCycle = await tool.execute({ paths: ['src/loop.ts'], symbols: ['ping'] }, fakeExec)
+  assert.equal(inCycle.callCyclesTotal, 1, 'ping 落在 ping↔pong 的互相调用环内')
+  assert.equal(inCycle.callCycles[0].size, 2)
+  assert.ok(inCycle.risk.factors.some(f => /function-level call cycle/.test(f)), '风险因子点名调用环')
+  assert.match(tool.output.render({}, inCycle)[0].text, /call cycle \(2 function\(s\)\): ping \(src\/loop\.ts\) → pong \(src\/loop\.ts\) → ping/)
+  const outside = await tool.execute({ paths: ['src/loop.ts'], symbols: ['plain'] }, fakeExec)
+  assert.equal(outside.callCyclesTotal, 0, '环外函数不报告调用环')
+  assert.equal(outside.callCycles.length, 0)
+  assert.ok(!outside.risk.factors.some(f => /function-level call cycle/.test(f)))
+})
