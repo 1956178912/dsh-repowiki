@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.320.0（索引 schema v10，解析器 v57）
+- 版本：v0.324.0（索引 schema v10，解析器 v58）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -38,6 +38,7 @@
 | v0.312.0 | re.Match/Pattern 与框架方法族分流 | 441 | 6,523 | 182 | 556 |
 | v0.313.0 | importlib Loader 协议族分流 | 403 | 6,523 | 182 | 556 |
 | v0.320.0 | receiver 模块限定的构造归因 | 386 | 6,508 | 182 | 556 |
+| v0.324.0 | findBlockEnd 块闭合精度修复（max 复杂度 1469→176） | 386 | 6,508 | 182 | 556 |
 
 ## 当前合成基准
 
@@ -48,7 +49,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 57 | 23 | 86 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 58 | 22 | 86 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -99,8 +100,8 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 998 | 21734 | 4283 | 20000 | 41667 | 6508 | 386 | 140 | 1539 | python:954 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4601 | 8071 | 556 | 182 | 129 | 209 | python:179 shell:1 typescript:1 |
+| AITester | 998 | 21734 | 4283 | 20000 | 41667 | 6508 | 386 | 140 | 1493 | python:954 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4601 | 8071 | 556 | 182 | 129 | 208 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|

@@ -2796,3 +2796,55 @@ test('Objective-C：C 声明与 ObjC 合并，@class 前向声明不登记', () 
   assert.equal(byName.get('run').kind, 'method')
   assert.equal(byName.get('run').parent, 'Plain')
 })
+
+test('findBlockEnd：字符串/正则/模板里的括号不参与块配平', () => {
+  // 函数体内混入干扰形态，闭合行必须精确落在最后的 }
+  const code = [
+    'function tricky(lines) {',
+    "  const note = line.includes('{') ? 'brace' : ''",
+    '  const re = /^[a-z][^={]*\\\\{[^}]*\\\\}/',
+    '  const tpl = `^(?:class|function)\\\\s*${name}\\\\{`',
+    '  if (/[^\\\\s{]/.test(re)) {',
+    '    return 1',
+    '  }',
+    '  return 0',
+    '}',
+    'function next() { return 2 }',
+  ]
+  const syms = extractSymbols(code.join('\n'), 'javascript')
+  const trickySym = syms.find(s => s.name === 'tricky')
+  const nextSym = syms.find(s => s.name === 'next')
+  assert.equal(trickySym.endLine, 9, 'tricky 的块闭合在第 9 行而非文件末尾')
+  assert.equal(nextSym.line, 10)
+})
+
+test('findBlockEnd：单行与跨行 JSDoc 的类型括号不干扰', () => {
+  const code = [
+    'function withDocs(a) {',
+    '  /** 单行 JSDoc：@param {string} a */',
+    '  const x = 1',
+    '  /**',
+    '   * 跨行 JSDoc：@param {number} b',
+    '   * @returns {string} 结果',
+    '   */',
+    '  return String(x)',
+    '}',
+  ]
+  const syms = extractSymbols(code.join('\n'), 'javascript')
+  assert.equal(syms.find(s => s.name === 'withDocs').endLine, 9, '单行 JSDoc 不应触发假的跨行注释状态')
+})
+
+test('findBlockEnd：跨行模板字符串的括号被跳过', () => {
+  const code = [
+    'function withTemplate(name) {',
+    '  const made = build(`开头 ${name}',
+    '    中间行带 } 和 { 字面',
+    '    结尾`)',
+    '  return made',
+    '}',
+    'function after() { return 1 }',
+  ]
+  const syms = extractSymbols(code.join('\n'), 'javascript')
+  assert.equal(syms.find(s => s.name === 'withTemplate').endLine, 6, '跨行模板闭合后函数正常结束')
+  assert.equal(syms.find(s => s.name === 'after').line, 7)
+})

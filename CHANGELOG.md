@@ -5,6 +5,35 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.324.0] - 2026-12-01
+
+### Fixed
+
+- **Symbol block ranges no longer swallow the rest of the file** (a real
+  cross-language precision bug): `findBlockEnd` counted braces naively, so
+  string literals (`includes('{')`), JSDoc type tags (`@param {string}`),
+  regex character classes and escapes (`[^={]`, `\{`), and — the largest
+  contributor — single-line JSDocs (`/** … */` on one line, which silently
+  armed the multi-line block-comment state and skipped every following line
+  until the next `*/`) all inflated `endLine`. Template literals used by
+  `new RegExp(`…\{`)` in the Java/C# member matchers did the same. On this
+  repository self-index the effect was dramatic: `extractDart` was recorded
+  as 88–6796 (the whole file) and `maxComplexity` **1469 → 176**,
+  high-complexity functions 163 → 140 — the remaining hotspots (RepoWikiPage,
+  detectStack, buildIndex) are genuinely large functions rather than
+  measurement artifacts. All 164 inflated symbol ranges collapse to correct
+  boundaries.
+
+### Changed
+
+- Parser v58 (schema stays v10): `files[].symbols[].endLine` corrected;
+  existing indexes need a rebuild. Corpus call-graph counts are unchanged
+  (AITester 386 unresolved / 6,508 ambiguous, skillspector 182 / 556) — the
+  fix narrows to range precision, and the complexity signal it feeds.
+- `stripCommentsAndStrings`/`findBlockEnd` are exported for direct testing;
+  three regression tests cover string/regex braces, single- vs multi-line
+  JSDoc, and multi-line template literals.
+
 ## [0.323.0] - 2026-12-01
 
 ### Changed

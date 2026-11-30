@@ -39,24 +39,97 @@ const DART_KEYWORDS = new Set([
 ])
 
 /**
+ * 剥离一行内的注释、字符串/模板与正则字面量，只保留参与花括号配平的代码。
+ *
+ * findBlockEnd 与 dartBraceDelta 共用这一口径：`includes('{')` 这类
+ * 字符串里的括号、JSDoc `@param {string}` 里的类型括号、正则字符类
+ * 与转义里的 `[^={]`/`\{`、模板字符串里的 `\{`（RegExp 构造常用）
+ * 都不参与块配平。模板体内的花括号一律不计数（`${}` 插值不是块作用域）。
+ * 正则判定用经典启发式：`/` 前是单词字符或 `)`/`]` 视为除法，否则视为
+ * 正则起始——括号内除法是已知 edge；跨行状态由调用方（findBlockEnd）
+ * 经 blockComment/template 传入续接。
+ * @param {string} line - 源码行。
+ * @param {{blockComment?:boolean, template?:boolean}} [state] - 进入该行
+ *   前的跨行状态（上次返回值的续接）。
+ * @returns {{text:string, blockComment:boolean, template:boolean}} 剩余
+ *   代码与行末是否仍处于块注释/模板字符串中。
+ */
+export function stripCommentsAndStrings(line, state = {}) {
+  let out = ''
+  let quote = null
+  let escape = false
+  let mode = state.blockComment ? 'block'
+    : state.template ? 'template' : 'code'
+  let i = 0
+  while (i < line.length) {
+    const ch = line[i]
+    if (mode === 'block') {
+      const end = line.indexOf('*/', i)
+      if (end < 0) return { text: out, blockComment: true, template: false }
+      i = end + 2
+      mode = 'code'
+      continue
+    }
+    if (mode === 'template') {
+      // 模板体内字符（含 ${} 插值）不参与块配平
+      if (escape) escape = false
+      else if (ch === '\\') escape = true
+      else if (ch === '`') mode = 'code'
+      i++
+      continue
+    }
+    if (quote) {
+      if (escape) escape = false
+      else if (ch === '\\') escape = true
+      else if (ch === quote) quote = null
+      i++
+      continue
+    }
+    if (ch === '/' && line[i + 1] === '/') break
+    if (ch === '/' && line[i + 1] === '*') {
+      const close = line.indexOf('*/', i + 2)
+      if (close < 0) return { text: out, blockComment: true, template: false }
+      i = close + 2
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; i++; continue }
+    if (ch === '`') { mode = 'template'; i++; continue }
+    if (ch === '\\' && i + 1 < line.length) { i += 2; continue }
+    if (ch === '/') {
+      // 除法/正则判定：前一非空白字符是单词字符或 ) / ] 时为除法
+      let j = out.length
+      while (j > 0 && /\s/.test(out[j - 1])) j--
+      const prev = j > 0 ? out[j - 1] : ''
+      const isDivision = prev === ')' || prev === ']' || /[A-Za-z0-9_$]/.test(prev)
+      if (!isDivision) {
+        i++
+        let charClass = false
+        while (i < line.length) {
+          const rc = line[i]
+          if (rc === '\\') { i += 2; continue }
+          if (rc === '[') charClass = true
+          else if (rc === ']') charClass = false
+          else if (rc === '/' && !charClass) { i++; break }
+          i++
+        }
+        while (i < line.length && /[A-Za-z]/.test(line[i])) i++
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+  return { text: out, blockComment: false, template: mode === 'template' }
+}
+
+/**
  * 计算一行 Dart 的花括号增量（字符串/行注释感知；多行块注释不展开）。
  * @param {string} line - 源码行。
  * @returns {number} `{` 为正、`}` 为负的净值。
  */
 function dartBraceDelta(line) {
   let depth = 0
-  let quote = null
-  let escape = false
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]
-    if (quote) {
-      if (escape) escape = false
-      else if (ch === '\\') escape = true
-      else if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '/' && line[i + 1] === '/') break
-    if (ch === '"' || ch === "'") { quote = ch; continue }
+  for (const ch of stripCommentsAndStrings(line).text) {
     if (ch === '{') depth++
     else if (ch === '}') depth--
   }
@@ -242,14 +315,15 @@ function toLines(code) {
  * @param {number} startIdx - 块起始行索引（0-based，含 `{`）。
  * @returns {number} 块结束行（1-based）。
  */
-function findBlockEnd(lines, startIdx) {
+export function findBlockEnd(lines, startIdx) {
   let depth = 0
   let started = false
+  let state = {}
   for (let i = startIdx; i < lines.length; i++) {
-    const line = lines[i]
-    // 仅统计块内括号；粗略跳过行注释，避免注释中的括号干扰配平
-    const cleaned = line.replace(/\/\/.*$/, '')
-    for (const ch of cleaned) {
+    // 跨行块注释与模板字符串状态经 state 续接
+    const cleaned = stripCommentsAndStrings(lines[i], state)
+    state = { blockComment: cleaned.blockComment, template: cleaned.template }
+    for (const ch of cleaned.text) {
       if (ch === '{') { depth++; started = true }
       else if (ch === '}') { depth-- }
     }
