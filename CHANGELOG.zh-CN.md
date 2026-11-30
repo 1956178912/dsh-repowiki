@@ -3,6 +3,25 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.298.0] - 2026-11-30
+
+- **调用爆炸半径**：符号作用域（含调用图）新增 `callBlast {callers, sites,
+  samples, truncated}`——有多少个**不同的调用方函数**在调用变更符号，与"多少
+  个调用点"分开计数；模块顶层调用点计入 `sites` 不算 `callers`，同一函数调用
+  两次只算一次。样本最多 5 条 `path#symbol`，命中单符号调用方上限时
+  `truncated` 置真而不是少报。文本行形如 `call blast radius: N caller
+  function(s) across M call site(s) — e.g. a#f, b#g`，达到阈值标注
+  `(shared contract)`。
+- **测试收敛**：`confinement {state, testFiles, total}` 按路径启发式判定影响
+  落点，**只统计受影响的依赖方**（不含变更文件本身，因为"这次改动只波及测试"
+  才是要看见的结论）：`none` 无依赖方、`tests` 全是测试、`production` 无测试、
+  `mixed` 混合；文本追加 `impact confined to test file(s): N of M`。
+- **风险计分**：爆炸半径成为计分因子——`callBlast ≥ 5` 时每个调用方函数 +1
+  （上限 20），因子文案 `N caller function(s) depend on changed symbol(s) (+P)`；
+  影响面全在测试里时 -10（`impact confined to test file(s) (-10)`），总分仍
+  0–100 钳制，空影响面不减分。本仓库实测：`readIndex` 9 个调用方/17 个调用点，
+  而 `assessRisk` 只有 1 个调用方/6 个调用点——正是"调用方 ≠ 调用点"的样本。
+
 ## [0.297.0] - 2026-11-30
 
 - **导入来源证明**：非相对导入只有在**索引自己能证明**时才判为"索引之外"——

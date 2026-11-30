@@ -220,3 +220,4 @@ accept 与 entry 不产符号；记录变体部与 `declare` 块的复杂嵌套�
 7. 调用洞察冒烟：`repowiki-status` 的 `index.callInsights`/`Call insights:` 行应给出中枢数、调用环数与递归数（旧索引 `available:false` 而非"0 个环"）；`repowiki-impact` 对落在函数级回路的符号应列出环成员并附 `function-level call cycle` 风险因子（v0.295.0）
 8. 架构页冒烟：`repowiki-generate` 产出的架构总览应含「调用结构」节（中枢带 `path#Lx-Ly` 引用、环带代表回路），索引无 `calls` 时该节不出现；`verify:wiki` 对新引用照常校验行号与指纹（v0.296.0）
 9. 外部分类冒烟：`repowiki-status` 的 `Call graph:` 行中 external 应包含"索引外导入"的来源（如 Python 测试文件里的 `patch(...)`、`re.findall(...)`），且这些调用不出现在 calls 里；`classInheritance` 对 `class X(unittest.TestCase)` 应带 `module:'unittest'`（v0.297.0）
+10. 影响半径冒烟：符号作用域 `repowiki-impact` 应输出 `callBlast.callers/sites`（不同调用方函数数 vs 调用点数，如本仓库 `readIndex` 9/17、`assessRisk` 1/6），≥5 时风险因子点名 `caller function(s) depend on changed symbol`；受影响依赖方全是测试时 `confinement.state='tests'`、文本出现 `impact confined to test file(s)` 且风险 -10（v0.298.0）

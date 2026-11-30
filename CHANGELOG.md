@@ -5,6 +5,40 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.298.0] - 2026-11-30
+
+### Added
+
+- **Call blast radius**: symbol-scope impact (with the call graph on) now
+  reports `callBlast { callers, sites, samples, truncated }` — how many
+  **distinct caller functions** invoke the changed symbols, as opposed to how
+  many call sites exist. Module-level call sites count toward `sites` but not
+  `callers`; one function calling the same symbol twice counts once. Samples
+  are bounded to five `path#symbol` entries, and hitting the per-symbol caller
+  cap sets `truncated` instead of silently under-reporting. The rendered line
+  reads `call blast radius: N caller function(s) across M call site(s) — e.g.
+  a#f, b#g`, and a shared contract (≥ `callBlastThreshold`) is called out.
+- **Test confinement**: `confinement { state, testFiles, total }` classifies
+  where the impact lands, using path heuristics over the **impacted
+  dependents only** (the changed files themselves are excluded, because "this
+  change only reaches tests" is the conclusion worth seeing). States are
+  `none` (no dependents), `tests` (every dependent is a test file),
+  `production` (none is) and `mixed`; the text output adds
+  `impact confined to test file(s): N of M affected path(s) are tests`.
+
+### Changed
+
+- **Risk scoring**: the shared-contract width is now a scoring factor —
+  `callBlast` at or above `CALL_BLAST_THRESHOLD` (5) adds one point per caller
+  function, capped at 20, with the factor text
+  `N caller function(s) depend on changed symbol(s) (+P)`. An impact confined
+  to tests subtracts 10 points (`impact confined to test file(s) (-10)`);
+  scores still clamp to 0–100 and empty impact is never discounted.
+
+Measured on this repository's own index: `readIndex` has 9 caller functions
+across 17 call sites, while `assessRisk` has 1 caller across 6 call sites —
+the case that motivated separating callers from sites.
+
 ## [0.297.0] - 2026-11-30
 
 ### Added

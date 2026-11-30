@@ -9,6 +9,7 @@ import * as path from 'node:path'
 import * as os from 'node:os'
 import { makeFakeFs } from './fake-fs.mjs'
 import {
+  classifyImpactConfinement,
   normalizeImpactPath, matchChangedPaths, computeImpact, computeSymbolImpact, resolveSymbolChanges,
   cyclesForChanged, hubsForChanged, affectedDocs, assessRisk,
 } from '../src/impact.js'
@@ -626,6 +627,98 @@ test('impact：符号级工具经独立 calls 报告无 import 的调用方（�
   assert.deepEqual(off.callImpact, [])
   assert.ok(!off.impacted.some(item => item.path === 'd.ts'), '关闭后无 import 的调用方不再受影响')
   assert.ok(off.impacted.some(item => item.path === 'c.ts'), 'import 方仍正常报告')
+})
+
+test('impact：影响面落点分类只按路径启发式判断', () => {
+  assert.deepEqual(classifyImpactConfinement([]), { state: 'none', testFiles: 0, total: 0 })
+  assert.deepEqual(classifyImpactConfinement(['tests/a.test.js', 'test/b.js']), { state: 'tests', testFiles: 2, total: 2 })
+  assert.deepEqual(classifyImpactConfinement(['src/a.js', 'test/b.js']), { state: 'mixed', testFiles: 1, total: 2 })
+  assert.deepEqual(classifyImpactConfinement(['src/a.js', { path: 'src/b.js' }]), { state: 'production', testFiles: 0, total: 2 })
+  // 同一路径重复出现只算一次
+  assert.deepEqual(classifyImpactConfinement(['test/a.js', 'test/a.js']), { state: 'tests', testFiles: 1, total: 1 })
+})
+
+test('impact：调用爆炸半径计入风险，测试内收敛减免', () => {
+  const plain = assessRisk({ direct: 0, total: 0, cycles: 0, hubs: [] })
+  const wide = assessRisk({ direct: 0, total: 0, cycles: 0, hubs: [], callBlast: 8 })
+  assert.equal(wide.score, plain.score + 8)
+  assert.ok(wide.factors.some(f => /8 caller function\(s\) depend on changed symbol/.test(f)))
+  const narrow = assessRisk({ direct: 0, total: 0, cycles: 0, hubs: [], callBlast: 2 })
+  assert.ok(!narrow.factors.some(f => /caller function/.test(f)), '低于阈值不加分不点名')
+  // 影响面全在测试里：减分，但不低于 0
+  const confined = assessRisk({ direct: 4, total: 4, cycles: 0, hubs: [], confinement: 'tests' })
+  const unconfined = assessRisk({ direct: 4, total: 4, cycles: 0, hubs: [], confinement: 'production' })
+  assert.equal(confined.score, unconfined.score - 10)
+  assert.ok(confined.factors.some(f => /confined to test file/.test(f)))
+  assert.ok(!unconfined.factors.some(f => /confined to test file/.test(f)))
+  assert.equal(assessRisk({ direct: 0, total: 0, cycles: 0, hubs: [], confinement: 'tests' }).score, 0, '空影响面不减分')
+})
+
+test('repowiki-impact：报告调用爆炸半径（不同调用方函数数）', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-blast-'))
+  nodefs.writeFileSync(path.join(dir, 'a.ts'), 'export function compute() { return 1 }\n')
+  for (let i = 0; i < 6; i++) {
+    nodefs.writeFileSync(path.join(dir, `c${i}.ts`), `export function run${i}() { return compute() }\n`)
+  }
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const tool = repowikiImpactTool(ctx)
+  const out = await tool.execute({ paths: ['a.ts'], symbols: ['compute'], includeUsages: false }, fakeExec)
+  assert.equal(out.callBlast.callers, 6, '六个函数各调用一次 → 六个调用方')
+  assert.equal(out.callBlast.sites, 6)
+  assert.ok(out.callBlast.samples.length <= 5)
+  assert.equal(out.callBlast.truncated, false)
+  assert.ok(out.risk.factors.some(f => /6 caller function\(s\) depend on changed symbol/.test(f)))
+  assert.match(tool.output.render({}, out)[0].text, /call blast radius: 6 caller function\(s\) across 6 call site\(s\)/)
+  const off = await tool.execute({ paths: ['a.ts'], symbols: ['compute'], includeUsages: false, includeCallGraph: false }, fakeExec)
+  assert.equal(off.callBlast.callers, 0, '关闭调用图时不报告爆炸半径')
+  assert.deepEqual(off.callBlast.samples, [])
+})
+
+test('repowiki-impact：调用方超过单符号上限时标注截断而不是少报', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-blast-cap-'))
+  nodefs.writeFileSync(path.join(dir, 'a.ts'), 'export function compute() { return 1 }\n')
+  // 21 个调用方函数，超过 callersFor 的单符号上限 20
+  for (let i = 0; i < 21; i++) {
+    nodefs.writeFileSync(path.join(dir, `c${i}.ts`), `export function run${i}() { return compute() }\n`)
+  }
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const tool = repowikiImpactTool(ctx)
+  const out = await tool.execute({ paths: ['a.ts'], symbols: ['compute'], includeUsages: false }, fakeExec)
+  assert.equal(out.callBlast.callers, 20, '计数封顶在上限')
+  assert.equal(out.callBlast.truncated, true)
+  assert.ok(out.callBlast.samples.length <= 5)
+  assert.match(tool.output.render({}, out)[0].text, /call blast radius: ≥20 caller function\(s\) across ≥20 call site\(s\)/)
+  assert.match(tool.output.render({}, out)[0].text, /capped per symbol/)
+})
+
+test('repowiki-impact：影响面全部落在测试文件时披露并减免风险', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-impact-confinement-'))
+  nodefs.mkdirSync(path.join(dir, 'test'), { recursive: true })
+  nodefs.writeFileSync(path.join(dir, 'util.js'), 'export function helper() { return 1 }\n')
+  nodefs.writeFileSync(path.join(dir, 'test/util.test.js'),
+    'import { helper } from "../util.js"\nhelper()\n')
+  nodefs.writeFileSync(path.join(dir, 'app.js'), 'export function main() { return 1 }\n')
+  nodefs.writeFileSync(path.join(dir, 'test/app.test.js'),
+    'import { main } from "../app.js"\nmain()\n')
+  nodefs.writeFileSync(path.join(dir, 'consumer.js'),
+    'import { main } from "./app.js"\nexport const result = main()\n')
+  const ctx = makeCtx(dir)
+  await repowikiIndexTool(ctx).execute({}, fakeExec)
+  const tool = repowikiImpactTool(ctx)
+
+  const testsOnly = await tool.execute({ paths: ['util.js'], depth: 1 }, fakeExec)
+  assert.equal(testsOnly.changed.length, 1)
+  assert.deepEqual(testsOnly.impacted.map(item => item.path), ['test/util.test.js'])
+  assert.equal(testsOnly.confinement.state, 'tests')
+  assert.equal(testsOnly.confinement.testFiles, 1, '只判定受影响的依赖方，不含变更文件本身')
+  assert.ok(testsOnly.risk.factors.some(f => /confined to test file/.test(f)))
+  assert.match(tool.output.render({}, testsOnly)[0].text, /impact confined to test file\(s\): 1 of 1/)
+
+  const mixed = await tool.execute({ paths: ['util.js', 'app.js'], depth: 1 }, fakeExec)
+  assert.equal(mixed.confinement.state, 'mixed')
+  assert.ok(!mixed.risk.factors.some(f => /confined to test file/.test(f)))
 })
 
 test('repowiki-impact：变更符号落在函数级调用环时披露并提高风险', async () => {

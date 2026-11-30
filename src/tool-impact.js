@@ -15,11 +15,12 @@ import { SUPPORTED_LOCALES, DEFAULT_RESULT_LIMIT } from './schema.js'
 import {
   matchChangedPaths, computeImpact, computeSymbolImpact, resolveSymbolChanges,
   cyclesForChanged, hubsForChanged,
-  affectedDocs, assessRisk, recommendationsFor,
+  affectedDocs, assessRisk, recommendationsFor, classifyImpactConfinement, CALL_BLAST_THRESHOLD,
   MAX_IMPACT_DEPTH, MAX_IMPACT_ENTRIES, MAX_IMPACT_CYCLES, MAX_IMPACT_CYCLE_FILES, MAX_IMPACT_DOCS,
   MAX_CALL_IMPACT_ENTRIES,
 } from './impact.js'
 import { callCyclesContaining, MAX_CALL_INSIGHT_CYCLES } from './call-insights.js'
+import { callersFor, MAX_CALL_EDGES_PER_QUERY } from './callgraph.js'
 import {
   findSymbolUsages, usageImporters, selectUsageFiles,
   MAX_USAGE_ENTRIES, MAX_USAGES_PER_SYMBOL, MAX_USAGE_FILES, MAX_LIBRARY_FILES,
@@ -246,6 +247,30 @@ export function repowikiImpactTool(ctx) {
           },
           callCyclesTotal: { type: 'integer', description: 'Exact number of cycle groups containing changed symbols.' },
           callCyclesTruncated: { type: 'boolean' },
+          callBlast: {
+            type: 'object',
+            description: 'How many distinct caller functions invoke the changed symbols (symbol scope, includeCallGraph): the shared-contract width. Module-level call sites count toward sites but not callers; one function calling twice counts once.',
+            additionalProperties: false,
+            properties: {
+              callers: { type: 'integer', description: 'Distinct caller functions across changed symbols.' },
+              sites: { type: 'integer', description: 'Call sites seen for changed symbols, including module-level calls.' },
+              samples: { type: 'array', items: { type: 'string' }, description: 'Bounded path#symbol samples of callers.' },
+              truncated: { type: 'boolean', description: 'True when a symbol hit the per-query caller cap, so the list is incomplete.' },
+            },
+            required: ['callers', 'sites', 'samples', 'truncated'],
+          },
+          callBlastThreshold: { type: 'integer', description: 'Caller count from which the risk score adds the shared-contract factor.' },
+          confinement: {
+            type: 'object',
+            description: 'Where the impact lands: all affected paths are tests, none are, or mixed (path heuristics, including the changed files themselves).',
+            additionalProperties: false,
+            properties: {
+              state: { type: 'string', enum: ['none', 'tests', 'production', 'mixed'] },
+              testFiles: { type: 'integer' },
+              total: { type: 'integer', description: 'Distinct paths participating in the judgement (changed + impacted).' },
+            },
+            required: ['state', 'testFiles', 'total'],
+          },
           conservativeImpactedTotal: { type: 'integer', description: 'Unfiltered file-level impact total, retained as an upper bound in symbol scope.' },
           usages: {
             type: 'array',
@@ -483,6 +508,12 @@ export function repowikiImpactTool(ctx) {
             lines.push(`- call cycle (${group.size} function(s)): ${route}${group.path.length === 0 ? ' (route omitted: cycle larger than display cap)' : ''}`)
           }
           if ((value.callCyclesTotal ?? 0) > 3) lines.push(`… ${value.callCyclesTotal - 3} more call cycle(s) containing changed symbol(s)`)
+          const blast = value.callBlast
+          if (blast && blast.callers > 0) {
+            const samples = (blast.samples ?? []).slice(0, 3).join(', ')
+            const atLeast = blast.truncated ? '≥' : ''
+            lines.push(`- call blast radius: ${atLeast}${blast.callers} caller function(s) across ${atLeast}${blast.sites} call site(s)${samples ? ` — e.g. ${samples}` : ''}${blast.callers >= (value.callBlastThreshold ?? 5) ? ' (shared contract)' : ''}${blast.truncated ? ' (capped per symbol)' : ''}`)
+          }
           const usages = value.usages ?? []
           if (usages.length > 0) {
             lines.push('Usage evidence (lexical occurrences, not resolved call sites):')
@@ -501,6 +532,9 @@ export function repowikiImpactTool(ctx) {
         for (const item of value.ambiguous ?? []) lines.push(`Ambiguous: ${item.query} → ${item.candidates.join(' | ')}`)
         const transitive = Math.max(0, value.impactedTotal - value.impactedDirect)
         lines.push(`Impacted: ${value.impactedDirect} direct / ${transitive} transitive${value.impactedTruncated ? ` (showing ${value.impacted.length} of ${value.impactedTotal})` : ''}`)
+        if (value.confinement && value.confinement.state === 'tests') {
+          lines.push(`- impact confined to test file(s): ${value.confinement.testFiles} of ${value.confinement.total} affected path(s) are tests`)
+        }
         if (value.scope === 'symbol') lines.push(`File-level upper bound: ${value.conservativeImpactedTotal ?? value.impactedTotal} impacted file(s); transitive symbol impact is conservative.`)
         for (const entry of value.impacted.slice(0, 10)) {
           const symbols = entry.symbols.length > 0 ? ` (${entry.symbols.slice(0, 6).join(', ')})` : ''
@@ -743,10 +777,37 @@ export function repowikiImpactTool(ctx) {
       const callCycles = scope === 'symbol' && includeCallGraph
         ? callCyclesContaining(index.calls ?? [], symbolChanges.resolved)
         : { groups: [], total: 0, truncated: false }
+      // 调用爆炸半径：有多少个不同的函数在调用变更符号。模块顶层调用点
+      // 不算"函数"，但计入调用点；单个函数的多次调用不重复计调用方。
+      /** @type {Set<string>} */
+      const callerFunctions = new Set()
+      let callerSites = 0
+      let callerTruncated = false
+      if (scope === 'symbol' && includeCallGraph) {
+        for (const symbol of symbolChanges.resolved) {
+          const edges = callersFor(index.calls ?? [], symbol.path, symbol.name)
+          callerSites += edges.length
+          // callersFor 每个符号有返回上限：命中上限即明细不完整（计数已封顶）
+          if (edges.length >= MAX_CALL_EDGES_PER_QUERY) callerTruncated = true
+          for (const edge of edges) {
+            if (edge.symbol) callerFunctions.add(`${edge.path}#${edge.symbol}`)
+          }
+        }
+      }
+      const callBlast = {
+        callers: callerFunctions.size,
+        sites: callerSites,
+        samples: [...callerFunctions].sort().slice(0, 5),
+        truncated: callerTruncated,
+      }
+      // 影响面落点：受影响的依赖方里是否只有测试文件
+      const confinement = classifyImpactConfinement(impact.impacted.map(item => item.path))
       const risk = assessRisk({
         direct: impact.direct, total: impact.total, cycles: cycleResult.cycles.length, hubs,
         callSites: includeCallGraph ? (symbolImpact?.callImpact.length ?? 0) : 0,
         callCycle: callCycles.total,
+        callBlast: callBlast.callers,
+        confinement: confinement.state,
       })
       // 架构上下文：改动落在哪个声明层、受影响的层分布、跨层边与热点函数
       const { plan } = await readPlan(fs, root)
@@ -813,6 +874,8 @@ export function repowikiImpactTool(ctx) {
           callCycles: callCycles.groups,
           callCyclesTotal: callCycles.total,
           callCyclesTruncated: callCycles.truncated,
+          callBlast,
+          callBlastThreshold: CALL_BLAST_THRESHOLD,
           conservativeImpactedTotal: fileImpact.total,
           usages,
           usagesScanned,
@@ -826,6 +889,7 @@ export function repowikiImpactTool(ctx) {
         impactedTotal: impact.total,
         impactedDirect: impact.direct,
         impactedTruncated: impact.truncated,
+        confinement,
         affectedTests: impact.tests,
         affectedTestsTruncated: impact.testsTruncated,
         cycles: cycleResult.cycles,

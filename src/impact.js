@@ -13,11 +13,20 @@
 
 import { findImportCycles } from './cycles.js'
 import { buildWikiReferenceIndex, wikiReferencesFor } from './wiki-references.js'
-import { collectAffectedTests } from './test-files.js'
+import { collectAffectedTests, isTestPath } from './test-files.js'
 import { reexportImportSites, wildcardImportedNamesByFile } from './reexports.js'
 
 /** 单次返回的传递依赖方上限。 */
 export const MAX_IMPACT_ENTRIES = 100
+
+/** "调用爆炸半径"的调用方函数阈值：达到才计入风险与提示。 */
+export const CALL_BLAST_THRESHOLD = 5
+
+/** 调用爆炸半径的风险加分上限。 */
+const CALL_BLAST_MAX_POINTS = 20
+
+/** 受影响依赖方全是测试文件时的风险减免（改动只波及测试）。 */
+const TEST_CONFINEMENT_RELIEF = 10
 
 /** 传递影响面的最大跳数。 */
 export const MAX_IMPACT_DEPTH = 3
@@ -178,6 +187,30 @@ function directSymbols(edges, targets) {
   const sorted = new Map()
   for (const [path, set] of out) sorted.set(path, [...set].sort())
   return sorted
+}
+
+/**
+ * 判定影响面的"落点类型"：全部落在测试文件、完全不含测试、还是混合。
+ *
+ * 只按路径启发式（`isTestPath`）判断，不读内容、不推断构建配置；这是给人
+ * 排序用的信号，不是"不会坏"的保证。只判定**受影响的依赖方**，不含变更
+ * 文件本身——"改动只波及测试"才是最该被看见的结论。
+ * @param {Array<string|{path?:string}>} [paths] - 受影响依赖方路径（字符串或带 path 的对象）。
+ * @returns {{state:'none'|'tests'|'production'|'mixed', testFiles:number, total:number}}
+ *   落点类型与计数；`total` 为参与判定的条目数（去重后）。
+ */
+export function classifyImpactConfinement(paths = []) {
+  const seen = new Set()
+  let testFiles = 0
+  for (const item of Array.isArray(paths) ? paths : []) {
+    const path = typeof item === 'string' ? item : (item && typeof item.path === 'string' ? item.path : '')
+    if (!path || seen.has(path)) continue
+    seen.add(path)
+    if (isTestPath(path)) testFiles += 1
+  }
+  const total = seen.size
+  const state = total === 0 ? 'none' : testFiles === total ? 'tests' : testFiles === 0 ? 'production' : 'mixed'
+  return { state, testFiles, total }
 }
 
 /**
@@ -575,15 +608,22 @@ export function affectedDocs({ changed = [], cardsMap = new Map(), digests = new
  * 直接依赖方每个 +4（上限 40）；已解析调用点每两个 +1（上限 15）；
  * 传递依赖方每个 +1（上限 20）；相关循环组每组 +15（上限 30）；
  * 变更符号落在函数级互相调用环里每组 +10（上限 20）；
+ * 调用爆炸半径（不同调用方函数数）≥阈值时每个 +1（上限 20）；
+ * 影响面全部落在测试文件时 -10（最低仍到 0）；
  * 最高 fan-in ≥10 再 +10、≥5 再 +5。
  * 总分 0–100：≥70 critical，≥40 high，≥15 moderate，否则 low。
  * @param {{direct:number, total:number, cycles:number, hubs:Array<{path:string,dependents:number}>,
- *   callSites?:number, callCycle?:number}} input - 影响面事实（callSites 为调用图
- *   直接证据数；callCycle 为包含变更符号的函数级调用环组数）。
+ *   callSites?:number, callCycle?:number, callBlast?:number,
+ *   confinement?:'none'|'tests'|'production'|'mixed'}} input - 影响面事实（callSites 为调用图
+ *   直接证据数；callCycle 为包含变更符号的函数级调用环组数；callBlast 为不同
+ *   调用方函数数；confinement 为影响面落点类型）。
  * @returns {{score:number, level:'low'|'moderate'|'high'|'critical', factors:string[]}}
  *   风险分、等级与计分因子。
  */
-export function assessRisk({ direct = 0, total = 0, cycles = 0, hubs = [], callSites = 0, callCycle = 0 }) {
+export function assessRisk({
+  direct = 0, total = 0, cycles = 0, hubs = [], callSites = 0, callCycle = 0,
+  callBlast = 0, confinement = /** @type {'none'|'tests'|'production'|'mixed'} */ ('none'),
+}) {
   const factors = []
   let score = 0
   if (direct > 0) {
@@ -612,6 +652,17 @@ export function assessRisk({ direct = 0, total = 0, cycles = 0, hubs = [], callS
     const points = Math.min(20, callCycle * 10)
     score += points
     factors.push(`${callCycle} function-level call cycle(s) contain changed symbol(s) (+${points})`)
+  }
+  if (callBlast >= CALL_BLAST_THRESHOLD) {
+    // 多个调用方函数共享同一个符号：改它等于同时动这些函数的契约
+    const points = Math.min(CALL_BLAST_MAX_POINTS, callBlast)
+    score += points
+    factors.push(`${callBlast} caller function(s) depend on changed symbol(s) (+${points})`)
+  }
+  if (confinement === 'tests' && total > 0) {
+    // 影响面全在测试里：风险最低，但仍然要跑测试
+    score -= TEST_CONFINEMENT_RELIEF
+    factors.push(`impact confined to test file(s) (-${TEST_CONFINEMENT_RELIEF})`)
   }
   const topHub = hubs[0]?.dependents ?? 0
   if (topHub >= 5) {

@@ -361,6 +361,8 @@
 - podspec 元数据（v0.244.0）：根与嵌套 `*.podspec` 提供 `s.name`/`s.version` 项目元数据、`dependencyCounts.cocoapods` 与已核对的 iOS 技术映射，含 `subspec` 的 `sp.dependency`；注释声明忽略，嵌套清单上限 20
 - 导入来源证明（v0.297.0）：非相对导入若既没有依赖边、顶层模块名又不是仓库里的包，就由索引证明它来自外部；其绑定名（`unittest.mock` 的 `patch`、`re` 这类模块对象）计为外部且不参与归因，不会被仓库同名函数认领。相对导入与解析进仓库的导入不在此列；AITester unresolved 3,051→2,658（消掉 34 条假歧义）、skillspector 1,785→1,500 且 calls 与歧义不变
 - Python 带点基类（v0.297.0）：`class TestX(unittest.TestCase)` 现在产出 `{name, base:'TestCase', module:'unittest'}`，多基类逐个记录，泛型/metaclass 参数跳过；带点基类不进入本地继承收窄
+- 调用爆炸半径（v0.298.0）：符号级影响面把**调用方函数**与调用点分开报（`callBlast {callers, sites, samples, truncated}`）：模块顶层调用只计调用点，同一函数重复调用只算一次，样本有上限，命中单符号调用方上限时标 `truncated` 而不是少报；默认达到 5 个调用方的"共享契约"会在文本与风险因子里点名。
+- 测试收敛（v0.298.0）：`confinement {state: none|tests|production|mixed, testFiles, total}` 判定改动是否只波及测试，只看受影响的依赖方（不含变更文件本身）；全是测试时风险 -10 并渲染 `impact confined to test file(s)`。`callBlast` 达到 5 后每个调用方函数 +1（上限 20）。
 - 架构页披露调用结构（v0.296.0）：确定性 Wiki 架构总览新增「调用结构」节，列出调用中枢（`symbol in path#Lx-Ly — N 个调用方函数`）、带代表回路的互相调用环、递归数与模块顶层调用点，由 `calls` 按需计算（不重索引、不动解析器）；最短回路超 8 步的环只列成员；无 `calls` 的索引不输出该节而非假 0；洞察不进架构基线，不会被当成退化
 - 调用图洞察（v0.295.0）：`repowiki-status` 新增 `index.callInsights`（≥2 个调用方的调用中枢、互调用环及每个环的一条确定性代表回路、自递归函数、模块顶层调用点），由既有 `calls` 数组用迭代式 Tarjan 按需计算——不重索引、不动 schema 与解析器；`repowiki-impact` 列出变更符号所在的调用环并最多 +20 风险；AITester 20,000 边 20ms、8 个环/83 个递归，skillspector 4 个环
 - 别名导入绑定修复（v0.295.0）：`import { foo as bar }` 只在本地绑定 `bar`，不再登记原名，避免把文件从未导入的名字归因出去、也避免一个本地名拿到两条目标（凭空歧义）
