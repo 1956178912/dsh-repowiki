@@ -73,3 +73,24 @@
 - `npm run diagnose:calls -- ../AITester ../skillspector .`：三语料聚合
   见上表；`print`/`skipif`/`xfail` 从未解析榜单消失
 - 基准报告 `docs/benchmarks-callgraph.md` 每批重新生成（脚本化、无时间戳）
+
+---
+
+## 续轮（v0.308.0 + 质量补强）
+
+- **v0.308.0 对象字面量方法符号**：extractJsLike 新增三种开启形态（`const NAME = {` /
+  `const NAME = (args) => ({` / `return {`）的方法提取，归属外层变量名/函数名；
+  实现踩坑已修：表达式体方法（`=> x`）无块时 findBlockEnd 返回文件末尾，
+  跳过逻辑误吞后续行——改为仅块体跳过。
+  自索引 unresolved 606→**322**：execute 291 站点从未解析榜单消失（11 个定义行
+  假调用点排除 + 约 280 个 tool.execute() 转歧义口径）；execute 符号 0→11、
+  99 个方法获 parent 归属。真实语料不受影响（Python 主导）。
+- **context.js 质量补强**：三个功能分支补测（锚点空名防御 / 无符号降级取文件头 /
+  关系行逐条 omit），行覆盖→100%、分支 77.27→81.01。全仓
+  lines 98.18 / branches 87.85 / functions 95.32。测试 985→990。
+- **多段 receiver 提案归档**：三语料 167 站点（自仓库 68/322、AITester 83/557、
+  skillspector 16/227），约半数可经链根的外部表/绑定证据解决。设计提案
+  `docs/multi-segment-receiver-proposal.md`（选项 B：可选 receiverChain 字段 +
+  schema v10），未实施，待下一轮。
+- 累计总账（v0.302 接手 → v0.308）：AITester unresolved 606→557、
+  skillspector 276→227、自索引 1,203→322；测试 971→990。
