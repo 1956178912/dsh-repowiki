@@ -6,6 +6,7 @@
 import * as nodefs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { makeFakeFs } from '../test/fake-fs.mjs'
 import { buildIndex } from '../src/indexer.js'
 import { buildCallEdges, extractCalls } from '../src/callgraph.js'
@@ -16,7 +17,7 @@ import { extractSymbols } from '../src/symbols.js'
  * @param {number} count - 文件数。
  * @returns {string} 临时目录。
  */
-function makeSyntheticRepo(count) {
+export function makeSyntheticRepo(count) {
   const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-bench-'))
   for (let i = 0; i < count; i++) {
     const sub = `src/mod${i % 20}`
@@ -262,7 +263,10 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err)
-  process.exit(1)
-})
+// 直接执行时才跑主流程；被 verify-bench.mjs 复用时只取 makeSyntheticRepo
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err)
+    process.exit(1)
+  })
+}

@@ -1,0 +1,98 @@
+/**
+ * 性能预算门禁：复用 bench.mjs 的合成仓库跑一次全量+增量索引，
+ * 把 cold/warm/RSS 与预算阈值比对，超阈值即失败（退出码 1）。
+ *
+ * 阈值取当前基线（1000 文件：cold ≈ 56ms / warm ≈ 22ms / RSS ≈ 86MiB）
+ * 的 2x 裕度，只拦截真实回归，不因机器间 I/O 波动误报。
+ * 正确性守卫（增量调用图一致）与 bench.mjs 同源。
+ *
+ * 用法：npm run verify:bench -- [files] [readConcurrency]
+ */
+
+import * as nodefs from 'node:fs'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { makeSyntheticRepo } from './bench.mjs'
+import { buildIndex } from '../src/indexer.js'
+import { makeFakeFs } from '../test/fake-fs.mjs'
+
+/** 性能预算（合成仓库 1000 文件，双核以上机器）。 */
+export const PERF_BUDGET = Object.freeze({
+  coldMs: 120,
+  warmMs: 60,
+  rssMiB: 140,
+})
+
+/**
+ * 跑一次测量，返回 cold/warm/RSS 与正确性校验结果。
+ * @param {number} count - 合成文件数。
+ * @param {number} readConcurrency - 读取并发。
+ * @returns {Promise<{coldMs:number, warmMs:number, rssMiB:number, files:number,
+ *   calls:number, warmCalls:number}>} 测量结果。
+ */
+export async function measureBench(count, readConcurrency) {
+  const dir = makeSyntheticRepo(count)
+  try {
+    const fs = makeFakeFs(dir)
+    const coldStart = process.hrtime.bigint()
+    const doc = await buildIndex(fs, dir, { readConcurrency })
+    const coldMs = Number(process.hrtime.bigint() - coldStart) / 1e6
+    const warmStart = process.hrtime.bigint()
+    const warm = await buildIndex(fs, dir, { readConcurrency, previous: doc })
+    const warmMs = Number(process.hrtime.bigint() - warmStart) / 1e6
+    const rssMiB = Math.round(process.memoryUsage().rss / 1024 / 1024)
+    return {
+      coldMs, warmMs, rssMiB,
+      files: doc.stats.files, calls: doc.stats.calls, warmCalls: warm.stats.calls,
+    }
+  } finally {
+    nodefs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * 判定测量结果是否落在预算内。
+ * @param {{coldMs:number, warmMs:number, rssMiB:number}} result - 测量结果。
+ * @param {{coldMs:number, warmMs:number, rssMiB:number}} [budget] - 预算阈值。
+ * @returns {Array<{name:string, value:number, budget:number, unit:string}>} 超预算项。
+ */
+export function budgetBreaches(result, budget = PERF_BUDGET) {
+  const checks = [
+    { name: 'cold', value: result.coldMs, budget: budget.coldMs, unit: 'ms' },
+    { name: 'warm', value: result.warmMs, budget: budget.warmMs, unit: 'ms' },
+    { name: 'rss', value: result.rssMiB, budget: budget.rssMiB, unit: 'MiB' },
+  ]
+  return checks.filter(check => check.value > check.budget)
+}
+
+/**
+ * 直接入口。
+ * @returns {Promise<void>}
+ */
+async function main() {
+  const count = Math.max(1, Number(process.argv[2] ?? 1000) || 1000)
+  const readConcurrency = Math.max(1, Number(process.argv[3] ?? 8) || 8)
+  const result = await measureBench(count, readConcurrency)
+  if (result.warmCalls !== result.calls) {
+    throw new Error(`incremental call graph drift: ${result.calls} → ${result.warmCalls}`)
+  }
+  console.log(`Performance budget (${count} synthetic files, concurrency ${readConcurrency}):`)
+  console.log(`  cold ${result.coldMs.toFixed(0)} ms / warm ${result.warmMs.toFixed(0)} ms / RSS ${result.rssMiB} MiB`)
+  console.log(`  files ${result.files}, calls ${result.calls}`)
+  const breaches = budgetBreaches(result)
+  if (breaches.length > 0) {
+    for (const breach of breaches) {
+      console.error(`✖ ${breach.value.toFixed(0)} ${breach.unit} exceeds ${breach.name} budget ${breach.budget} ${breach.unit}`)
+    }
+    console.error('Result: FAIL (performance regression beyond budget)')
+    process.exit(1)
+  }
+  console.log('Result: PASS')
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err)
+    process.exit(1)
+  })
+}

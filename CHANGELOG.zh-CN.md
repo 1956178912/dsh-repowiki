@@ -3,6 +3,15 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.321.0] - 2026-12-01
+
+- **性能预算门禁**：`npm run verify:bench`（scripts/verify-bench.mjs）跑合成基准（与
+  `npm run bench` 同一 1000 文件仓库），cold 超 120ms、warm 超 60ms、RSS 超 140MiB 即失败。
+  预算取实测基线（57/22/86）的约 2 倍裕度——机器间 I/O 波动不误报、真实回归必拦截；
+  同时复核增量调用图一致性守卫与临时目录清理。measureBench/budgetBreaches/PERF_BUDGET
+  导出并带单元测试（自定义预算、逐项判定）；CI 新增 performance job。bench.mjs 导出
+  makeSyntheticRepo 且仅直接执行时跑主流程，门禁与基准复用同一 fixture。
+
 ## [0.320.0] - 2026-12-01
 
 - **receiver 限定的构造归因**（债务复核后实施）：`ex.ExecutorAgent()`、`live_mc.CandidateResult()`

@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.321.0] - 2026-12-01
+
+### Added
+
+- **Performance budget gate**: `npm run verify:bench` (`scripts/verify-bench.mjs`)
+  runs the synthetic benchmark — the same 1000-file repo as `npm run bench` —
+  and fails when cold indexing exceeds 120 ms, warm (incremental) exceeds
+  60 ms, or RSS exceeds 140 MiB. Budgets sit at ~2× the measured baseline
+  (57/22/86 MiB) so machine variance never trips the gate while a real
+  regression always does; the incremental call-graph consistency guard is
+  re-checked in the same run. `measureBench`/`budgetBreaches`/`PERF_BUDGET`
+  are exported with unit tests (custom budgets, per-item judgement), and the
+  gate is wired into CI as the new `performance` job. `scripts/bench.mjs`
+  exports `makeSyntheticRepo` and only runs its main when executed directly,
+  so the gate reuses the exact fixture.
+
 ## [0.320.0] - 2026-12-01
 
 ### Added
