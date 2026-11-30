@@ -345,6 +345,25 @@ test('extractClassInheritance：只取高置信 extends / Python 基类声明', 
   ], '注释、字符串与 interface 不产生类继承声明')
 })
 
+test('extractClassInheritance：Python 带点基类与多基类', () => {
+  const code = [
+    'class TestApi(unittest.TestCase):',
+    '  pass',
+    'class Multi(A, pkg.B, metaclass=Meta, **kwargs):',
+    '  pass',
+    'class Generic(Base[int]):',
+    '  pass',
+    'class NoBase:',
+    '  pass',
+  ].join('\n')
+  assert.deepEqual(extractClassInheritance(code, 'python'), [
+    { name: 'TestApi', base: 'TestCase', module: 'unittest' },
+    { name: 'Multi', base: 'A' },
+    { name: 'Multi', base: 'B', module: 'pkg' },
+    { name: 'Generic', base: 'Base' },
+  ], '带点基类保留模块前缀，多基类逐个记录，metaclass 与 kwargs 跳过')
+})
+
 test('buildCallEdges：this.method 在本类无定义时沿父类链归因', () => {
   const method = (parent, line, name = 'speak') => ({
     name, kind: 'method', line, endLine: line, exported: true, parent,

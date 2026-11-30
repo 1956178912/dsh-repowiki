@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.296.0（索引 schema v8，解析器 v41）
+- 版本：v0.297.0（索引 schema v8，解析器 v42）
 - 生成命令：`node scripts/bench-report.mjs /Users/wangchenyu/Workspace/AITester /Users/wangchenyu/Workspace/skillspector /Users/wangchenyu/Workspace/dsh-repowiki`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -23,6 +23,7 @@
 | v0.294.0 | 构造调用归因到类符号 | 3,051 | 8,662 | 1,785 | 632 |
 | v0.295.0 | 调用洞察（环/中枢）+ 别名绑定修复 | 3,051 | 8,662 | 1,785 | 632 |
 | v0.296.0 | 架构页调用结构（无解析器变更） | 3,051 | 8,662 | 1,785 | 632 |
+| v0.297.0 | 导入来源证明 + 带点基类 | 2,658 | 8,628 | 1,500 | 632 |
 
 ## 当前合成基准
 
@@ -33,7 +34,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 57 | 25 | 79 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 56 | 45 | 79 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -70,27 +71,27 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 998 | 21734 | 4283 | 20000 | 35884 | 8662 | 3051 | 90 | 1531 | python:954 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4673 | 6503 | 632 | 1785 | 64 | 189 | python:179 shell:1 typescript:1 |
-| dsh-repowiki | 146 | 1141 | 397 | 3789 | 10336 | 848 | 1049 | 0 | 173 | javascript:145 typescript:1 |
+| AITester | 998 | 21734 | 4283 | 20000 | 36407 | 8628 | 2658 | 142 | 1460 | python:954 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4673 | 6788 | 632 | 1500 | 129 | 190 | python:179 shell:1 typescript:1 |
+| dsh-repowiki | 148 | 1149 | 400 | 3823 | 10428 | 858 | 1060 | 0 | 171 | javascript:147 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 20000 | 20000 | 3051 | 3051 |
-| skillspector | 4673 | 4673 | 1785 | 1785 |
-| dsh-repowiki | 3789 | 3789 | 1049 | 1049 |
+| AITester | 20000 | 20000 | 2658 | 2658 |
+| skillspector | 4673 | 4673 | 1500 | 1500 |
+| dsh-repowiki | 3823 | 3823 | 1060 | 1060 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
-| AITester | 8 | 83 | 3147 | group(141) | 12x_judge |
+| AITester | 8 | 82 | 3141 | group(141) | 12x_judge |
 | skillspector | 4 | 18 | 1121 | run_static_patterns(93) | 5x_ainvoke_batch |
-| dsh-repowiki | 0 | 13 | 2486 | set(78) |  |
+| dsh-repowiki | 0 | 13 | 2512 | set(80) |  |
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 20000 | 20000 | 8662 | 8828 | 3051 | 3137 |
-| skillspector | 4673 | 4633 | 632 | 668 | 1785 | 1789 |
-| dsh-repowiki | 3789 | 3717 | 848 | 920 | 1049 | 1049 |
+| AITester | 20000 | 20000 | 8628 | 8785 | 2658 | 2743 |
+| skillspector | 4673 | 4633 | 632 | 668 | 1500 | 1504 |
+| dsh-repowiki | 3823 | 3751 | 858 | 930 | 1060 | 1060 |
 
 ## 语义边界
 

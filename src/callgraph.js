@@ -29,10 +29,15 @@
  * - 已知外部 API 分流按语言匹配：Python 内置函数、内置/标准库方法、标准库
  *   类型与 fixture receiver 只在仓库无同名**符号**（含 class/type）时计为
  *   external，不建边也不假装覆盖。
+ * - 导入来源证明：非相对导入若被索引解析器判为"不指向任何被索引文件"
+ *   （该行没有依赖边），且 specifier 顶层名不是仓库里的包，则其绑定名
+ *   （含 `as` 别名与模块对象 receiver）在本文件里就是索引外绑定，计为
+ *   external；相对导入与仓库内包名一律不这样判定。
  * - 因此这是召回受限、精度优先的调用图，回答"谁调用了这个函数 /
  *   它调用了谁"，而非完备的静态调用分析。
  */
 
+import { buildExternalImports } from './import-provenance.js'
 import { buildReexportMaps, exportedNamesByFile, resolveReexportOrigins } from './reexports.js'
 import { shellScan } from './symbols.js'
 
@@ -251,12 +256,15 @@ function maskSources(text) {
 /**
  * 从源码轻量提取类继承声明（不解析完整 AST）。
  * 只取高置信语法：`extends` 关键字（JS/TS/Java/PHP/Dart/Scala/GDScript）
- * 与 Python 的 `class B(A):`。C#/Kotlin/Swift 的 `:` 语法按语言保守处理
+ * 与 Python 的 `class B(A):`（含带点基类 `class B(pkg.A)` 与多基类
+ * `class B(A, C)`：基类归一到最后一段，模块前缀记在 `module` 上，供导入
+ * 来源证明判断"是否索引外类型"）。C#/Kotlin/Swift 的 `:` 语法按语言保守处理
  * （见下方各分支），接口/协议不误判为祖先。遮蔽后的行参与匹配，注释与
  * 字符串不会误提。
  * @param {string} text - 源码全文。
  * @param {string} [lang] - 语言 id（csharp/kotlin/swift 时启用冒号语法）。
- * @returns {Array<{name:string, base:string}>} 去重后的（子类，父类）对。
+ * @returns {Array<{name:string, base:string, module?:string}>} 去重后的
+ *   （子类，父类）对；带点基类额外给出 `module` 前缀。
  */
 const SWIFT_PROTOCOL_SUFFIXES = ['Protocol', 'Delegate', 'DataSource', 'Convertible', 'Representable']
 
@@ -264,13 +272,13 @@ export function extractClassInheritance(text, lang = '') {
   if (typeof text !== 'string' || text.length === 0) return []
   const out = []
   const seen = new Set()
-  /** @param {string} name @param {string} base */
-  const add = (name, base) => {
+  /** @param {string} name @param {string} base @param {string} [module] */
+  const add = (name, base, module = '') => {
     if (!name || !base || name === base) return
-    const key = `${name}\u0000${base}`
+    const key = `${name}\u0000${base}\u0000${module}`
     if (seen.has(key)) return
     seen.add(key)
-    out.push({ name, base })
+    out.push(module ? { name, base, module } : { name, base })
   }
   for (const line of maskSources(text)) {
     const reExtends = /\bclass\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$]*)/g
@@ -279,11 +287,24 @@ export function extractClassInheritance(text, lang = '') {
       add(match[1], match[2])
       match = reExtends.exec(line)
     }
-    const rePython = /^\s*class\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*\)\s*:/g
-    match = rePython.exec(line)
+    // Python：`class B(A):`、`class B(pkg.A):`、`class B(A, C):` 与
+    // `class B(metaclass=M)`；基类归一到最后一段，模块前缀保留在 module 上
+    const rePythonClass = /^\s*class\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*:/g
+    match = rePythonClass.exec(line)
     while (match !== null) {
-      add(match[1], match[2])
-      match = rePython.exec(line)
+      for (const raw of match[2].split(',')) {
+        const token = raw.trim()
+          .replace(/\[[^\]]*\]/g, '')
+          .replace(/\s+/g, '')
+        if (!token || token.includes('=') || token.startsWith('*') || token.startsWith('**')) continue
+        const dotted = /^([A-Za-z_]\w*(?:\.(?:[A-Za-z_]\w*))*)$/.exec(token)
+        if (!dotted) continue
+        const parts = dotted[1].split('.')
+        const base = parts[parts.length - 1]
+        const module = parts.slice(0, -1).join('.')
+        add(match[1], base, module)
+      }
+      match = rePythonClass.exec(line)
     }
     if (lang === 'csharp') {
       // C#：`class B : A, IFoo`。只取第一个基础项，且按 I+大写 的接口约定排除
@@ -456,8 +477,8 @@ function narrowByParent(candidates, site, inheritance) {
  * @returns {boolean} 是否为已知外部调用。
  */
 export function isExternalCall(site, lang = '', knownNames) {
-  if (knownNames && knownNames.has(site.name)) return false
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  if (knownNames && knownNames.has(site.name)) return false
   if (lang === 'python') {
     if (receiver && PYTHON_MODULE_RECEIVERS.has(receiver)) return true
     if (!receiver && (PYTHON_BUILTINS.has(site.name) || PYTHON_STDLIB_TYPES.has(site.name))) return true
@@ -618,6 +639,10 @@ export function buildCallEdges(files, edges) {
   for (const file of entries) {
     for (const rel of file.classInheritance ?? []) {
       if (!rel || typeof rel.name !== 'string' || typeof rel.base !== 'string') continue
+      // 带点基类要么是索引外类型（unittest.TestCase），要么是仓库内模块的类
+      // （pkg.base.Base）。后者无法在本地继承图里按名字验证，因此一律不进
+      // 本地收窄，避免与仓库内同名类串线
+      if (typeof rel.module === 'string' && rel.module) continue
       const list = inheritanceCandidates.get(rel.name) ?? []
       list.push(rel.base)
       inheritanceCandidates.set(rel.name, list)
@@ -644,6 +669,8 @@ export function buildCallEdges(files, edges) {
     if (bases.length === 1 && classNames.has(bases[0])) inheritance.set(name, bases[0])
   }
   const importBindings = buildImportBindings(edges, entries)
+  // 导入来源证明：索引自己解析不出边的非相对导入，其绑定名属于索引外
+  const externalImports = buildExternalImports(entries, edges)
   const calls = []
   let ambiguous = 0
   let unresolved = 0
@@ -652,10 +679,17 @@ export function buildCallEdges(files, edges) {
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
     const fileBindings = importBindings.get(file.path)
+    const externalInfo = externalImports.get(file.path)
     for (const site of file.callSites ?? []) {
       const candidates = [...(definitions.get(site.name) ?? [])]
       // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
       const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+      // 导入来源证明前置：这个名字在本文件里绑定到索引外的导入（或 receiver
+      // 是外部模块对象），那么它既不是仓库符号、也不该被仓库里同名定义认领
+      if (externalInfo && (receiver ? externalInfo.names.has(receiver) : externalInfo.names.has(site.name))) {
+        external += 1
+        continue
+      }
       const binding = receiver ? undefined : fileBindings?.get(site.name)
       if (binding) {
         for (const original of binding.names) {

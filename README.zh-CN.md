@@ -359,6 +359,8 @@
 - 保守默认导入解析（v0.246.0）：`import Foo from './a'` 在提取阶段记录临时 `default:Foo` 标记；索引完成后仅当目标文件导出同名符号 `Foo` 时替换为真实符号名。别名、匿名默认导出与"唯一导出"猜测都保持文件级，反向引用/使用点不会写入未经证实的符号
 - 上下文包使用点（v0.245.0）：`repowiki-context usages=true` 对已解析符号锚点复用与 `repowiki-cards` 相同的收集器，把使用点摘要/站点与不可读文件提示追加到证据包的关系段，并返回结构化 `usages` 与跳过/截断计数；收集器移入 `src/usages.js`，两个工具共用一份实现
 - podspec 元数据（v0.244.0）：根与嵌套 `*.podspec` 提供 `s.name`/`s.version` 项目元数据、`dependencyCounts.cocoapods` 与已核对的 iOS 技术映射，含 `subspec` 的 `sp.dependency`；注释声明忽略，嵌套清单上限 20
+- 导入来源证明（v0.297.0）：非相对导入若既没有依赖边、顶层模块名又不是仓库里的包，就由索引证明它来自外部；其绑定名（`unittest.mock` 的 `patch`、`re` 这类模块对象）计为外部且不参与归因，不会被仓库同名函数认领。相对导入与解析进仓库的导入不在此列；AITester unresolved 3,051→2,658（消掉 34 条假歧义）、skillspector 1,785→1,500 且 calls 与歧义不变
+- Python 带点基类（v0.297.0）：`class TestX(unittest.TestCase)` 现在产出 `{name, base:'TestCase', module:'unittest'}`，多基类逐个记录，泛型/metaclass 参数跳过；带点基类不进入本地继承收窄
 - 架构页披露调用结构（v0.296.0）：确定性 Wiki 架构总览新增「调用结构」节，列出调用中枢（`symbol in path#Lx-Ly — N 个调用方函数`）、带代表回路的互相调用环、递归数与模块顶层调用点，由 `calls` 按需计算（不重索引、不动解析器）；最短回路超 8 步的环只列成员；无 `calls` 的索引不输出该节而非假 0；洞察不进架构基线，不会被当成退化
 - 调用图洞察（v0.295.0）：`repowiki-status` 新增 `index.callInsights`（≥2 个调用方的调用中枢、互调用环及每个环的一条确定性代表回路、自递归函数、模块顶层调用点），由既有 `calls` 数组用迭代式 Tarjan 按需计算——不重索引、不动 schema 与解析器；`repowiki-impact` 列出变更符号所在的调用环并最多 +20 风险；AITester 20,000 边 20ms、8 个环/83 个递归，skillspector 4 个环
 - 别名导入绑定修复（v0.295.0）：`import { foo as bar }` 只在本地绑定 `bar`，不再登记原名，避免把文件从未导入的名字归因出去、也避免一个本地名拿到两条目标（凭空歧义）

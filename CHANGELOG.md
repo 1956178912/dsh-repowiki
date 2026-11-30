@@ -5,6 +5,58 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.297.0] - 2026-11-30
+
+### Added
+
+- **Import provenance**: a non-relative import is now classified as outside
+  the index only when the index itself proves it — the import produced no
+  dependency edge (the resolver found no indexed file for it) and its
+  specifier's top-level module is not a package in this repository (including
+  `src/`-layout second segments). Names bound by such imports (`patch` from
+  `unittest.mock`, `re` as a module object) count as external calls and are
+  **excluded from attribution**, so a call to an externally imported `patch`
+  is no longer claimed by an unrelated same-named function elsewhere in the
+  repository. Relative imports and imports that resolve into the repository
+  never get this treatment; the whitelist stays as a fallback for cases with
+  no explicit import evidence.
+- **Dotted and multi-base Python inheritance**: `class TestX(unittest.TestCase)`
+  now records `{name:'TestX', base:'TestCase', module:'unittest'}`; multiple
+  bases are recorded individually, generic bases (`Base[int]`) normalize to
+  `Base`, and `metaclass=`/`*args`/`**kwargs` are skipped. Dotted bases are
+  deliberately kept out of the local inheritance narrowing, since a local
+  same-named class cannot be verified from a module prefix.
+
+### Deliberately not done
+
+- No blanket "class inherits an external base, therefore every unknown `self`
+  method is external" rule: instance attributes holding callables
+  (`self.callback(...)`) would be misclassified, and the cost outweighs the
+  gain.
+
+### Measured effect
+
+- skillspector (no truncation, clean 1:1): `callsUnresolved` 1,785 → 1,500,
+  `callsExternal` 6,503 → 6,788, while `calls` (4,673) and `callsAmbiguous`
+  (632) are unchanged — provenance reclassifies without adding edges or losing
+  attribution.
+- AITester (bounded by the 20,000-edge cap): unresolved 3,051 → 2,658,
+  ambiguous 8,662 → 8,628 (34 false-ambiguity cases where a same-named local
+  definition used to claim the call), external 35,884 → 36,407. The extra
+  external entries come from the cap moving later once fewer edges are built;
+  `callsTruncated` stays true.
+- This repository (no Python files) is unchanged: re-running the HEAD detector
+  against the current tree gives identical counts (1,060 unresolved / 10,428
+  external / 3,823 calls / 858 ambiguous).
+
+### Tests
+
+- 942 cases pass (LANG=en and zh): 9 provenance cases (repository-package
+  guard, relative imports never external, Python-only scope, external base
+  chain, bare call and module-receiver classification, repository imports
+  unaffected, dotted-base narrowing exclusion) and 1 inheritance-extraction
+  case for dotted/multi bases.
+
 ## [0.296.0] - 2026-11-30
 
 ### Added
