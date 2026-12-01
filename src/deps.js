@@ -2021,54 +2021,71 @@ function extractGdscriptImports(lines) {
  * @param {string} lang - 语言标识。
  * @returns {ImportInfo[]} 引用记录；不支持的语言返回空数组。
  */
+/** 把源码按 CRLF/CR 归一后切成行（各语言导入提取器共用）。 */
+const importLinesOf = (code) => code.replace(/\r\n?/g, '\n').split('\n')
+
+/**
+ * 语言 → 导入提取器表（v0.339 自 extractImports 的 if 链抽出；每语言至多一条，
+ * vue/svelte、verilog/systemverilog、c/cpp 共用提取器；未登记语言返回空）。
+ * @typedef {(code:string) => Array<object>} ImportExtractor
+ */
+const IMPORT_EXTRACTORS = {
+  vue: (code) => extractJsImports(importLinesOf(scriptBlockText(code))),
+  svelte: (code) => extractJsImports(importLinesOf(scriptBlockText(code))),
+  astro: (code) => extractJsImports(importLinesOf(astroBlockText(code))),
+  python: (code) => extractPythonImports(importLinesOf(code)),
+  javascript: (code) => extractJsImports(importLinesOf(code)),
+  typescript: (code) => extractJsImports(importLinesOf(code)),
+  go: (code) => extractGoImports(importLinesOf(code)),
+  rust: (code) => extractRustImports(importLinesOf(code)),
+  java: (code) => extractJavaImports(importLinesOf(code)),
+  csharp: (code) => extractCSharpImports(importLinesOf(code)),
+  kotlin: (code) => extractKotlinImports(importLinesOf(code)),
+  php: (code) => extractPhpImports(importLinesOf(code)),
+  ruby: (code) => extractRubyImports(importLinesOf(code)),
+  swift: (code) => extractSwiftImports(importLinesOf(code)),
+  scala: (code) => extractScalaImports(importLinesOf(code)),
+  dart: (code) => extractDartImports(importLinesOf(code)),
+  gdscript: (code) => extractGdscriptImports(importLinesOf(code)),
+  elixir: (code) => extractElixirImports(importLinesOf(code)),
+  lua: (code) => extractLuaImports(importLinesOf(code)),
+  zig: (code) => extractZigImports(importLinesOf(code)),
+  gleam: (code) => extractGleamImports(importLinesOf(code)),
+  shell: (code) => extractShellImports(importLinesOf(code)),
+  r: (code) => extractRImports(importLinesOf(code)),
+  julia: (code) => extractJuliaImports(importLinesOf(code)),
+  nim: (code) => extractNimImports(importLinesOf(code)),
+  ocaml: (code) => extractOcamlImports(importLinesOf(code)),
+  haskell: (code) => extractHaskellImports(importLinesOf(code)),
+  erlang: (code) => extractErlangImports(importLinesOf(code)),
+  solidity: (code) => extractSolidityImports(importLinesOf(code)),
+  clojure: (code) => extractClojureImports(importLinesOf(code)),
+  hcl: (code) => extractHclImports(importLinesOf(code)),
+  groovy: (code) => extractGroovyImports(importLinesOf(code)),
+  powershell: (code) => extractPowershellImports(importLinesOf(code)),
+  fortran: (code) => extractFortranImports(importLinesOf(code)),
+  perl: (code) => extractPerlImports(importLinesOf(code)),
+  pascal: (code) => extractPascalImports(importLinesOf(code)),
+  nix: (code) => extractNixImports(importLinesOf(code)),
+  vbnet: (code) => extractVbnetImports(importLinesOf(code)),
+  tcl: (code) => extractTclImports(importLinesOf(code)),
+  fsharp: (code) => extractFsharpImports(importLinesOf(code)),
+  ada: (code) => extractAdaImports(importLinesOf(code)),
+  verilog: (code) => extractVerilogImports(importLinesOf(code)),
+  systemverilog: (code) => extractVerilogImports(importLinesOf(code)),
+  objc: (code) => extractObjcImports(importLinesOf(code)),
+  c: (code) => extractCppImports(importLinesOf(code)),
+  cpp: (code) => extractCppImports(importLinesOf(code)),
+}
+
+/**
+ * 按语言提取源码的 import 清单（副作用导入与具名导入符号）。
+ * @param {string} code - 源码文本。
+ * @param {string} lang - 语言标识。
+ * @returns {Array<object>} 导入记录数组；未知语言或空文本返回空数组。
+ */
 export function extractImports(code, lang) {
   if (typeof code !== 'string' || code.length === 0) return []
-  if (lang === 'vue' || lang === 'svelte') {
-    return extractJsImports(scriptBlockText(code).replace(/\r\n?/g, '\n').split('\n'))
-  }
-  if (lang === 'astro') {
-    return extractJsImports(astroBlockText(code).replace(/\r\n?/g, '\n').split('\n'))
-  }
-  const lines = code.replace(/\r\n?/g, '\n').split('\n')
-  if (lang === 'python') return extractPythonImports(lines)
-  if (lang === 'javascript' || lang === 'typescript') return extractJsImports(lines)
-  if (lang === 'go') return extractGoImports(lines)
-  if (lang === 'rust') return extractRustImports(lines)
-  if (lang === 'java') return extractJavaImports(lines)
-  if (lang === 'csharp') return extractCSharpImports(lines)
-  if (lang === 'kotlin') return extractKotlinImports(lines)
-  if (lang === 'php') return extractPhpImports(lines)
-  if (lang === 'ruby') return extractRubyImports(lines)
-  if (lang === 'swift') return extractSwiftImports(lines)
-  if (lang === 'scala') return extractScalaImports(lines)
-  if (lang === 'dart') return extractDartImports(lines)
-  if (lang === 'gdscript') return extractGdscriptImports(lines)
-  if (lang === 'elixir') return extractElixirImports(lines)
-  if (lang === 'lua') return extractLuaImports(lines)
-  if (lang === 'zig') return extractZigImports(lines)
-  if (lang === 'gleam') return extractGleamImports(lines)
-  if (lang === 'shell') return extractShellImports(lines)
-  if (lang === 'r') return extractRImports(lines)
-  if (lang === 'julia') return extractJuliaImports(lines)
-  if (lang === 'nim') return extractNimImports(lines)
-  if (lang === 'ocaml') return extractOcamlImports(lines)
-  if (lang === 'haskell') return extractHaskellImports(lines)
-  if (lang === 'erlang') return extractErlangImports(lines)
-  if (lang === 'solidity') return extractSolidityImports(lines)
-  if (lang === 'clojure') return extractClojureImports(lines)
-  if (lang === 'hcl') return extractHclImports(lines)
-  if (lang === 'groovy') return extractGroovyImports(lines)
-  if (lang === 'powershell') return extractPowershellImports(lines)
-  if (lang === 'fortran') return extractFortranImports(lines)
-  if (lang === 'perl') return extractPerlImports(lines)
-  if (lang === 'pascal') return extractPascalImports(lines)
-  if (lang === 'nix') return extractNixImports(lines)
-  if (lang === 'vbnet') return extractVbnetImports(lines)
-  if (lang === 'tcl') return extractTclImports(lines)
-  if (lang === 'fsharp') return extractFsharpImports(lines)
-  if (lang === 'ada') return extractAdaImports(lines)
-  if (lang === 'verilog' || lang === 'systemverilog') return extractVerilogImports(lines)
-  if (lang === 'objc') return extractObjcImports(lines)
-  if (lang === 'c' || lang === 'cpp') return extractCppImports(lines)
-  return []
+  const extractor = IMPORT_EXTRACTORS[lang]
+  return extractor ? extractor(code) : []
 }

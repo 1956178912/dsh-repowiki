@@ -3,6 +3,17 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.340.0] - 2026-12-01
+
+- **extractImports 分发表重构（纯重构）**：导入提取的语言分发 if 链
+  （复杂度 48，45+ 语言 ~45 个分支）改为 `IMPORT_EXTRACTORS` 表（与
+  `SYMBOL_EXTRACTORS`/`IMPORT_RESOLVERS` 同范式）：每语言一条提取器，
+  vue/svelte、verilog/systemverilog、c/cpp 共用，未登记语言返回空；
+  各行扫描提取器共用的 CRLF 归一切行抽为 `importLinesOf` helper。
+  等价性经完整索引文档级 A/B：AITester（998 文件/4283 边/20000 调用）
+  与 skillspector（181/639/4601）**完整索引逐字节一致**；1043 测试
+  全绿。负担 1189→1155、high 147→146、max 49→48。
+
 ## [0.339.0] - 2026-12-01
 
 - **extractSymbols 分发表重构（纯重构）**：符号提取的语言分发 if 链

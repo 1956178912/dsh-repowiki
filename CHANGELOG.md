@@ -5,6 +5,23 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.340.0] - 2026-12-01
+
+### Changed
+
+- **extractImports dispatch table (pure refactor)**: the import-extraction
+  language dispatch if-chain (48 estimated complexity, ~45 branches over 45+
+  languages) is replaced by an `IMPORT_EXTRACTORS` table following the same
+  idiom as `SYMBOL_EXTRACTORS` / `IMPORT_RESOLVERS`: each language maps to an
+  extractor, `vue`/`svelte`, `verilog`/`systemverilog` and `c`/`cpp` share
+  theirs, unregistered languages return an empty array, and the CRLF
+  normalisation shared by every lines-based extractor becomes the
+  `importLinesOf` helper. Equivalence is proven by full index-document A/B:
+  AITester (998 files, 4283 edges, 20000 calls) and skillspector (181 files,
+  639 edges, 4601 calls) produce **byte-identical complete indexes**; all
+  1043 tests pass. Complexity burden 1189 → 1155, high 147 → 146, max
+  49 → 48.
+
 ## [0.339.0] - 2026-12-01
 
 ### Changed
