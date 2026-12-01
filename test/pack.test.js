@@ -14,8 +14,19 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 
 /** 取 npm pack --dry-run 的文件清单（不落盘）。 */
 function packFiles() {
-  const res = spawnSync('npm', ['pack', '--dry-run', '--json'], { cwd: ROOT, encoding: 'utf8' })
-  assert.equal(res.status, 0, `npm pack 失败：${res.stderr}`)
+  // Windows 上 npm 是 npm.cmd 批处理；Node 18.20+ 出于 CVE-2024-27980 修复，
+  // 无 shell 直接 spawn .cmd 会抛 EINVAL，必须走 shell 解析。
+  const isWin = process.platform === 'win32'
+  const res = spawnSync(isWin ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], {
+    cwd: ROOT, encoding: 'utf8', shell: isWin,
+  })
+  // 失败现场一次给齐：spawn 级错误（error）与进程级失败（status/stderr）
+  // 都可能为 null/undefined，统一拼进消息便于远程定位
+  assert.equal(
+    res.status, 0,
+    `npm pack 失败：status=${res.status} signal=${res.signal ?? '-'} ` +
+    `error=${res.error?.message ?? '-'} stderr=${String(res.stderr ?? '').slice(0, 400)}`,
+  )
   const entries = JSON.parse(res.stdout)
   return new Set(entries[0].files.map((f) => f.path))
 }

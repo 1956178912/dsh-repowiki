@@ -67,16 +67,23 @@ test('copyTree：不可读源目录计 skipped 不抛错', async () => {
 
 test('copyTree：失败明细有界上报（O2——不再只有匿名 skipped 计数）', async () => {
   const dir = makeDir({ 'src/a.md': 'a', 'src/b.md': 'b' })
-  const fs = makeFakeFs(dir)
-  // b.md 不可读（权限）→ 应进 failed 明细（path + reason），a.md 正常复制
-  nodefs.chmodSync(path.join(dir, 'src', 'b.md'), 0o000)
-  const counts = await copyTree(fs, path.join(dir, 'src'), path.join(dir, 'out'))
+  const base = makeFakeFs(dir)
+  // 故障注入代替 chmod 0o000：Windows/NTFS 不按 POSIX 模式拒绝读取，
+  // chmod 0o000 在 Windows runner 上不生效（文件照常可读），
+  // 改从 fake fs 层注入读取失败，三个平台行为一致可复现。
+  const failing = {
+    ...base,
+    async readText(target) {
+      if (target.displayPath.endsWith('b.md')) throw new Error('simulated permission denied')
+      return base.readText(target)
+    },
+  }
+  const counts = await copyTree(failing, path.join(dir, 'src'), path.join(dir, 'out'))
   assert.equal(counts.files, 1)
   assert.equal(counts.skipped, 1)
   assert.equal(counts.failed.length, 1, '失败明细应有 1 条')
   assert.match(counts.failed[0].path, /b\.md$/)
   assert.ok(counts.failed[0].reason.length > 0, '失败原因非空')
-  nodefs.chmodSync(path.join(dir, 'src', 'b.md'), 0o644)
 })
 
 test('copyTree：目标写入被截断时计失败而非静默成功', async () => {
