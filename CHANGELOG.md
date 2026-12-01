@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.341.0] - 2026-12-01
+
+### Changed
+
+- **collectSymbolUsages decomposition (pure refactor)**: the lexical usage
+  collector (48 estimated complexity) is regrouped around module-scope
+  helpers following the data flow — `collectUsageTargets` (match symbol
+  harvest with the 5-target cap), `dartLibraryScanState` (Dart same-library
+  file/symbol map with its own cap and overflow set),
+  `buildUsageScanPlan` (importer lookup, definition-file self-scan with the
+  definition range excluded, importer import lines and aliases, Dart
+  same-library registration), `scanUsageSites` (ordered file reads with
+  unreadable disclosure, per-name sort, shared site budget, truncation
+  flags) and `buildUsageEntries` (importer `(path, line)` dedup expansion,
+  cap-excluded importer truncation marking, entry assembly). The target key
+  format becomes the shared `usageTargetKey` helper. Equivalence is proven
+  by a query-level A/B differential on two corpora: a deterministic
+  target set driven directly through `collectSymbolUsages`
+  (cross-file symbols, line/no-line mix, over the 5-target cap) plus the
+  full `repowiki-cards usages=true` tool pipeline — AITester
+  (Python, definition/importer scanning with budget truncation) and
+  skillspector (Python, 19 sites truncated) produce **byte-identical**
+  results; all 1043 tests pass. Complexity burden 1155 → 1129, max 48 and
+  high 146 unchanged.
+
 ## [0.340.0] - 2026-12-01
 
 ### Changed

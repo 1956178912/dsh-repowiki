@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.341.0] - 2026-12-01
+
+- **collectSymbolUsages 分解（纯重构）**：词法使用点收集器（复杂度 48）
+  按数据流重组为模块作用域 helper——`collectUsageTargets`（命中符号
+  收割与 5 目标上限）、`dartLibraryScanState`（Dart 同库文件/符号映射、
+  独立上限与溢出集合）、`buildUsageScanPlan`（导入方查找、定义文件
+  自扫与定义范围排除、导入方 import 行与别名登记、同库文件注册）、
+  `scanUsageSites`（有序文件读取与不可读披露、逐符号排序、站点预算
+  共享与截断标记）、`buildUsageEntries`（导入方 (path, line) 去重展开、
+  文件上限外导入方的截断标记、条目汇总）；目标键格式抽为共享
+  `usageTargetKey`。等价性经查询级 A/B：确定性目标集直调
+  `collectSymbolUsages`（跨文件符号、行号混合、超 5 目标上限）+
+  完整 `repowiki-cards usages=true` 工具管线——AITester 与
+  skillspector 双侧**逐字节一致**（含预算截断路径）；1043 测试全绿。
+  负担 1155→1129，max 48、high 146 不变。
+
 ## [0.340.0] - 2026-12-01
 
 - **extractImports 分发表重构（纯重构）**：导入提取的语言分发 if 链

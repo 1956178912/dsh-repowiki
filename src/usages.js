@@ -295,7 +295,16 @@ export const MAX_USAGE_TARGETS = 5
  * @returns {Promise<{entries:Array, skipped:number, skippedFiles:number, truncated:boolean}>}
  *   逐符号使用点、目标数缺口、文件数缺口与截断标记。
  */
-export async function collectSymbolUsages(fs, root, edges, matches, files = []) {
+/** 使用点目标键（定义路径 + NUL + 符号名），plan/结果两地共用。 */
+const usageTargetKey = target => `${target.path}\u0000${target.name}`
+
+/**
+ * 从检索命中收集使用点目标（文件 × 符号，截断到 MAX_USAGE_TARGETS）。
+ * @param {Array<{path:string, symbols?:Array<{name:string, line?:number, endLine?:number}>}>} matches
+ *   - 定义文件命中（searchIndex 结果或符号锚点）。
+ * @returns {{targets:Array, selected:Array, skipped:number}} 全部目标、选中目标与超出数。
+ */
+function collectUsageTargets(matches) {
   /** @type {Array<{path:string, name:string, line?:number, endLine?:number}>} */
   const targets = []
   for (const match of matches) {
@@ -311,10 +320,47 @@ export async function collectSymbolUsages(fs, root, edges, matches, files = []) 
   }
   const selected = targets.slice(0, MAX_USAGE_TARGETS)
   const skipped = Math.max(0, targets.length - selected.length)
-  if (selected.length === 0) return { entries: [], skipped: 0, skippedFiles: 0, truncated: false }
+  return { targets, selected, skipped }
+}
 
-  /** 目标键（定义路径 + 符号名）→ 该定义的直接具名导入方。 */
-  const targetKey = target => `${target.path}\u0000${target.name}`
+/**
+ * Dart 同库扫描状态：同库文件 → 涉及符号集合，截断到 MAX_LIBRARY_FILES。
+ * 超出上限的同库文件涉及的符号进入 libraryOverflow（用于标记截断）。
+ * @param {Array<{path:string, name:string}>} selected - 选中目标。
+ * @param {Map<string, string[]>} siblingsByPath - dartLibrarySiblings 结果（文件 → 同库文件）。
+ * @returns {{libraryNames:Map<string, Set<string>>, scannedLibrary:string[], libraryOverflow:Set<string>}}。
+ */
+function dartLibraryScanState(selected, siblingsByPath) {
+  /** @type {Map<string, Set<string>>} */
+  const libraryNames = new Map()
+  for (const target of selected) {
+    for (const path of siblingsByPath.get(target.path) ?? []) {
+      const names = libraryNames.get(path) ?? new Set()
+      names.add(target.name)
+      libraryNames.set(path, names)
+    }
+  }
+  const libraryPaths = [...libraryNames.keys()].sort()
+  const scannedLibrary = libraryPaths.slice(0, MAX_LIBRARY_FILES)
+  /** 超出上限未扫描的同库文件涉及的符号（用于标记截断）。 */
+  const libraryOverflow = new Set()
+  for (const path of libraryPaths.slice(MAX_LIBRARY_FILES)) {
+    for (const name of libraryNames.get(path)) libraryOverflow.add(name)
+  }
+  return { libraryNames, scannedLibrary, libraryOverflow }
+}
+
+/**
+ * 构建扫描计划：目标键 → 直接具名导入方表、文件 → 符号 → 跳过行/闭区间/
+ * 别名表；并登记 Dart 同库文件（不占导入方名额）。
+ * @param {{selected:Array<{path:string, name:string, line?:number, endLine?:number}>,
+ *   edges:Array<{from:string, to:string, kind?:string, line?:number, symbols?:string[],
+ *     aliases?:Array<{from:string, to:string}>, hidden?:string[]}>,
+ *   files:Array<object>}} opts - { selected, edges, files }。
+ * @returns {{scanPlan:Map, importersByTarget:Map, definitionFiles:Set<string>,
+ *   scannedLibrary:string[], libraryOverflow:Set<string>, libraryScannedSet:Set<string>}}。
+ */
+function buildUsageScanPlan({ selected, edges, files }) {
   /** @type {Map<string, Array<{path:string, importLines:number[]}>>} */
   const importersByTarget = new Map()
   /** 文件 → 符号 → 跳过行/闭区间（import 行与定义范围）。 */
@@ -354,7 +400,7 @@ export async function collectSymbolUsages(fs, root, edges, matches, files = []) 
   const definitionFiles = new Set(selected.map(target => target.path))
   for (const target of selected) {
     const importers = usageImporters(edges, target, files)
-    importersByTarget.set(targetKey(target), importers)
+    importersByTarget.set(usageTargetKey(target), importers)
     // 定义文件也扫描（局部调用/同文件使用），定义本身的范围跳过
     planScan(target.path, target.name, {
       range: Number.isInteger(target.line)
@@ -371,36 +417,27 @@ export async function collectSymbolUsages(fs, root, edges, matches, files = []) 
   // Dart 同库文件（主库 + part）：组内可以直接使用彼此声明的符号，没有
   // import 边。作为额外扫描目标单独限额，不占依赖方名额，也不伪造成
   // importer 输出（`part` 不是 import）。
-  const siblingsByPath = dartLibrarySiblings(edges)
-  /** @type {Map<string, Set<string>>} */
-  const libraryNames = new Map()
-  for (const target of selected) {
-    for (const path of siblingsByPath.get(target.path) ?? []) {
-      const names = libraryNames.get(path) ?? new Set()
-      names.add(target.name)
-      libraryNames.set(path, names)
-    }
-  }
-  const libraryPaths = [...libraryNames.keys()].sort()
-  const scannedLibrary = libraryPaths.slice(0, MAX_LIBRARY_FILES)
-  /** 超出上限未扫描的同库文件涉及的符号（用于标记截断）。 */
-  const libraryOverflow = new Set()
-  for (const path of libraryPaths.slice(MAX_LIBRARY_FILES)) {
-    for (const name of libraryNames.get(path)) libraryOverflow.add(name)
-  }
-  const libraryScannedSet = new Set(scannedLibrary)
+  const { libraryNames, scannedLibrary, libraryOverflow } =
+    dartLibraryScanState(selected, dartLibrarySiblings(edges))
   for (const path of scannedLibrary) {
     for (const name of libraryNames.get(path)) planScan(path, name)
   }
-  /** @type {Set<string>} */
-  const importerPaths = new Set()
-  for (const importers of importersByTarget.values()) {
-    for (const importer of importers) importerPaths.add(importer.path)
+  return {
+    scanPlan, importersByTarget, definitionFiles,
+    scannedLibrary, libraryOverflow, libraryScannedSet: new Set(scannedLibrary),
   }
-  const selection = selectUsageFiles([...importerPaths].map(path => ({ path })))
-  // 定义文件与同库文件不计入 20 个导入方文件上限（各自单独限额）
-  const selectedFiles = new Set([...definitionFiles, ...scannedLibrary, ...selection.scanned])
-  const skippedFiles = new Set([...importerPaths].filter(path => !selectedFiles.has(path)))
+}
+
+/**
+ * 按扫描顺序读取文件并做词法使用点扫描（定义文件优先、其次同库文件、
+ * 最后按路径排序的具名导入方）；站点预算 MAX_USAGE_ENTRIES 全局共享。
+ * @param {{scanPlan:Map<string, Map<string, {lines:Set<number>, ranges:Array<[number, number]>, aliases:Set<string>}>>,
+ *   scanOrder:string[], initialTruncated:Set<string>,
+ *   fs:{readText:(path:string) => Promise<string>, resolve:(path:string, opts:object) => Promise<string>},
+ *   root:string}} opts - { scanPlan, scanOrder, initialTruncated, fs, root }。
+ * @returns {Promise<{sitesByName:Map, scannedByName:Map, unreadableByName:Map, truncatedNames:Set<string>}>}。
+ */
+async function scanUsageSites({ scanPlan, scanOrder, initialTruncated, fs, root }) {
   /** @type {Map<string, Array<{path:string, line:number, text:string}>>} */
   const sitesByName = new Map()
   /** @type {Map<string, Set<string>>} */
@@ -408,16 +445,8 @@ export async function collectSymbolUsages(fs, root, edges, matches, files = []) 
   /** @type {Map<string, string[]>} */
   const unreadableByName = new Map()
   /** @type {Set<string>} */
-  const truncatedNames = new Set()
-  for (const name of libraryOverflow) truncatedNames.add(name)
+  const truncatedNames = new Set(initialTruncated)
   let budget = MAX_USAGE_ENTRIES
-
-  // 定义文件优先，其次同库文件，最后按路径排序的具名导入方
-  const scanOrder = [
-    ...[...definitionFiles].sort(),
-    ...scannedLibrary,
-    ...selection.scanned.filter(path => !definitionFiles.has(path) && !libraryScannedSet.has(path)),
-  ]
   for (const path of scanOrder) {
     const names = scanPlan.get(path)
     if (!names) continue
@@ -453,15 +482,34 @@ export async function collectSymbolUsages(fs, root, edges, matches, files = []) 
       if (found.truncated) truncatedNames.add(name)
     }
   }
+  return { sitesByName, scannedByName, unreadableByName, truncatedNames }
+}
+
+/**
+ * 汇总逐符号使用点条目：导入方按 (path, line) 去重展开、文件上限外的
+ * 导入方把符号标记 truncated。
+ * @param {object} opts - { selected, importersByTarget, skippedFiles, sitesByName,
+ *   scannedByName, unreadableByName, truncatedNames }。
+ * @param {Array<{path:string, name:string, line?:number, endLine?:number}>} opts.selected - 选中目标。
+ * @param {Map<string, Array<{path:string, importLines:number[], names?:string[]}>>} opts.importersByTarget - 目标键 → 导入方。
+ * @param {Set<string>} opts.skippedFiles - 文件上限外的导入方。
+ * @param {Map<string, Array<object>>} opts.sitesByName - 符号 → 使用站点。
+ * @param {Map<string, Set<string>>} opts.scannedByName - 符号 → 已扫描文件。
+ * @param {Map<string, string[]>} opts.unreadableByName - 符号 → 不可读文件。
+ * @param {Set<string>} opts.truncatedNames - 截断符号集合（写入侧）。
+ * @returns {Array<object>} 条目数组。
+ */
+function buildUsageEntries({
+  selected, importersByTarget, skippedFiles, sitesByName, scannedByName, unreadableByName, truncatedNames,
+}) {
   for (const target of selected) {
-    const importers = importersByTarget.get(targetKey(target)) ?? []
+    const importers = importersByTarget.get(usageTargetKey(target)) ?? []
     if (importers.some(importer => skippedFiles.has(importer.path))) truncatedNames.add(target.name)
   }
-
   const entries = selected.map(target => {
     const seen = new Set()
     const importers = []
-    for (const importer of importersByTarget.get(targetKey(target)) ?? []) {
+    for (const importer of importersByTarget.get(usageTargetKey(target)) ?? []) {
       const lines = Array.isArray(importer.importLines) && importer.importLines.length > 0
         ? importer.importLines
         : [undefined]
@@ -484,6 +532,58 @@ export async function collectSymbolUsages(fs, root, edges, matches, files = []) 
       unreadable: [...new Set(unreadableByName.get(target.name) ?? [])].sort(),
       truncated: truncatedNames.has(target.name),
     }
+  })
+  return entries
+}
+
+/**
+ * 收集命中符号的词法使用点。
+ *
+ * 在**直接具名导入方**、**符号定义文件**与 **Dart 同库文件（主库 + part）**
+ * 里定位：依赖边必须显式列出该符号，副作用导入与引用同文件其他符号的边
+ * 不算证据；定义文件用于发现同文件内的局部调用，定义所在行范围通过
+ * `skipRanges` 排除；同库文件之间没有 import 边，作为额外扫描目标单独
+ * 限额（`MAX_LIBRARY_FILES`），不计入导入方名额。导入方文件数、每符号
+ * 站点数与总站点数均有上限；读取失败的文件逐个披露（unknown，不是未
+ * 使用），因文件上限未扫描的导入方计入 `skippedFiles` 并把相关符号标记
+ * 为 truncated。
+ * @param {any} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @param {Array<{from:string, to:string, kind?:string, line?:number, symbols?:string[],
+ *   aliases?:Array<{from:string, to:string}>, hidden?:string[]}>} edges - 索引依赖边。
+ * @param {Array<{path:string, symbols?:Array<{name:string, line?:number, endLine?:number}>}>} matches
+ *   - 定义文件命中（searchIndex 结果或符号锚点）。
+ * @param {Array<{path?:string, lang?:string, symbols?:Array<{name?:string, exported?:boolean}>}>} [files]
+ *   - 索引文件条目；提供时沿再导出链纳入 barrel 导入方。
+ * @returns {Promise<{entries:Array, skipped:number, skippedFiles:number, truncated:boolean}>}
+ *   逐符号使用点、目标数缺口、文件数缺口与截断标记。
+ */
+export async function collectSymbolUsages(fs, root, edges, matches, files = []) {
+  const { selected, skipped } = collectUsageTargets(matches)
+  if (selected.length === 0) return { entries: [], skipped: 0, skippedFiles: 0, truncated: false }
+  const {
+    scanPlan, importersByTarget, definitionFiles,
+    scannedLibrary, libraryOverflow, libraryScannedSet,
+  } = buildUsageScanPlan({ selected, edges, files })
+  /** @type {Set<string>} */
+  const importerPaths = new Set()
+  for (const importers of importersByTarget.values()) {
+    for (const importer of importers) importerPaths.add(importer.path)
+  }
+  const selection = selectUsageFiles([...importerPaths].map(path => ({ path })))
+  // 定义文件与同库文件不计入 20 个导入方文件上限（各自单独限额）
+  const selectedFiles = new Set([...definitionFiles, ...scannedLibrary, ...selection.scanned])
+  const skippedFiles = new Set([...importerPaths].filter(path => !selectedFiles.has(path)))
+  // 定义文件优先，其次同库文件，最后按路径排序的具名导入方
+  const scanOrder = [
+    ...[...definitionFiles].sort(),
+    ...scannedLibrary,
+    ...selection.scanned.filter(path => !definitionFiles.has(path) && !libraryScannedSet.has(path)),
+  ]
+  const { sitesByName, scannedByName, unreadableByName, truncatedNames } =
+    await scanUsageSites({ scanPlan, scanOrder, initialTruncated: libraryOverflow, fs, root })
+  const entries = buildUsageEntries({
+    selected, importersByTarget, skippedFiles, sitesByName, scannedByName, unreadableByName, truncatedNames,
   })
   return { entries, skipped, skippedFiles: selection.skipped, truncated: truncatedNames.size > 0 }
 }
