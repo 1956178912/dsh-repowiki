@@ -561,6 +561,96 @@ function maskSources(text, lang = '') {
  */
 const SWIFT_PROTOCOL_SUFFIXES = ['Protocol', 'Delegate', 'DataSource', 'Convertible', 'Representable']
 
+/**
+ * JS/TS 的 `class B extends A` 继承对提取。
+ * @param {string} line - 遮蔽后的源码行。
+ * @param {(name:string, base:string, module?:string) => void} add - 去重登记回调。
+ * @returns {void}
+ */
+function collectExtendsInheritance(line, add) {
+  const reExtends = /\bclass\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$]*)/g
+  let match = reExtends.exec(line)
+  while (match !== null) {
+    add(match[1], match[2])
+    match = reExtends.exec(line)
+  }
+}
+
+/**
+ * Python 的 `class B(A):`、`class B(pkg.A):`、`class B(A, C)` 与
+ * `class B(metaclass=M)` 基类提取；基类归一到最后一段，模块前缀保留在 module 上。
+ * @param {string} line - 遮蔽后的源码行。
+ * @param {(name:string, base:string, module?:string) => void} add - 去重登记回调。
+ * @returns {void}
+ */
+function collectPythonInheritance(line, add) {
+  const rePythonClass = /^\s*class\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*:/g
+  let match = rePythonClass.exec(line)
+  while (match !== null) {
+    for (const raw of match[2].split(',')) {
+      const token = raw.trim()
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/\s+/g, '')
+      if (!token || token.includes('=') || token.startsWith('*') || token.startsWith('**')) continue
+      const dotted = /^([A-Za-z_]\w*(?:\.(?:[A-Za-z_]\w*))*)$/.exec(token)
+      if (!dotted) continue
+      const parts = dotted[1].split('.')
+      add(match[1], parts[parts.length - 1], parts.slice(0, -1).join('.'))
+    }
+    match = rePythonClass.exec(line)
+  }
+}
+
+/**
+ * C# 的 `class B : A, IFoo` 基类提取。只取第一个基础项，
+ * 且按 `I`+大写 的接口约定排除。
+ * @param {string} line - 遮蔽后的源码行。
+ * @param {(name:string, base:string, module?:string) => void} add - 去重登记回调。
+ * @returns {void}
+ */
+function collectCSharpInheritance(line, add) {
+  const reCSharp = /^\s*(?:(?:public|internal|private|protected|static|sealed|abstract|partial|readonly|unsafe|file|new)\s+)*(?:class|record|struct)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)/g
+  let match = reCSharp.exec(line)
+  while (match !== null) {
+    if (!/^I[A-Z]/.test(match[2])) add(match[1], match[2])
+    match = reCSharp.exec(line)
+  }
+}
+
+/**
+ * Kotlin 的 `class B : A()` 基类提取（带构造括号才是基类，接口无括号）；
+ * 带点基类归一到最后一段。
+ * @param {string} line - 遮蔽后的源码行。
+ * @param {(name:string, base:string, module?:string) => void} add - 去重登记回调。
+ * @returns {void}
+ */
+function collectKotlinInheritance(line, add) {
+  const reKotlin = /^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|enum|annotation|value|inline|expect|actual|external)\s+)*class\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)\s*\(/g
+  let match = reKotlin.exec(line)
+  while (match !== null) {
+    add(match[1], match[2].slice(match[2].lastIndexOf('.') + 1))
+    match = reKotlin.exec(line)
+  }
+}
+
+/**
+ * Swift 的 `class B: A, P` 基类提取。只取 class/actor 的第一个基础项，
+ * 排除常见协议名后缀（Protocol/Delegate 等）。
+ * @param {string} line - 遮蔽后的源码行。
+ * @param {(name:string, base:string, module?:string) => void} add - 去重登记回调。
+ * @returns {void}
+ */
+function collectSwiftInheritance(line, add) {
+  const reSwift = /^\s*(?:(?:public|internal|private|fileprivate|open|final|abstract|required|convenience|override)\s+)*(?:class|actor)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)/g
+  let match = reSwift.exec(line)
+  while (match !== null) {
+    if (!SWIFT_PROTOCOL_SUFFIXES.some(suffix => match[2].endsWith(suffix))) {
+      add(match[1], match[2])
+    }
+    match = reSwift.exec(line)
+  }
+}
+
 export function extractClassInheritance(text, lang = '') {
   if (typeof text !== 'string' || text.length === 0) return []
   const out = []
@@ -574,58 +664,11 @@ export function extractClassInheritance(text, lang = '') {
     out.push(module ? { name, base, module } : { name, base })
   }
   for (const line of maskSources(text, lang)) {
-    const reExtends = /\bclass\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$]*)/g
-    let match = reExtends.exec(line)
-    while (match !== null) {
-      add(match[1], match[2])
-      match = reExtends.exec(line)
-    }
-    // Python：`class B(A):`、`class B(pkg.A):`、`class B(A, C):` 与
-    // `class B(metaclass=M)`；基类归一到最后一段，模块前缀保留在 module 上
-    const rePythonClass = /^\s*class\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*:/g
-    match = rePythonClass.exec(line)
-    while (match !== null) {
-      for (const raw of match[2].split(',')) {
-        const token = raw.trim()
-          .replace(/\[[^\]]*\]/g, '')
-          .replace(/\s+/g, '')
-        if (!token || token.includes('=') || token.startsWith('*') || token.startsWith('**')) continue
-        const dotted = /^([A-Za-z_]\w*(?:\.(?:[A-Za-z_]\w*))*)$/.exec(token)
-        if (!dotted) continue
-        const parts = dotted[1].split('.')
-        const base = parts[parts.length - 1]
-        const module = parts.slice(0, -1).join('.')
-        add(match[1], base, module)
-      }
-      match = rePythonClass.exec(line)
-    }
-    if (lang === 'csharp') {
-      // C#：`class B : A, IFoo`。只取第一个基础项，且按 I+大写 的接口约定排除
-      const reCSharp = /^\s*(?:(?:public|internal|private|protected|static|sealed|abstract|partial|readonly|unsafe|file|new)\s+)*(?:class|record|struct)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)/g
-      match = reCSharp.exec(line)
-      while (match !== null) {
-        if (!/^I[A-Z]/.test(match[2])) add(match[1], match[2])
-        match = reCSharp.exec(line)
-      }
-    } else if (lang === 'kotlin') {
-      // Kotlin：`class B : A()` 才是基类（带构造括号）；接口无括号
-      const reKotlin = /^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|enum|annotation|value|inline|expect|actual|external)\s+)*class\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)\s*\(/g
-      match = reKotlin.exec(line)
-      while (match !== null) {
-        add(match[1], match[2].slice(match[2].lastIndexOf('.') + 1))
-        match = reKotlin.exec(line)
-      }
-    } else if (lang === 'swift') {
-      // Swift：`class B: A, P`。只取 class/actor 的第一个基础项，排除常见协议名
-      const reSwift = /^\s*(?:(?:public|internal|private|fileprivate|open|final|abstract|required|convenience|override)\s+)*(?:class|actor)\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)/g
-      match = reSwift.exec(line)
-      while (match !== null) {
-        if (!SWIFT_PROTOCOL_SUFFIXES.some(suffix => match[2].endsWith(suffix))) {
-          add(match[1], match[2])
-        }
-        match = reSwift.exec(line)
-      }
-    }
+    collectExtendsInheritance(line, add)
+    collectPythonInheritance(line, add)
+    if (lang === 'csharp') collectCSharpInheritance(line, add)
+    else if (lang === 'kotlin') collectKotlinInheritance(line, add)
+    else if (lang === 'swift') collectSwiftInheritance(line, add)
   }
   return out
 }
@@ -1155,6 +1198,62 @@ function narrowByParent(candidates, site, inheritance) {
 }
 
 /**
+ * 框架属性生成器（pytest.mark 等）的外部证据：仓库内无同名符号才判。
+ * @param {string} name - receiver 或链根名。
+ * @param {Set<string>} [knownNames] - 仓库所有符号名。
+ * @returns {boolean} 属于框架属性生成器且仓库内无同名符号。
+ */
+function frameworkPropertyReceiver(name, knownNames) {
+  return !!name && FRAMEWORK_PROPERTY_RECEIVERS.has(name) && !(knownNames && knownNames.has(name))
+}
+
+/**
+ * Python 语言的外部调用证明（receiver/内置/标准库/方法族）。
+ * 仅判定可确定的外部情形；不命中返回 false 由调用方继续后续通用检查。
+ * @param {string} name - 调用名。
+ * @param {string} receiver - receiver（空串表示 bare 调用）。
+ * @param {Set<string>} [knownNames] - 仓库所有符号名。
+ * @returns {boolean} 命中 Python 白名单的外部证据。
+ */
+function pythonExternalProof(name, receiver, knownNames) {
+  if (receiver && PYTHON_MODULE_RECEIVERS.has(receiver)) return true
+  if (frameworkPropertyReceiver(receiver, knownNames)) return true
+  if (!receiver && (PYTHON_BUILTINS.has(name) || PYTHON_STDLIB_TYPES.has(name))) return true
+  // 内置方法既可能带 receiver（lines.append）也可能 bare（导入的 patch）
+  if (PYTHON_BUILTIN_METHODS.has(name)) return true
+  // pydantic 模型族：receiver 是仓库内类、方法继承自外部 BaseModel
+  if (receiver && PYDANTIC_MODEL_METHODS.has(name)
+      && knownNames && knownNames.has(receiver)) return true
+  return false
+}
+
+/**
+ * 多段限定链的外部证明：外部证据在链根（path/mock/sys）上。
+ * Python 与通用 receiver 表分别判定；self/this/super 链根由调用方排除。
+ * @param {string} chainRoot - 链根名。
+ * @param {string} lang - 语言 id。
+ * @param {Set<string>} [knownNames] - 仓库所有符号名。
+ * @returns {boolean} 链根属于已知外部模块对象。
+ */
+function isExternalChainRoot(chainRoot, lang, knownNames) {
+  if (lang === 'python') {
+    if (PYTHON_MODULE_RECEIVERS.has(chainRoot)) return true
+    if (frameworkPropertyReceiver(chainRoot, knownNames)) return true
+    return false
+  }
+  return EXTERNAL_RECEIVERS.has(chainRoot)
+}
+
+/**
+ * self/this/super 链根（以及空链根）：绝不判外部的内部引用。
+ * @param {string} [chainRoot] - 链根名。
+ * @returns {boolean} 属于内部引用链根。
+ */
+function isSelfChainRoot(chainRoot) {
+  return !chainRoot || chainRoot === 'self' || chainRoot === 'this' || chainRoot === 'super'
+}
+
+/**
  * 判断一个没有本仓库定义的调用点是否属于已知外部 API。
  * 保守：只有命中明确的模块对象、框架属性生成器（pytest `mark`，仓库内
  * 无同名符号时）、全局函数或在无定义时命中内置原型方法名才算外部；
@@ -1170,18 +1269,7 @@ function narrowByParent(candidates, site, inheritance) {
 export function isExternalCall(site, lang = '', knownNames) {
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
   if (knownNames && knownNames.has(site.name)) return false
-  if (lang === 'python') {
-    if (receiver && PYTHON_MODULE_RECEIVERS.has(receiver)) return true
-    // 框架属性生成器（pytest.mark 等）：仓库内无同名 receiver 符号才判
-    if (receiver && FRAMEWORK_PROPERTY_RECEIVERS.has(receiver)
-        && !(knownNames && knownNames.has(receiver))) return true
-    if (!receiver && (PYTHON_BUILTINS.has(site.name) || PYTHON_STDLIB_TYPES.has(site.name))) return true
-    // 内置方法既可能带 receiver（lines.append）也可能 bare（导入的 patch）
-    if (PYTHON_BUILTIN_METHODS.has(site.name)) return true
-    // pydantic 模型族：receiver 是仓库内类、方法继承自外部 BaseModel
-    if (receiver && PYDANTIC_MODEL_METHODS.has(site.name)
-        && knownNames && knownNames.has(receiver)) return true
-  }
+  if (lang === 'python' && pythonExternalProof(site.name, receiver, knownNames)) return true
   if (receiver && EXTERNAL_RECEIVERS.has(receiver)) return true
   if (!receiver && EXTERNAL_GLOBALS.has(site.name)) return true
   if (EXTERNAL_METHODS.has(site.name)) return true
@@ -1189,12 +1277,7 @@ export function isExternalCall(site, lang = '', knownNames) {
   // `sys.stdout.reconfigure()` 的外部证据在链根（path/mock/sys）上；
   // self/this/super 链根绝不判外部（self._condition.wait 是仓库内引用）
   const chainRoot = receiverChainRoot(site)
-  if (chainRoot && chainRoot !== 'self' && chainRoot !== 'this' && chainRoot !== 'super') {
-    if (lang === 'python') {
-      if (PYTHON_MODULE_RECEIVERS.has(chainRoot)) return true
-      if (FRAMEWORK_PROPERTY_RECEIVERS.has(chainRoot) && !(knownNames && knownNames.has(chainRoot))) return true
-    } else if (EXTERNAL_RECEIVERS.has(chainRoot)) return true
-  }
+  if (!isSelfChainRoot(chainRoot) && isExternalChainRoot(chainRoot, lang, knownNames)) return true
   return false
 }
 
