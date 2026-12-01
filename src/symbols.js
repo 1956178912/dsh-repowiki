@@ -6819,51 +6819,69 @@ function extractGdscript(lines) {
   return symbols
 }
 
+/**
+ * 语言 → 符号提取器表（v0.338 自 extractSymbols 的 if 链抽出；每语言至多一条，
+ * vue/svelte、verilog/systemverilog、c/cpp 共用提取器；未登记语言返回空）。
+ * @typedef {(code:string) => Array<object>} SymbolExtractor
+ */
+const SYMBOL_EXTRACTORS = {
+  vue: (code) => extractJsLike(toLines(scriptBlockText(code))),
+  svelte: (code) => extractJsLike(toLines(scriptBlockText(code))),
+  astro: (code) => extractJsLike(toLines(astroBlockText(code))),
+  gdscript: (code) => extractGdscript(toLines(code)),
+  python: (code) => extractPython(toLines(code)),
+  javascript: (code) => extractJsLike(toLines(code)),
+  typescript: (code) => extractJsLike(toLines(code)),
+  go: (code) => extractGo(toLines(code)),
+  rust: (code) => extractRust(toLines(code)),
+  java: (code) => extractJava(toLines(code)),
+  csharp: (code) => extractCSharp(toLines(code)),
+  kotlin: (code) => extractKotlin(toLines(code)),
+  php: (code) => extractPhp(toLines(code)),
+  ruby: (code) => extractRuby(toLines(code)),
+  swift: (code) => extractSwift(toLines(code)),
+  scala: (code) => extractScala(toLines(code)),
+  dart: (code) => extractDart(toLines(code)),
+  elixir: (code) => extractElixir(toLines(code)),
+  lua: (code) => extractLua(toLines(code)),
+  zig: (code) => extractZig(toLines(code)),
+  gleam: (code) => extractGleam(toLines(code)),
+  shell: (code) => extractShell(toLines(code)),
+  r: (code) => extractR(toLines(code)),
+  julia: (code) => extractJulia(toLines(code)),
+  nim: (code) => extractNim(toLines(code)),
+  ocaml: (code) => extractOcaml(toLines(code)),
+  haskell: (code) => extractHaskell(toLines(code)),
+  erlang: (code) => extractErlang(toLines(code)),
+  solidity: (code) => extractSolidity(toLines(code)),
+  clojure: (code) => extractClojure(toLines(code)),
+  hcl: (code) => extractHcl(toLines(code)),
+  groovy: (code) => extractGroovy(toLines(code)),
+  powershell: (code) => extractPowershell(toLines(code)),
+  fortran: (code) => extractFortran(toLines(code)),
+  perl: (code) => extractPerl(toLines(code)),
+  pascal: (code) => extractPascal(toLines(code)),
+  nix: (code) => extractNix(toLines(code)),
+  vbnet: (code) => extractVbnet(toLines(code)),
+  tcl: (code) => extractTcl(toLines(code)),
+  fsharp: (code) => extractFsharp(toLines(code)),
+  ada: (code) => extractAda(toLines(code)),
+  verilog: (code) => extractVerilog(toLines(code)),
+  systemverilog: (code) => extractVerilog(toLines(code)),
+  objc: (code) => extractObjc(toLines(code)),
+  matlab: (code) => extractMatlab(toLines(code)),
+  c: (code) => extractCpp(toLines(code)),
+  cpp: (code) => extractCpp(toLines(code)),
+}
+
+/**
+ * 按语言提取源码的符号清单。
+ * @param {string} code - 源码文本。
+ * @param {string} lang - 语言标识。
+ * @returns {Array<object>} 符号数组；未知语言或空文本返回空数组。
+ */
 export function extractSymbols(code, lang) {
   if (typeof code !== 'string' || code.length === 0) return []
-  if (lang === 'vue' || lang === 'svelte') return extractJsLike(toLines(scriptBlockText(code)))
-  if (lang === 'astro') return extractJsLike(toLines(astroBlockText(code)))
-  if (lang === 'gdscript') return extractGdscript(toLines(code))
-  const lines = toLines(code)
-  if (lang === 'python') return extractPython(lines)
-  if (lang === 'javascript' || lang === 'typescript') return extractJsLike(lines)
-  if (lang === 'go') return extractGo(lines)
-  if (lang === 'rust') return extractRust(lines)
-  if (lang === 'java') return extractJava(lines)
-  if (lang === 'csharp') return extractCSharp(lines)
-  if (lang === 'kotlin') return extractKotlin(lines)
-  if (lang === 'php') return extractPhp(lines)
-  if (lang === 'ruby') return extractRuby(lines)
-  if (lang === 'swift') return extractSwift(lines)
-  if (lang === 'scala') return extractScala(lines)
-  if (lang === 'dart') return extractDart(lines)
-  if (lang === 'elixir') return extractElixir(lines)
-  if (lang === 'lua') return extractLua(lines)
-  if (lang === 'zig') return extractZig(lines)
-  if (lang === 'gleam') return extractGleam(lines)
-  if (lang === 'shell') return extractShell(lines)
-  if (lang === 'r') return extractR(lines)
-  if (lang === 'julia') return extractJulia(lines)
-  if (lang === 'nim') return extractNim(lines)
-  if (lang === 'ocaml') return extractOcaml(lines)
-  if (lang === 'haskell') return extractHaskell(lines)
-  if (lang === 'erlang') return extractErlang(lines)
-  if (lang === 'solidity') return extractSolidity(lines)
-  if (lang === 'clojure') return extractClojure(lines)
-  if (lang === 'hcl') return extractHcl(lines)
-  if (lang === 'groovy') return extractGroovy(lines)
-  if (lang === 'powershell') return extractPowershell(lines)
-  if (lang === 'fortran') return extractFortran(lines)
-  if (lang === 'perl') return extractPerl(lines)
-  if (lang === 'pascal') return extractPascal(lines)
-  if (lang === 'nix') return extractNix(lines)
-  if (lang === 'vbnet') return extractVbnet(lines)
-  if (lang === 'tcl') return extractTcl(lines)
-  if (lang === 'fsharp') return extractFsharp(lines)
-  if (lang === 'ada') return extractAda(lines)
-  if (lang === 'verilog' || lang === 'systemverilog') return extractVerilog(lines)
-  if (lang === 'objc') return extractObjc(lines)
-  if (lang === 'matlab') return extractMatlab(lines)
-  if (lang === 'c' || lang === 'cpp') return extractCpp(lines)
-  return []
+  const extractor = SYMBOL_EXTRACTORS[lang]
+  return extractor ? extractor(code) : []
 }

@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.339.0] - 2026-12-01
+
+### Changed
+
+- **extractSymbols dispatch table (pure refactor)**: the symbol-extraction
+  language dispatch if-chain (49 estimated complexity, ~45 branches over 45+
+  languages) is replaced by a `SYMBOL_EXTRACTORS` table (same idiom as
+  `IMPORT_RESOLVERS` / `STACK_DETECTORS` / `NESTED_MANIFEST_RULES`): each
+  language maps to an extractor, `vue`/`svelte`, `verilog`/`systemverilog`
+  and `c`/`cpp` share theirs, and unregistered languages return an empty
+  array. Equivalence is proven by full index-document A/B: AITester (998
+  files, 21734 symbols, 20000 calls) and skillspector (181 files, 3407
+  symbols, 4601 calls) produce **byte-identical complete indexes**; all
+  1043 tests pass. Complexity burden 1224 → 1189, high 148 → 147, max
+  50 → 49.
+
+### Security
+
+- **cross-spawn 7.0.6 → 7.1.2**: critical advisory GHSA-ghv9-86vm-4v8m
+  (command injection on Windows when spawning batch files, affects
+  7.0.0–7.0.6), pulled in transitively via eslint. Patched in place
+  (still within eslint's declared `^7.0.6` range, lockfile-only change);
+  `npm audit --audit-level=high` is clean again.
+
 ## [0.338.0] - 2026-12-01
 
 ### Changed

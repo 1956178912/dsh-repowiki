@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.339.0] - 2026-12-01
+
+- **extractSymbols 分发表重构（纯重构）**：符号提取的语言分发 if 链
+  （复杂度 49，45+ 语言 ~45 个分支）改为 `SYMBOL_EXTRACTORS` 表（与
+  `IMPORT_RESOLVERS`/`STACK_DETECTORS`/`NESTED_MANIFEST_RULES` 同范式）：
+  每语言一条提取器，vue/svelte、verilog/systemverilog、c/cpp 共用，
+  未登记语言返回空数组。等价性经完整索引文档级 A/B：AITester（998 文件/
+  21734 符号/20000 调用）与 skillspector（181/3407/4601）**完整索引逐
+  字节一致**；1043 测试全绿。负担 1224→1189、high 148→147、max 50→49。
+- **安全：cross-spawn 7.0.6→7.1.2**：严重 advisory GHSA-ghv9-86vm-4v8m
+  （Windows 批处理文件命令注入，影响 7.0.0–7.0.6），经 eslint 间接引入。
+  就地修补（仍在 eslint 声明的 ^7.0.6 范围内，仅 lockfile 变更）；
+  `npm audit --audit-level=high` 恢复归零。
+
 ## [0.338.0] - 2026-12-01
 
 - **resolveImportEdge 分发表重构（纯重构）**：语言分发的 if 链（复杂度
