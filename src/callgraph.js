@@ -1276,21 +1276,14 @@ function narrowByImports(candidates, site, bindings, classPaths) {
 }
 
 /**
- * 把调用点解析到仓库内唯一定义，产出调用边。
- * 函数/方法调用解析到定义符号；没有任何函数/方法候选的裸类名调用解析到
- * 唯一类符号（构造边，toSymbol 为类名，语义是实例化该类）。
- * @param {object[]} files - 索引文件条目（含 path/symbols/callSites）。
- * @param {Array<object>} [edges] - 文件级依赖边，用于导入绑定感知的候选收窄。
- * @param {Array<object>|null} [diagnostics] - 可选的未解析明细收集器（诊断脚本用）；
- *   传入数组时每发现一个 unresolved 调用点追加 `{path,line,name,receiver,lang}`。
- *   索引与影响面不传，运行时无额外开销。
- * @returns {{calls: object[], truncated: boolean, ambiguous: number,
- *   unresolved: number, external: number}}
- *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
- *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
+ * 建造可调用定义表与全量符号名集合（供归因候选与外部调用守卫）。
+ * knownNames 收录全部符号名（含 class/type/enum/variable）；
+ * definitions 只收函数/方法（CALLABLE_KINDS），按名分组。
+ * @param {object[]} entries - 索引文件条目（已剔除非法条目的同形态列表）。
+ * @returns {{definitions:Map<string, Array<{path:string, line:number, parent?:string, name:string}>>,
+ *   knownNames:Set<string>}} 定义表与符号名集合。
  */
-export function buildCallEdges(files, edges, diagnostics = null) {
-  const entries = Array.isArray(files) ? files : []
+function buildCallDefinitions(entries) {
   /** @type {Map<string, Array<{path:string, line:number, parent?:string, name:string}>} */
   const definitions = new Map()
   /** @type {Set<string>} 所有符号名（含 class/type/enum/variable），供外部调用守卫 */
@@ -1310,7 +1303,19 @@ export function buildCallEdges(files, edges, diagnostics = null) {
       definitions.set(sym.name, list)
     }
   }
-  // 轻量继承图：只收同名类恰好一条声明的基类，歧义整类不猜
+  return { definitions, knownNames }
+}
+
+/**
+ * 建造继承收窄三表：本地继承图（只收同名类恰好一条声明且基类在仓库内有
+ * class 定义的条目——带点基类一律不进本地收窄，避免与仓库内同名类串线；
+ * 外部接口/第三方基类没有本地方法可归因，当祖先只会制造误报）、类名集合
+ * 与类名 → 声明文件集合（供构造归因与导入收窄共用）。
+ * @param {object[]} entries - 索引文件条目。
+ * @returns {{inheritance:Map<string, string>, classNames:Set<string>,
+ *   classPaths:Map<string, Set<string>>}} 继承图、类名集合、类路径表。
+ */
+function buildInheritanceTables(entries) {
   /** @type {Map<string, string[]>} */
   const inheritanceCandidates = new Map()
   for (const file of entries) {
@@ -1325,8 +1330,6 @@ export function buildCallEdges(files, edges, diagnostics = null) {
       inheritanceCandidates.set(rel.name, list)
     }
   }
-  // 基类必须在仓库内有 class 定义：外部接口/第三方基类没有本地方法可归因，
-  // 把它当祖先只会制造误报
   const classNames = new Set()
   /** @type {Map<string, Set<string>>} */
   const classPaths = new Map()
@@ -1345,10 +1348,15 @@ export function buildCallEdges(files, edges, diagnostics = null) {
   for (const [name, bases] of inheritanceCandidates) {
     if (bases.length === 1 && classNames.has(bases[0])) inheritance.set(name, bases[0])
   }
-  const importBindings = buildImportBindings(edges, entries)
-  // 导入来源证明：索引自己解析不出边的非相对导入，其绑定名属于索引外
-  const externalImports = buildExternalImports(entries, edges)
-  // 赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询
+  return { inheritance, classNames, classPaths }
+}
+
+/**
+ * 建造赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询。
+ * @param {object[]} entries - 索引文件条目。
+ * @returns {Map<string, Map<string, {name:string, producer:string, producers:string[]}>>} 来源表。
+ */
+function buildReceiverOriginsTable(entries) {
   /** @type {Map<string, Map<string, {name:string, producer:string, producers:string[]}>>} */
   const receiverOrigins = new Map()
   for (const file of entries) {
@@ -1365,6 +1373,91 @@ export function buildCallEdges(files, edges, diagnostics = null) {
     }
     if (map.size > 0) receiverOrigins.set(file.path, map)
   }
+  return receiverOrigins
+}
+
+/**
+ * 导入来源外部证明：这个名字在本文件里绑定到索引外的导入（或 receiver
+ * 是外部模块对象，含 `import x` 直接绑定的模块名 / 多段 receiver 的链根），
+ * 那么它既不是仓库符号、也不该被仓库里同名定义认领。
+ * @param {{names:Set<string>, boundModules?:Set<string>}|undefined} externalInfo - 本文件的外部导入证据。
+ * @param {{name:string}} site - 调用点。
+ * @param {string} receiver - 调用点 receiver（空串=裸调用）。
+ * @param {string} chainRoot - 多段 receiver 的链根（无则空串）。
+ * @returns {boolean} 命中外部导入证据。
+ */
+function isExternalReceiverBinding(externalInfo, site, receiver, chainRoot) {
+  if (!externalInfo) return false
+  if (receiver) {
+    return externalInfo.names.has(receiver) || externalInfo.boundModules?.has(receiver)
+      || Boolean(chainRoot && (externalInfo.names.has(chainRoot) || externalInfo.boundModules?.has(chainRoot)))
+  }
+  return externalInfo.names.has(site.name)
+}
+
+/**
+ * 构造调用归因：无函数/方法候选的裸 Foo() 或模块限定的 `ex.Foo()` 可能是
+ * 实例化仓库内类。类符号本身即归因目标（影响面按类名匹配，实例化点就是
+ * 类的使用证据）；本地定义优先，其次导入绑定（含 barrel 唯一来源）收窄，
+ * 仍不唯一则歧义。receiver 形态只在 receiverScope 唯一文件内找类——其余
+ * receiver（self/局部变量/外部库）调用方不进入本函数（receiverScope 为 null）。
+ * @param {{name:string}} site - 调用点。
+ * @param {{paths:Set<string>, names:Set<string>}|undefined} binding - 裸调用的导入绑定。
+ * @param {{paths:Set<string>|null}} receiverScope - receiver 限定的候选文件集（null=不限）。
+ * @param {Map<string, Set<string>>} classPaths - 类名 → 声明文件集合。
+ * @param {{path:string}} file - 调用点所在文件条目。
+ * @returns {{target:{path:string,name:string}}|{ambiguous:true}|null}
+ *   唯一构造目标 / 歧义 / 无类候选（交回上层按未解析处理）。
+ */
+function resolveConstructorTarget({ site, binding, receiverScope, classPaths, file }) {
+  const ctorNames = new Set([site.name])
+  if (binding) for (const original of binding.names) ctorNames.add(original)
+  /** @type {Array<{path:string, name:string}>} */
+  let ctorPool = []
+  for (const name of ctorNames) {
+    for (const ctorPath of classPaths.get(name) ?? []) {
+      if (!receiverScope.paths || receiverScope.paths.has(ctorPath)) {
+        ctorPool.push({ path: ctorPath, name })
+      }
+    }
+  }
+  if (ctorPool.length === 0) return null
+  const localCtor = ctorPool.filter(candidate => candidate.path === file.path)
+  if (localCtor.length > 0) ctorPool = localCtor
+  if (ctorPool.length > 1 && binding) {
+    const allowed = ctorPool.filter(candidate => binding.paths.has(candidate.path))
+    if (allowed.length > 0 && allowed.length < ctorPool.length) ctorPool = allowed
+  }
+  // 同一（文件，类名）可能经本地名与别名原名各命中一次，去重后再判唯一
+  const uniq = [...new Map(ctorPool.map(candidate => [`${candidate.path}\u0000${candidate.name}`, candidate])).values()]
+  if (uniq.length === 1) return { target: uniq[0] }
+  return { ambiguous: true }
+}
+
+/**
+ * 把调用点解析到仓库内唯一定义，产出调用边。
+ * 函数/方法调用解析到定义符号；没有任何函数/方法候选的裸类名调用解析到
+ * 唯一类符号（构造边，toSymbol 为类名，语义是实例化该类）。
+ * @param {object[]} files - 索引文件条目（含 path/symbols/callSites）。
+ * @param {Array<object>} [edges] - 文件级依赖边，用于导入绑定感知的候选收窄。
+ * @param {Array<object>|null} [diagnostics] - 可选的未解析明细收集器（诊断脚本用）；
+ *   传入数组时每发现一个 unresolved 调用点追加 `{path,line,name,receiver,lang}`。
+ *   索引与影响面不传，运行时无额外开销。
+ * @returns {{calls: object[], truncated: boolean, ambiguous: number,
+ *   unresolved: number, external: number}}
+ *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
+ *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
+ */
+export function buildCallEdges(files, edges, diagnostics = null) {
+  const entries = Array.isArray(files) ? files : []
+  const { definitions, knownNames } = buildCallDefinitions(entries)
+  // 轻量继承图 + 类名/类路径表：继承收窄、构造归因与导入收窄共用
+  const { inheritance, classNames, classPaths } = buildInheritanceTables(entries)
+  const importBindings = buildImportBindings(edges, entries)
+  // 导入来源证明：索引自己解析不出边的非相对导入，其绑定名属于索引外
+  const externalImports = buildExternalImports(entries, edges)
+  // 赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询
+  const receiverOrigins = buildReceiverOriginsTable(entries)
   const calls = []
   let ambiguous = 0
   let unresolved = 0
@@ -1378,17 +1471,8 @@ export function buildCallEdges(files, edges, diagnostics = null) {
       const candidates = [...(definitions.get(site.name) ?? [])]
       // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
       const receiver = typeof site.receiver === 'string' ? site.receiver : ''
-      // 导入来源证明前置：这个名字在本文件里绑定到索引外的导入（或 receiver
-      // 是外部模块对象，含 `import x` 直接绑定的模块名），那么它既不是仓库
-      // 符号、也不该被仓库里同名定义认领
       const chainRoot = receiverChainRoot(site)
-      const externalBinding = externalInfo
-        ? (receiver
-          ? externalInfo.names.has(receiver) || externalInfo.boundModules?.has(receiver)
-            || Boolean(chainRoot && (externalInfo.names.has(chainRoot) || externalInfo.boundModules?.has(chainRoot)))
-          : externalInfo.names.has(site.name))
-        : false
-      if (externalBinding) {
+      if (isExternalReceiverBinding(externalInfo, site, receiver, chainRoot)) {
         external += 1
         continue
       }
@@ -1436,35 +1520,10 @@ export function buildCallEdges(files, edges, diagnostics = null) {
         if (byImport.length > 0 && byImport.length < pool.length) pool = byImport
       }
       let target = pool.length === 1 ? pool[0] : null
-      // 构造调用归因：无函数/方法候选的裸 Foo() 或模块限定的 `ex.Foo()`
-      // 可能是实例化仓库内类。类符号本身即归因目标（影响面按类名匹配，
-      // 实例化点就是类的使用证据）；本地定义优先，其次导入绑定（含 barrel
-      // 唯一来源）收窄，仍不唯一则歧义。receiver 形态只在 receiverScope
-      // 唯一文件内找类——其余 receiver（self/局部变量/外部库）不给证据。
       if (!target && candidates.length === 0 && receiverScope) {
-        const ctorNames = new Set([site.name])
-        if (binding) for (const original of binding.names) ctorNames.add(original)
-        /** @type {Array<{path:string, name:string}>} */
-        let ctorPool = []
-        for (const name of ctorNames) {
-          for (const ctorPath of classPaths.get(name) ?? []) {
-            if (!receiverScope.paths || receiverScope.paths.has(ctorPath)) {
-              ctorPool.push({ path: ctorPath, name })
-            }
-          }
-        }
-        if (ctorPool.length > 0) {
-          const localCtor = ctorPool.filter(candidate => candidate.path === file.path)
-          if (localCtor.length > 0) ctorPool = localCtor
-          if (ctorPool.length > 1 && binding) {
-            const allowed = ctorPool.filter(candidate => binding.paths.has(candidate.path))
-            if (allowed.length > 0 && allowed.length < ctorPool.length) ctorPool = allowed
-          }
-          // 同一（文件，类名）可能经本地名与别名原名各命中一次，去重后再判唯一
-          const uniq = [...new Map(ctorPool.map(candidate => [`${candidate.path}\u0000${candidate.name}`, candidate])).values()]
-          if (uniq.length === 1) target = uniq[0]
-          else { ambiguous += 1; continue }
-        }
+        const ctor = resolveConstructorTarget({ site, binding, receiverScope, classPaths, file })
+        if (ctor?.ambiguous) { ambiguous += 1; continue }
+        if (ctor?.target) target = ctor.target
       }
       if (!target) {
         if (candidates.length === 0) {

@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.327.0] - 2026-12-01
+
+- **buildCallEdges 分解（纯重构）**：调用图归因核心（估计复杂度 83）重组为
+  五个提取出的纯函数——`buildCallDefinitions`（可调用定义表 + 全量符号名）、
+  `buildInheritanceTables`（轻量继承图 + 类名集合 + 类路径表）、
+  `buildReceiverOriginsTable`（赋值来源表）、`isExternalReceiverBinding`
+  （导入来源外部证明）、`resolveConstructorTarget`（构造调用归因，含本地/
+  barrel 收窄与去重）——主循环只剩逐调用点的扁平解析。等价性经全量 A/B
+  差分证明：AITester（998 文件、20000 调用边、386 未解析）与 skillspector
+  （181 文件、4601 边、182 未解析）**调用边数组与未解析明细逐字节一致**，
+  1043 测试全绿。buildCallEdges 83→34、全库负担 1890→1848（高复杂函数
+  计数 141→142：一个新 helper 为 16——正是 v0.326 负担棘轮设计要接受的
+  拆分情形）。
+
 ## [0.326.0] - 2026-12-01
 
 - **RepoWikiPage 分解（client.js，纯重构）**：全库最大热点——页面组件

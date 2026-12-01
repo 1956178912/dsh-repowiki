@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.327.0] - 2026-12-01
+
+### Changed
+
+- **buildCallEdges decomposition (pure refactor)**: the call-graph attribution
+  core (estimated complexity 83) is regrouped around five extracted pure
+  helpers — `buildCallDefinitions` (callable definitions + known-names),
+  `buildInheritanceTables` (lightweight inheritance map, class-name set and
+  class-paths), `buildReceiverOriginsTable` (assignment-origin table),
+  `isExternalReceiverBinding` (external-import proof) and
+  `resolveConstructorTarget` (constructor-call attribution with local/barrel
+  narrowing and dedup) — leaving the main loop as a flat per-site resolution.
+  Equivalence is proven by full A/B differential against the previous
+  implementation: AITester (998 files, 20,000 call edges, 386 unresolved) and
+  skillspector (181 files, 4,601 edges, 182 unresolved) produce
+  **byte-identical edge lists and unresolved detail arrays**, and all 1043
+  tests pass. `buildCallEdges` 83 → 34, repository complexity burden
+  1890 → 1848 (the high-function count stays 141 → 142 because one extracted
+  helper lands at 16 — exactly the decomposition case the v0.326 burden
+  ratchet is designed to accept).
+
 ## [0.326.0] - 2026-12-01
 
 ### Changed
