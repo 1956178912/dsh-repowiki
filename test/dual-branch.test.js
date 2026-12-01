@@ -13,7 +13,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import url from 'node:url'
 
@@ -152,4 +152,31 @@ test('upstream-diff：未知 ref 失败（退出码 1）', () => {
   assert.throws(() => execFileSync('node', ['scripts/upstream-diff.mjs', '--from', 'no-such-ref', '--to', 'no-such-ref-2'], {
     cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }), /exit code 1|Command failed/)
+})
+
+test('CI workflow YAML 有效性护栏（含冒号的 name 必须引用化）', async () => {
+  // 回归：批 BA1 的 workflow 编辑曾在 step name 里留未引用冒号（strict: …），
+  // GitHub 解析失败产生 0-job 的假失败 run。ubuntu runner 带预装 python3+pyyaml。
+  const proc = (cmd, args) => new Promise((resolve) => {
+    try {
+      const out = execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      resolve(out)
+    } catch { resolve(null) }
+  })
+  const probe = await proc('python3', ['-c', 'import yaml; print(1)'])
+  if (!probe) return // 无 python3/yaml 环境（windows）安全跳过
+  const files = ['tests.yml', 'release.yml', 'security.yml']
+  for (const f of files) {
+    const file = path.join(ROOT, '.github/workflows', f)
+    if (!existsSync(file)) continue
+    const yamlText = readFileSync(file, 'utf8')
+    // 经 stdin 传 YAML 以避免 shell 转义
+    const { spawnSync } = await import('node:child_process')
+    const res = spawnSync('python3', ['-c', 'import yaml,sys; d=yaml.safe_load(sys.stdin); print(sorted((d.get("jobs") or {}).keys()))'],
+      { input: yamlText, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
+    assert.equal(res.status, 0, `${f} 不是合法 YAML: ${res.stderr ?? ''}`)
+    assert.ok((res.stdout || '').includes('test') || f !== 'tests.yml', `${f} 应含 test job`)
+    // 结构性护栏：step/job name 含冒号必须已引用（被 safe_load 拦住的会在上面失败）
+    assert.ok(!/^[^'"#]*name:\s+[^'"].*:(?!\/)/m.test(yamlText), `${f} 存在含冒号的未引用 name（YAML 映射歧义）`)
+  }
 })
