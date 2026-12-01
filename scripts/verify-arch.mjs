@@ -406,6 +406,7 @@ export function formatReport(result) {
       `${current.unresolvedImports.length} unresolved import(s)`,
       `${current.ceilings.duplicateBlocks} duplicate block(s)`,
       `${current.ceilings.highComplexity} high-complexity function(s)`,
+      `complexity burden ${current.ceilings.complexityBurden ?? 'n/a'}`,
       `max complexity ${current.ceilings.maxComplexity}`,
       `architecture score ${current.architectureScore}`,
     ]

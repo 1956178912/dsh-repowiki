@@ -78,7 +78,7 @@ test('arch-baseline：快照记录循环组、层对计数、坏导入与上限'
   assert.deepEqual(snapshot.cycles, [['src/a.js', 'src/b.js']])
   assert.deepEqual(snapshot.layerViolations, [{ from: 'app', to: 'lib', count: 1 }])
   assert.deepEqual(snapshot.unresolvedImports, [{ path: 'src/a.js', specifier: './missing' }])
-  assert.deepEqual(snapshot.ceilings, { duplicateBlocks: 0, highComplexity: 1, maxComplexity: 17 })
+  assert.deepEqual(snapshot.ceilings, { duplicateBlocks: 0, highComplexity: 1, maxComplexity: 17, complexityBurden: 2 })
   assert.equal(snapshot.totals.files, 4)
   assert.equal(snapshot.totals.edges, 3)
   assert.equal(snapshot.totals.symbols, 2)
@@ -100,7 +100,7 @@ test('arch-baseline：无分层/无源码时只剩纯图信号', () => {
   assert.deepEqual(snapshot.cycles, [])
   assert.deepEqual(snapshot.layerViolations, [])
   assert.deepEqual(snapshot.unresolvedImports, [])
-  assert.deepEqual(snapshot.ceilings, { duplicateBlocks: 0, highComplexity: 0, maxComplexity: 0 })
+  assert.deepEqual(snapshot.ceilings, { duplicateBlocks: 0, highComplexity: 0, maxComplexity: 0, complexityBurden: 0 })
   assert.equal(snapshot.architectureScore, 100)
 })
 
@@ -180,7 +180,7 @@ test('arch-baseline：归一化去重排序并报告被丢弃的畸形条目', (
       { from: '', to: 'db' },
     ],
     unresolvedImports: [{ path: 'src/a.js', specifier: './x' }, { path: 'src/a.js' }],
-    ceilings: { duplicateBlocks: 3, highComplexity: 2, maxComplexity: 21 },
+    ceilings: { duplicateBlocks: 3, highComplexity: 2, maxComplexity: 21, complexityBurden: 5 },
     architectureScore: 88,
   }
   const { baseline, problems } = normalizeBaseline(raw)
@@ -188,7 +188,7 @@ test('arch-baseline：归一化去重排序并报告被丢弃的畸形条目', (
   assert.deepEqual(baseline.cycles, [['a.js', 'b.js']])
   assert.deepEqual(baseline.layerViolations, [{ from: 'ui', to: 'db', count: 2 }])
   assert.deepEqual(baseline.unresolvedImports, [{ path: 'src/a.js', specifier: './x' }])
-  assert.deepEqual(baseline.ceilings, { duplicateBlocks: 3, highComplexity: 2, maxComplexity: 21 })
+  assert.deepEqual(baseline.ceilings, { duplicateBlocks: 3, highComplexity: 2, maxComplexity: 21, complexityBurden: 5 })
   assert.equal(baseline.architectureScore, 88)
   assert.ok(problems.some(message => /malformed cycle/.test(message)))
   assert.ok(problems.some(message => /malformed layer violation/.test(message)))
@@ -324,6 +324,44 @@ test('arch-baseline：上限与分值逐项比较', () => {
     cycles: [],
     layerViolations: [],
     unresolvedImports: [],
+    ceilings: { duplicateBlocks: 1, highComplexity: 2, maxComplexity: 20, complexityBurden: 40 },
+    architectureScore: 90,
+  }
+  const current = {
+    cycles: [],
+    layerViolations: [],
+    unresolvedImports: [],
+    ceilings: { duplicateBlocks: 2, highComplexity: 3, maxComplexity: 25, complexityBurden: 55 },
+    architectureScore: 84,
+  }
+  const result = compareArchitecture(baseline, current)
+  assert.equal(result.ok, false)
+  assert.equal(result.regressions.length, 5)
+  const messages = result.regressions.map(item => item.message)
+  assert.ok(messages.some(m => /duplicate code blocks increased from 1 to 2/.test(m)))
+  assert.ok(messages.some(m => /high-complexity functions increased from 2 to 3/.test(m)))
+  assert.ok(messages.some(m => /max function complexity increased from 20 to 25/.test(m)))
+  assert.ok(messages.some(m => /complexity burden.*increased from 40 to 55/.test(m)))
+  assert.ok(messages.some(m => /architecture score dropped from 90 to 84/.test(m)))
+  // 计数与负担同时退化 → 两条都报（计数兜底不被负担退化豁免）
+
+  const improved = compareArchitecture(current, {
+    ...current,
+    ceilings: { duplicateBlocks: 0, highComplexity: 1, maxComplexity: 12, complexityBurden: 30 },
+    architectureScore: 95,
+  })
+  assert.equal(improved.ok, true)
+  assert.equal(improved.improvements.length, 5)
+})
+
+test('arch-baseline：旧基线无 complexityBurden 时该项棘轮关闭', () => {
+  // v0.326 之前的基线 ceilings 只有三项：当前快照带负担也不能判回归，
+  // 但其它上限比较照常生效（避免把"无记录"误读为 0 上限）。
+  const legacy = {
+    schemaVersion: ARCH_BASELINE_SCHEMA_VERSION,
+    cycles: [],
+    layerViolations: [],
+    unresolvedImports: [],
     ceilings: { duplicateBlocks: 1, highComplexity: 2, maxComplexity: 20 },
     architectureScore: 90,
   }
@@ -331,24 +369,44 @@ test('arch-baseline：上限与分值逐项比较', () => {
     cycles: [],
     layerViolations: [],
     unresolvedImports: [],
-    ceilings: { duplicateBlocks: 2, highComplexity: 3, maxComplexity: 25 },
-    architectureScore: 84,
+    ceilings: { duplicateBlocks: 1, highComplexity: 2, maxComplexity: 20, complexityBurden: 999 },
+    architectureScore: 90,
+  }
+  const result = compareArchitecture(legacy, current)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.regressions, [])
+  // 有记录的基线正常拦截负担增长
+  const withBurden = { ...legacy, ceilings: { ...legacy.ceilings, complexityBurden: 10 } }
+  const blocked = compareArchitecture(withBurden, current)
+  assert.equal(blocked.ok, false)
+})
+
+test('arch-baseline：拆分性改进——计数增长但负担下降不判回归', () => {
+  // 真实口径：RepoWikiPage 176 → 64+54+25+… 拆分时 highComplexity 139→141
+  // （+2）而 burden 1954→1891（−63）。门禁必须把这类改进判为通过，
+  // 只要负担在下降，计数增长视为拆分产物而非退化。
+  const baseline = {
+    schemaVersion: ARCH_BASELINE_SCHEMA_VERSION,
+    cycles: [],
+    layerViolations: [],
+    unresolvedImports: [],
+    ceilings: { duplicateBlocks: 10, highComplexity: 139, maxComplexity: 176, complexityBurden: 1954 },
+    architectureScore: 45,
+  }
+  const current = {
+    cycles: [],
+    layerViolations: [],
+    unresolvedImports: [],
+    ceilings: { duplicateBlocks: 10, highComplexity: 141, maxComplexity: 97, complexityBurden: 1891 },
+    architectureScore: 45,
   }
   const result = compareArchitecture(baseline, current)
-  assert.equal(result.ok, false)
-  assert.deepEqual(result.regressions.map(item => item.kind), ['ceiling', 'ceiling', 'ceiling', 'score'])
-  assert.match(result.regressions[0].message, /duplicate code blocks increased from 1 to 2/)
-  assert.match(result.regressions[1].message, /high-complexity functions increased from 2 to 3/)
-  assert.match(result.regressions[2].message, /max function complexity increased from 20 to 25/)
-  assert.match(result.regressions[3].message, /architecture score dropped from 90 to 84/)
-
-  const improved = compareArchitecture(current, {
-    ...current,
-    ceilings: { duplicateBlocks: 0, highComplexity: 1, maxComplexity: 12 },
-    architectureScore: 95,
-  })
-  assert.equal(improved.ok, true)
-  assert.equal(improved.improvements.length, 4)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.regressions, [])
+  assert.ok(result.improvements.some(item => /complexity burden.*decreased from 1954 to 1891/.test(item.message)))
+  assert.ok(result.improvements.some(item => /max function complexity decreased from 176 to 97/.test(item.message)))
+  assert.ok(!result.improvements.some(item => /high-complexity functions/.test(item.message)),
+    '计数上升本身不算改进，只是不判回归')
 })
 
 test('arch-baseline：缺少上限/分值时跳过对应比较', () => {
@@ -428,7 +486,7 @@ test('arch-baseline：事实快照容忍缺省输入', () => {
   assert.deepEqual(snapshot.cycles, [])
   assert.deepEqual(snapshot.layerViolations, [])
   assert.deepEqual(snapshot.unresolvedImports, [])
-  assert.deepEqual(snapshot.ceilings, { duplicateBlocks: 0, highComplexity: 0, maxComplexity: 0 })
+  assert.deepEqual(snapshot.ceilings, { duplicateBlocks: 0, highComplexity: 0, maxComplexity: 0, complexityBurden: 0 })
   assert.deepEqual(snapshot.totals, { files: 0, edges: 0, symbols: 0 })
   assert.deepEqual(snapshot.config, { duplicateMinLines: 0, complexityThreshold: 0 })
   assert.equal(snapshot.architectureScore, 100)

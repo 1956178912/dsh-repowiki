@@ -1773,19 +1773,45 @@ window.__ModuleLoader__.load({
       return list.filter(Boolean)
     }
 
-    /* ── 页面 ── */
+    /* ── 页面：共享样式与自定义 hook（v0.326 自 RepoWikiPage 拆出） ── */
+
+    /** 次级按钮样式（主题令牌 + 字面量回退）。 */
+    const buttonStyle = {
+      padding: '8px 14px', borderRadius: 'var(--dsw-radius-sm, 8px)', cursor: 'pointer',
+      border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
+      background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+      color: 'var(--dsw-alias-label-primary, #111827)',
+      fontSize: 14,
+    }
+    /** 主按钮样式（叠加 buttonStyle，边框/文字色与官方"彩色底上文字"令牌）。 */
+    const primaryStyle = {
+      ...buttonStyle,
+      background: 'var(--dsw-alias-state-business-primary, #2563eb)',
+      // 与 buttonStyle 的 border 同为简写形态（避免 shorthand/longhand 混用导致重渲染时的样式警告）
+      border: '1px solid transparent',
+      // 官方"彩色底上的文字"令牌（深色模式按钮底变浅时亦有对应重定义，保证对比度）
+      color: 'var(--dsw-alias-label-on-color, #ffffff)',
+    }
+    /** 输入控件样式（主题令牌 + 字面量回退）。 */
+    const inputStyle = {
+      flex: 1, padding: '8px 10px', borderRadius: 'var(--dsw-radius-sm, 8px)', fontSize: 14,
+      border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
+      background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+      color: 'var(--dsw-alias-label-primary, #111827)',
+    }
+    /** 次级文字样式（标题/计数行等）。 */
+    const muted = { color: 'var(--dsw-alias-label-secondary, #6b7280)' }
 
     /**
-     * Repo Wiki 主页面（切片 1：单工作区面板）。
-     * props 由 main slot 的 inject face 提供：t（文案）、workspaces
-     * （{items, subscribe}）、startSession、files（remote.workspaceFiles）、notice。
-     * @param {object} props - 页面注入。
-     * @returns {object} 页面元素。
+     * 单库数据装载 hook：选中工作区的 index/卡片/Wiki/记忆装载，
+     * 以及无会话/无资产/取消/失败各路径的卸载态清理。
+     * latestRequest 为装载与总览共享的请求序号 ref（跨 hook 竞态互斥），
+     * 由页面持有并传入，保持与拆分前完全一致的失效语义。
+     * @param {object} opts - { files, items, selected, current, t, latestRequest }。
+     * @returns {object} { status, errorCode, index, cards, docs, wikis, wikiMeta,
+     *   memories, lastExtract, archBaseline, load }。
      */
-    function RepoWikiPage(props) {
-      const { t, workspaces, startSession, files, notice } = props
-      const [items, setItems] = useState(() => workspaces.list.getSnapshot().items)
-      const [selected, setSelected] = useState('')
+    function useRepoWikiData({ files, items, selected, current, t, latestRequest }) {
       const [status, setStatus] = useState('idle')
       const [errorCode, setErrorCode] = useState('')
       const [index, setIndex] = useState(null)
@@ -1797,93 +1823,11 @@ window.__ModuleLoader__.load({
       const [lastExtract, setLastExtract] = useState(null)
       /** 架构基线（arch-baseline.json）：仅用于面板的附加漂移提示。 */
       const [archBaseline, setArchBaseline] = useState(null)
-      const [tab, setTab] = useState('cards')
-      const [wikiSelected, setWikiSelected] = useState(null)
-      // 深链目标章节（来自详情引用）；空串表示页面顶部
-      const [wikiTargetSection, setWikiTargetSection] = useState('')
-      const [memorySelected, setMemorySelected] = useState(null)
-      const [filter, setFilter] = useState('all')
-      const [query, setQuery] = useState('')
-      const [view, setView] = useState('grid')
-      const [group, setGroup] = useState(false)
-      const [sortBy, setSortBy] = useState('path')
-      const [tagFilter, setTagFilter] = useState('')
-      const [langFilter, setLangFilter] = useState('')
-      const [wikiQuery, setWikiQuery] = useState('')
-      const [visibleCount, setVisibleCount] = useState(120)
-      const searchRef = useRef(null)
-      const deferredQuery = useDeferredValue(query)
-      const [detail, setDetail] = useState(null)
-      // 详情"依赖文件"区块的展开深度（1 = 直接依赖；2-3 = 传递依赖）
-      const [importDepth, setImportDepth] = useState(1)
-      /** 索引告警明细是否展开（统计行计数按钮切换）。 */
-      const [warningsOpen, setWarningsOpen] = useState(false)
-      // 焦点管理（详情类视图通用，无障碍）：打开前记录当前焦点，关闭时归还。
-      // 注意：卡片详情为内联面板（列表不卸载，直接归还触发瓦片）；记忆/Wiki
-      // 详情是整面板切换（触发条目被卸载），归还前须检查节点是否仍挂载，
-      // 失联回退到对应页签按钮，避免 focus() 打在分离节点上。
-      const prevFocusRef = useRef(null)
-      const memoryTabRef = useRef(null)
-      const wikiTabRef = useRef(null)
-      const openWithFocus = (setter) => (value) => {
-        // 鸭子类型判断（不依赖全局 HTMLElement，测试环境可能未导出该类）
-        const active = typeof document !== 'undefined' ? document.activeElement : null
-        if (active && typeof active.focus === 'function') prevFocusRef.current = active
-        setter(value)
-      }
-      const closeWithFocus = (setter, fallbackRef) => () => {
-        setter(null)
-        const prev = prevFocusRef.current
-        prevFocusRef.current = null
-        if (prev?.isConnected) prev.focus?.()
-        else fallbackRef?.current?.focus?.()
-      }
-      // 卡片详情 / 记忆详情 / Wiki 页面详情共用同一焦点归还通道
-      const openDetail = (value) => {
-        setImportDepth(1) // 新详情从直接依赖开始，避免沿用上一条的深度
-        openWithFocus(setDetail)(value)
-      }
-      const closeDetail = closeWithFocus(setDetail)
-      const openMemory = openWithFocus(setMemorySelected)
-      const closeMemory = closeWithFocus(setMemorySelected, memoryTabRef)
-      const openWiki = openWithFocus(setWikiSelected)
-      /**
-       * 打开 Wiki 页面并可携带目标章节（空串=页面顶部）。
-       * @param {object} entry - Wiki 页面。
-       * @param {string} [section] - 目标章节标题。
-       * @returns {void}
-       */
-      const openWikiEntry = (entry, section = '') => {
-        setWikiTargetSection(section)
-        openWiki(entry)
-      }
-      const closeWiki = closeWithFocus(setWikiSelected, wikiTabRef)
-      const [overview, setOverview] = useState(true)
-      const [overviewRows, setOverviewRows] = useState([])
-      const [overviewStatus, setOverviewStatus] = useState('idle')
-      // 总览刷新节拍：页面重新可见时 +1，驱动总览 effect 重取各工作区统计
-      const [overviewTick, setOverviewTick] = useState(0)
-      const [message, setMessage] = useState('')
-      const latestRequest = useRef(0)
-
-      // 订阅工作区列表变更（增删/重命名时下拉同步）
-      useEffect(() => workspaces.list.subscribe(() => {
-        setItems(workspaces.list.getSnapshot().items)
-      }), [workspaces])
-
-      /** 当前选中的 workspaceId（列表变化时清掉失效选择）。 */
-      const current = items.some(w => w.workspaceId === selected) ? selected : ''
-
-      /** 带插值兜底的文案函数（替换 {key} 占位）。 */
-      const tt = useCallback((key, params) => {
-        const text = t(key)
-        if (!params) return text
-        return text.replace(/\{(\w+)\}/g, (_, k) => (params[k] ?? ''))
-      }, [t])
 
       /**
        * 装载所选工作区的知识库数据（index + 卡片 + 文档计数）。
        * @param {AbortSignal} signal - 取消信号。
+       * @returns {Promise<void>}
        */
       const load = useCallback(async (signal) => {
         const workspace = items.find(w => w.workspaceId === selected)
@@ -1981,7 +1925,8 @@ window.__ModuleLoader__.load({
         }
       }, [files, items, selected, t])
 
-      // 选中工作区变化时装载（可取消）
+      // 选中工作区变化时装载（可取消）；注意此分支不做 archBaseline 清理
+      // （无选中时基线提示一并隐藏，且 load 的各失败路径已覆盖重置）
       useEffect(() => {
         if (!current) {
           setStatus('idle')
@@ -1999,7 +1944,18 @@ window.__ModuleLoader__.load({
         return () => ac.abort()
       }, [load, current])
 
-      // 总览模式：并发统计各工作区（切片 2——每行一个工作区，点击下钻单库）
+      return { status, errorCode, index, cards, docs, wikis, wikiMeta, memories, lastExtract, archBaseline, load }
+    }
+
+    /**
+     * 总览模式 hook：并发统计各工作区（切片 2——每行一个工作区，点击下钻单库）。
+     * tick 由页面持有（页面重新可见时 +1），驱动本 hook 重取各工作区统计。
+     * @param {object} opts - { files, items, overview, tick, latestRequest }。
+     * @returns {object} { overviewRows, overviewStatus, setOverviewRows, setOverviewStatus }。
+     */
+    function useOverviewData({ files, items, overview, tick, latestRequest }) {
+      const [overviewRows, setOverviewRows] = useState([])
+      const [overviewStatus, setOverviewStatus] = useState('idle')
       useEffect(() => {
         if (!overview || items.length === 0) {
           setOverviewRows([])
@@ -2034,87 +1990,25 @@ window.__ModuleLoader__.load({
           }
         })()
         return () => ac.abort()
-      }, [overview, items, files, overviewTick])
+      }, [overview, items, files, tick])
+      return { overviewRows, overviewStatus, setOverviewRows, setOverviewStatus }
+    }
 
-      // 回到页面时刷新一次（会话里生成完成后切回可见结果）；总览模式同样刷新
-      useEffect(() => {
-        const onVisibility = () => {
-          if (document.hidden) return
-          if (current) {
-            const ac = new AbortController()
-            load(ac.signal)
-          }
-          if (overview) setOverviewTick((n) => n + 1)
-        }
-        document.addEventListener('visibilitychange', onVisibility)
-        return () => document.removeEventListener('visibilitychange', onVisibility)
-      }, [load, current, overview])
-
-      // Escape 关闭详情（卡片详情与记忆详情共用）
-      useEffect(() => {
-        if (!detail && !memorySelected) return
-        const onKey = (e) => {
-          if (e.key !== 'Escape') return
-          if (detail) closeDetail()
-          if (memorySelected) closeMemory()
-        }
-        document.addEventListener('keydown', onKey)
-        return () => document.removeEventListener('keydown', onKey)
-      }, [detail, memorySelected])
-
-      // 快捷键：卡片页按 `/` 聚焦搜索框（输入控件内不拦截）
-      useEffect(() => {
-        const onKey = (e) => {
-          if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
-          if (tab !== 'cards') return
-          const tag = String(e.target?.tagName ?? '').toLowerCase()
-          if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return
-          e.preventDefault()
-          searchRef.current?.focus?.()
-        }
-        document.addEventListener('keydown', onKey)
-        return () => document.removeEventListener('keydown', onKey)
-      }, [tab])
-
-      /**
-       * 在所选工作区开新会话发起生成任务。
-       * @param {'index'|'extract'|'generate'|'all'} kind - 动作种类。
-       */
-      const run = (kind) => {
-        if (!current) {
-          setMessage(t('needWorkspace'))
-          return
-        }
-        const workspace = items.find(w => w.workspaceId === current)
-        const prompt = buildPrompt(kind, workspace)
-        try {
-          startSession(current, { prompt, whenDraftExists: 'append' })
-          setMessage(t('busy'))
-        } catch (err) {
-          setMessage(`${t('failed')} (${err?.message ?? 'start error'})`)
-        }
-      }
-
-      /**
-       * 事件处理器兜底包装：React 错误边界不捕获事件处理器（onClick/onChange）
-       * 抛错——事件期异常只会进控制台，用户端表现为"点击无反应"。guard 把
-       * 同步抛错与异步拒绝都转为可读消息行（role=status），让失败模式可见。
-       * @param {string} label - 诊断用的处理器标识（写入消息正文）。
-       * @param {Function} fn - 原处理器。
-       * @returns {Function} 包装后的处理器。
-       */
-      const guard = (label, fn) => (e) => {
-        try {
-          const result = fn(e)
-          if (result && typeof result.catch === 'function') {
-            result.catch((err) => setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`))
-          }
-          return result
-        } catch (err) {
-          setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`)
-        }
-      }
-
+    /**
+     * 派生视图数据 hook：由 index/cards/wikis 与 UI 筛选/排序/分组状态派生
+     * 卡片行、过滤结果、标签/语言选项、高低风险入口、基线漂移与详情反查。
+     * 纯派生（无副作用），便于页面聚焦渲染。
+     * @param {object} opts - 派生输入（index、cards、wikis、deferredQuery、filter、
+     *   tagFilter、langFilter、sortBy、group、visibleCount、archBaseline、detail、importDepth）。
+     * @returns {object} 派生结果集（rows/staleSet/filtered/visible/grouped/topTags/
+     *   langOptions/pendingCount/latestUpdate/languageCount/languageDistribution/rowByPath/
+     *   hubs/coreFiles/baselineDrift/indexWarnings/gitBranch/detailReferences/detailImports/
+     *   detailDependents/detailWikiCitations/detailCallers/detailCallees）。
+     */
+    function useRepoWikiDerived({
+      index, cards, wikis, deferredQuery, filter, tagFilter, langFilter, sortBy, group,
+      visibleCount, archBaseline, detail, importDepth,
+    }) {
       /* 派生视图数据 */
       const cardByPath = useMemo(() => new Map(cards.map(c => [c.path, c])), [cards])
       const rows = useMemo(() => {
@@ -2199,14 +2093,6 @@ window.__ModuleLoader__.load({
         }
         return [...counts.entries()].sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
       }, [rows])
-      // 切换工作区后语言可能不存在：清掉失效筛选，避免列表空转
-      useEffect(() => {
-        if (langFilter && !langOptions.some(([lang]) => lang === langFilter)) setLangFilter('')
-      }, [langOptions, langFilter])
-      // 筛选/排序/搜索变化时回到第一页，避免“加载更多”状态错位
-      useEffect(() => {
-        setVisibleCount(120)
-      }, [filter, deferredQuery, tagFilter, langFilter, sortBy, group, tab])
       const pendingCount = useMemo(() => rows.filter(r => !r.card).length, [rows])
       /** 按模块分组的过滤结果（分组开关开启时使用；根目录最前）。 */
       const grouped = useMemo(() => {
@@ -2319,6 +2205,425 @@ window.__ModuleLoader__.load({
       const detailCallees = useMemo(
         () => (detail ? calleesForPath(index, detail.path) : []), [detail, index],
       )
+      return {
+        rows, staleSet, filtered, visible, grouped, topTags, langOptions, pendingCount,
+        latestUpdate, languageCount, languageDistribution, rowByPath, hubs, coreFiles,
+        baselineDrift, indexWarnings, gitBranch, detailReferences, detailImports,
+        detailDependents, detailWikiCitations, detailCallers, detailCallees,
+      }
+    }
+
+    /**
+     * 单库视图的事实栏（统计行 + 索引告警明细 + 语言分布 + 高风险入口 +
+     * 架构基线漂移 + 核心文件）。仅在数据就绪时由页面渲染，各 bar 的显隐
+     * 条件与拆分前一致（由页面统一 !overview && status==='ready' && index 门控）。
+     * @param {object} props - 见各字段的源注释；onToggleWarnings/onOpenHub/
+     *   onOpenCore 为页面经 guard 包装的回调。
+     * @returns {object} 元素（display:contents 包裹，不影响流式布局）。
+     */
+    function RepoWikiFacts({
+      index, rows, cards, docs, languageCount, languageDistribution,
+      indexWarnings, warningsOpen, onToggleWarnings, gitBranch, lastExtract,
+      latestUpdate, staleSet, hubs, onOpenHub, coreFiles, onOpenCore,
+      baselineDrift, t, tt,
+    }) {
+      return h('div', { style: { display: 'contents' } },
+        // 统计行（仅在单库模式、数据就绪时渲染）
+        h('div', {
+          style: { display: 'flex', flexWrap: 'wrap', gap: 16, marginBottom: 12, fontSize: 13, ...muted },
+        },
+          h('span', null, tt('statFiles', { n: index.stats?.files ?? rows.length })),
+          h('span', null, tt('statSymbols', { n: index.stats?.symbols ?? rows.reduce((a, r) => a + r.symbols, 0) })),
+          h('span', null, tt('statCards', { n: cards.length })),
+          h('span', null, tt('statDocs', { n: docs })),
+          h('span', { title: t('statCallsHint') }, Number.isInteger(index.stats?.calls)
+            ? tt('statCalls', {
+              calls: index.stats.calls,
+              external: index.stats.callsExternal ?? 0,
+              ambiguous: index.stats.callsAmbiguous ?? 0,
+              unresolved: index.stats.callsUnresolved ?? 0,
+              truncated: index.stats.callsTruncated ? tt('statCallsTruncated') : '',
+            })
+            : t('statCallsUnavailable')),
+          languageCount > 0 ? h('span', null, tt('statLangs', { n: languageCount })) : null,
+          (index.stats?.skipped ?? 0) > 0
+            ? h('span', {
+                title: t('statSkippedHint'),
+              }, tt('statSkipped', { n: index.stats.skipped }))
+            : null,
+          indexWarnings.length > 0
+            ? h('button', {
+                type: 'button',
+                'aria-expanded': warningsOpen,
+                'aria-controls': 'repowiki-index-warnings',
+                title: `${indexWarnings.slice(0, 3).join('\n')}${indexWarnings.length > 3 ? `\n… +${indexWarnings.length - 3}` : ''}\n${t('warningsToggleHint')}`,
+                onClick: onToggleWarnings,
+                style: {
+                  background: 'transparent', border: 'none', padding: 0, margin: 0,
+                  font: 'inherit', color: 'inherit', cursor: 'pointer',
+                  textDecoration: 'underline', textUnderlineOffset: 2,
+                },
+              }, tt('statWarnings', { n: indexWarnings.length }))
+            : null,
+          gitBranch ? h('span', null, tt('gitBranch', { name: gitBranch })) : null,
+          // 最近一次抽取快照（knowledge/<locale>/_index.json 的 lastRun）：
+          // 失败数 > 0 用错误色提示，便于不打开会话就发现问题
+          lastExtract && h('span', {
+            title: typeof lastExtract.generatedAt === 'string' ? lastExtract.generatedAt : undefined,
+            role: lastExtract.failed > 0 ? 'status' : undefined,
+            style: lastExtract.failed > 0
+              ? { color: 'var(--dsw-alias-state-error-primary, #dc2626)' }
+              : undefined,
+          }, tt('lastExtract', {
+            n: lastExtract.extracted ?? 0,
+            failed: lastExtract.failed ?? 0,
+            retried: lastExtract.retried ?? 0,
+          })),
+          h('span', null, latestUpdate
+            ? tt('updated', { when: latestUpdate.slice(0, 10) })
+            : t('never')),
+          staleSet.size > 0 && h('span', {
+            style: { color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
+            role: 'status',
+          }, tt('staleHint', { n: staleSet.size })),
+        ),
+
+        // 索引告警明细：点击计数展开全部（tooltip 只列前三条）
+        warningsOpen && indexWarnings.length > 0 && h('ul', {
+          id: 'repowiki-index-warnings',
+          'aria-label': t('warningsDetails'),
+          style: { margin: '0 0 12px', paddingLeft: 20, fontSize: 12, lineHeight: 1.7, ...muted },
+        },
+          ...indexWarnings.map((warning, idx) => h('li', { key: `${idx}-${warning}` }, warning))),
+
+        // 语言分布：多语言时按文件数展示（可读语言名，最多 8 个 + 溢出计数）
+        languageDistribution.length > 1 && h('div', {
+          'aria-label': t('langDistribution'),
+          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
+        },
+          h('span', { style: { fontSize: 12, ...muted } }, t('langDistribution')),
+          ...languageDistribution.slice(0, 8).map(([lang, count]) => h('span', {
+            key: lang,
+            style: {
+              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
+              borderRadius: 'var(--dsw-radius-sm, 6px)',
+              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+              color: 'var(--dsw-alias-label-secondary, #6b7280)',
+            },
+          }, `${languageLabel(lang)} ${count}`)),
+          languageDistribution.length > 8 && h('span', { style: { fontSize: 11.5, ...muted } },
+            tt('langsMore', { n: languageDistribution.length - 8 })),
+        ),
+
+        // 高风险入口：被最多文件依赖的文件（改动影响面最大，与状态工具同口径）
+        hubs.length > 0 && h('div', {
+          'aria-label': t('hubLabel'),
+          title: t('hubHint'),
+          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
+        },
+          h('span', { style: { fontSize: 12, ...muted } }, t('hubLabel')),
+          ...hubs.map(hub => h('button', {
+            key: hub.path,
+            type: 'button',
+            onClick: onOpenHub(hub.path),
+            'aria-label': `${hub.path} (${hub.dependents})`,
+            title: hub.path,
+            style: {
+              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
+              borderRadius: 'var(--dsw-radius-sm, 6px)',
+              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+              background: 'transparent', fontFamily: 'inherit', cursor: 'pointer',
+              color: 'var(--dsw-alias-label-secondary, #6b7280)',
+            },
+          }, `${hub.path} (${hub.dependents})`)),
+        ),
+
+        // 架构基线：循环组身份漂移 + 基线记录的上限/架构分（只读提示）
+        baselineDrift && h('div', {
+          'aria-label': t('baselineLabel'),
+          title: [
+            t('baselineHint'),
+            baselineDrift.sample.length > 0
+              ? tt('baselineSample', { routes: baselineDrift.sample.join('; ') })
+              : '',
+          ].filter(Boolean).join(' · '),
+          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
+        },
+          h('span', { style: { fontSize: 12, ...muted } }, t('baselineLabel')),
+          h('span', {
+            style: {
+              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
+              borderRadius: 'var(--dsw-radius-sm, 6px)',
+              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+              color: baselineDrift.newCycles > 0
+                ? 'var(--dsw-alias-state-error-primary, #dc2626)'
+                : 'var(--dsw-alias-label-secondary, #6b7280)',
+            },
+          }, baselineDrift.newCycles > 0
+            ? tt('baselineNewCycles', { n: baselineDrift.newCycles })
+            : t('baselineNoNewCycles')),
+          baselineDrift.resolvedCycles > 0 && h('span', {
+            style: {
+              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
+              borderRadius: 'var(--dsw-radius-sm, 6px)',
+              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+              color: 'var(--dsw-alias-state-success-primary, #16a34a)',
+            },
+          }, tt('baselineResolved', { n: baselineDrift.resolvedCycles })),
+          baselineDrift.score !== null && h('span', {
+            style: {
+              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
+              borderRadius: 'var(--dsw-radius-sm, 6px)',
+              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+              color: 'var(--dsw-alias-label-secondary, #6b7280)',
+            },
+          }, tt('baselineScore', { score: baselineDrift.score })),
+          baselineDrift.ceilings && h('span', {
+            style: {
+              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
+              borderRadius: 'var(--dsw-radius-sm, 6px)',
+              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+              color: 'var(--dsw-alias-label-secondary, #6b7280)',
+            },
+          }, tt('baselineCeilings', {
+            duplicates: baselineDrift.ceilings.duplicateBlocks,
+            high: baselineDrift.ceilings.highComplexity,
+            max: baselineDrift.ceilings.maxComplexity,
+          })),
+        ),
+
+        // 核心文件：静态 import 图 PageRank 前三（计入间接重要性，与 fan-in 互补）
+        coreFiles.length > 0 && h('div', {
+          'aria-label': t('coreLabel'),
+          title: t('coreHint'),
+          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
+        },
+          h('span', { style: { fontSize: 12, ...muted } }, t('coreLabel')),
+          ...coreFiles.map((entry) => {
+            const label = `${entry.path} (${entry.score.toFixed(3)})`
+            return h('button', {
+              key: entry.path,
+              type: 'button',
+              onClick: onOpenCore(entry.path),
+              'aria-label': label,
+              title: `${entry.path} — PageRank ${entry.score.toFixed(3)}`,
+              style: {
+                fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
+                borderRadius: 'var(--dsw-radius-sm, 6px)',
+                border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+                background: 'transparent', fontFamily: 'inherit', cursor: 'pointer',
+                color: 'var(--dsw-alias-label-secondary, #6b7280)',
+              },
+            }, label)
+          }),
+        ),
+      )
+    }
+
+    /* ── 页面 ── */
+
+    /**
+     * Repo Wiki 主页面（切片 1：单工作区面板）。
+     * props 由 main slot 的 inject face 提供：t（文案）、workspaces
+     * （{items, subscribe}）、startSession、files（remote.workspaceFiles）、notice。
+     * @param {object} props - 页面注入。
+     * @returns {object} 页面元素。
+     */
+    function RepoWikiPage(props) {
+      const { t, workspaces, startSession, files, notice } = props
+      const [items, setItems] = useState(() => workspaces.list.getSnapshot().items)
+      const [selected, setSelected] = useState('')
+      const [tab, setTab] = useState('cards')
+      const [wikiSelected, setWikiSelected] = useState(null)
+      // 深链目标章节（来自详情引用）；空串表示页面顶部
+      const [wikiTargetSection, setWikiTargetSection] = useState('')
+      const [memorySelected, setMemorySelected] = useState(null)
+      const [filter, setFilter] = useState('all')
+      const [query, setQuery] = useState('')
+      const [view, setView] = useState('grid')
+      const [group, setGroup] = useState(false)
+      const [sortBy, setSortBy] = useState('path')
+      const [tagFilter, setTagFilter] = useState('')
+      const [langFilter, setLangFilter] = useState('')
+      const [wikiQuery, setWikiQuery] = useState('')
+      const [visibleCount, setVisibleCount] = useState(120)
+      const searchRef = useRef(null)
+      const deferredQuery = useDeferredValue(query)
+      const [detail, setDetail] = useState(null)
+      // 详情"依赖文件"区块的展开深度（1 = 直接依赖；2-3 = 传递依赖）
+      const [importDepth, setImportDepth] = useState(1)
+      /** 索引告警明细是否展开（统计行计数按钮切换）。 */
+      const [warningsOpen, setWarningsOpen] = useState(false)
+      // 焦点管理（详情类视图通用，无障碍）：打开前记录当前焦点，关闭时归还。
+      // 注意：卡片详情为内联面板（列表不卸载，直接归还触发瓦片）；记忆/Wiki
+      // 详情是整面板切换（触发条目被卸载），归还前须检查节点是否仍挂载，
+      // 失联回退到对应页签按钮，避免 focus() 打在分离节点上。
+      const prevFocusRef = useRef(null)
+      const memoryTabRef = useRef(null)
+      const wikiTabRef = useRef(null)
+      const openWithFocus = (setter) => (value) => {
+        // 鸭子类型判断（不依赖全局 HTMLElement，测试环境可能未导出该类）
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        if (active && typeof active.focus === 'function') prevFocusRef.current = active
+        setter(value)
+      }
+      const closeWithFocus = (setter, fallbackRef) => () => {
+        setter(null)
+        const prev = prevFocusRef.current
+        prevFocusRef.current = null
+        if (prev?.isConnected) prev.focus?.()
+        else fallbackRef?.current?.focus?.()
+      }
+      // 卡片详情 / 记忆详情 / Wiki 页面详情共用同一焦点归还通道
+      const openDetail = (value) => {
+        setImportDepth(1) // 新详情从直接依赖开始，避免沿用上一条的深度
+        openWithFocus(setDetail)(value)
+      }
+      const closeDetail = closeWithFocus(setDetail)
+      const openMemory = openWithFocus(setMemorySelected)
+      const closeMemory = closeWithFocus(setMemorySelected, memoryTabRef)
+      const openWiki = openWithFocus(setWikiSelected)
+      /**
+       * 打开 Wiki 页面并可携带目标章节（空串=页面顶部）。
+       * @param {object} entry - Wiki 页面。
+       * @param {string} [section] - 目标章节标题。
+       * @returns {void}
+       */
+      const openWikiEntry = (entry, section = '') => {
+        setWikiTargetSection(section)
+        openWiki(entry)
+      }
+      const closeWiki = closeWithFocus(setWikiSelected, wikiTabRef)
+      const [overview, setOverview] = useState(true)
+      // 总览刷新节拍：页面重新可见时 +1，驱动总览 hook 重取各工作区统计
+      const [overviewTick, setOverviewTick] = useState(0)
+      const [message, setMessage] = useState('')
+      // 装载与总览共享的请求序号：两类异步互斥（与拆分前语义一致）
+      const latestRequest = useRef(0)
+
+      // 订阅工作区列表变更（增删/重命名时下拉同步）
+      useEffect(() => workspaces.list.subscribe(() => {
+        setItems(workspaces.list.getSnapshot().items)
+      }), [workspaces])
+
+      /** 当前选中的 workspaceId（列表变化时清掉失效选择）。 */
+      const current = items.some(w => w.workspaceId === selected) ? selected : ''
+
+      // 单库数据装载与总览统计两个自定义 hook（v0.326 自本组件拆出）：
+      // 共享 latestRequest ref，保持拆分前的跨装载竞态互斥语义
+      const {
+        status, errorCode, index, cards, docs, wikis, wikiMeta, memories,
+        lastExtract, archBaseline, load,
+      } = useRepoWikiData({ files, items, selected, current, t, latestRequest })
+      const {
+        overviewRows, overviewStatus, setOverviewRows, setOverviewStatus,
+      } = useOverviewData({ files, items, overview, tick: overviewTick, latestRequest })
+
+      /** 带插值兜底的文案函数（替换 {key} 占位）。 */
+      const tt = useCallback((key, params) => {
+        const text = t(key)
+        if (!params) return text
+        return text.replace(/\{(\w+)\}/g, (_, k) => (params[k] ?? ''))
+      }, [t])
+
+      // 回到页面时刷新一次（会话里生成完成后切回可见结果）；总览模式同样刷新
+      useEffect(() => {
+        const onVisibility = () => {
+          if (document.hidden) return
+          if (current) {
+            const ac = new AbortController()
+            load(ac.signal)
+          }
+          if (overview) setOverviewTick((n) => n + 1)
+        }
+        document.addEventListener('visibilitychange', onVisibility)
+        return () => document.removeEventListener('visibilitychange', onVisibility)
+      }, [load, current, overview])
+
+      // Escape 关闭详情（卡片详情与记忆详情共用）
+      useEffect(() => {
+        if (!detail && !memorySelected) return
+        const onKey = (e) => {
+          if (e.key !== 'Escape') return
+          if (detail) closeDetail()
+          if (memorySelected) closeMemory()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [detail, memorySelected])
+
+      // 快捷键：卡片页按 `/` 聚焦搜索框（输入控件内不拦截）
+      useEffect(() => {
+        const onKey = (e) => {
+          if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
+          if (tab !== 'cards') return
+          const tag = String(e.target?.tagName ?? '').toLowerCase()
+          if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return
+          e.preventDefault()
+          searchRef.current?.focus?.()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [tab])
+
+      /**
+       * 在所选工作区开新会话发起生成任务。
+       * @param {'index'|'extract'|'generate'|'all'} kind - 动作种类。
+       */
+      const run = (kind) => {
+        if (!current) {
+          setMessage(t('needWorkspace'))
+          return
+        }
+        const workspace = items.find(w => w.workspaceId === current)
+        const prompt = buildPrompt(kind, workspace)
+        try {
+          startSession(current, { prompt, whenDraftExists: 'append' })
+          setMessage(t('busy'))
+        } catch (err) {
+          setMessage(`${t('failed')} (${err?.message ?? 'start error'})`)
+        }
+      }
+
+      /**
+       * 事件处理器兜底包装：React 错误边界不捕获事件处理器（onClick/onChange）
+       * 抛错——事件期异常只会进控制台，用户端表现为"点击无反应"。guard 把
+       * 同步抛错与异步拒绝都转为可读消息行（role=status），让失败模式可见。
+       * @param {string} label - 诊断用的处理器标识（写入消息正文）。
+       * @param {Function} fn - 原处理器。
+       * @returns {Function} 包装后的处理器。
+       */
+      const guard = (label, fn) => (e) => {
+        try {
+          const result = fn(e)
+          if (result && typeof result.catch === 'function') {
+            result.catch((err) => setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`))
+          }
+          return result
+        } catch (err) {
+          setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`)
+        }
+      }
+
+      // 派生视图数据（v0.326 自本组件拆出的纯派生 hook）
+      const {
+        rows, staleSet, filtered, visible, grouped, topTags, langOptions,
+        pendingCount, latestUpdate, languageCount, languageDistribution,
+        rowByPath, hubs, coreFiles, baselineDrift, indexWarnings, gitBranch,
+        detailReferences, detailImports, detailDependents, detailWikiCitations,
+        detailCallers, detailCallees,
+      } = useRepoWikiDerived({
+        index, cards, wikis, deferredQuery, filter, tagFilter, langFilter,
+        sortBy, group, visibleCount, archBaseline, detail, importDepth,
+      })
+      // 切换工作区后语言可能不存在：清掉失效筛选，避免列表空转
+      useEffect(() => {
+        if (langFilter && !langOptions.some(([lang]) => lang === langFilter)) setLangFilter('')
+      }, [langOptions, langFilter])
+      // 筛选/排序/搜索变化时回到第一页，避免“加载更多”状态错位
+      useEffect(() => {
+        setVisibleCount(120)
+      }, [filter, deferredQuery, tagFilter, langFilter, sortBy, group, tab])
       /**
        * 从详情跳转到被引用的 Wiki 页面：按 slug/标题匹配当前工作区的页面。
        * @param {{slug?:string, title:string}} citation - 反查结果。
@@ -2332,28 +2637,7 @@ window.__ModuleLoader__.load({
       }
 
       /* 样式（主题令牌 + 字面量回退） */
-      const buttonStyle = {
-        padding: '8px 14px', borderRadius: 'var(--dsw-radius-sm, 8px)', cursor: 'pointer',
-        border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
-        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
-        color: 'var(--dsw-alias-label-primary, #111827)',
-        fontSize: 14,
-      }
-      const primaryStyle = {
-        ...buttonStyle,
-        background: 'var(--dsw-alias-state-business-primary, #2563eb)',
-        // 与 buttonStyle 的 border 同为简写形态（避免 shorthand/longhand 混用导致重渲染时的样式警告）
-        border: '1px solid transparent',
-        // 官方"彩色底上的文字"令牌（深色模式按钮底变浅时亦有对应重定义，保证对比度）
-        color: 'var(--dsw-alias-label-on-color, #ffffff)',
-      }
-      const inputStyle = {
-        flex: 1, padding: '8px 10px', borderRadius: 'var(--dsw-radius-sm, 8px)', fontSize: 14,
-        border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
-        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
-        color: 'var(--dsw-alias-label-primary, #111827)',
-      }
-      const muted = { color: 'var(--dsw-alias-label-secondary, #6b7280)' }
+      /* 样式：buttonStyle/primaryStyle/inputStyle/muted 已提到工厂作用域（v0.326） */
 
       /** 筛选切换按钮（带计数与 aria-pressed）。 */
       const filterButton = (value, label, count) => h('button', {
@@ -2462,201 +2746,25 @@ window.__ModuleLoader__.load({
         ),
         !overview && h('p', { style: { margin: '0 0 16px', fontSize: 13, ...muted } }, t('note')),
 
-        // 统计行（仅在单库模式、数据就绪时渲染）
-        !overview && status === 'ready' && index && h('div', {
-          style: { display: 'flex', flexWrap: 'wrap', gap: 16, marginBottom: 12, fontSize: 13, ...muted },
-        },
-          h('span', null, tt('statFiles', { n: index.stats?.files ?? rows.length })),
-          h('span', null, tt('statSymbols', { n: index.stats?.symbols ?? rows.reduce((a, r) => a + r.symbols, 0) })),
-          h('span', null, tt('statCards', { n: cards.length })),
-          h('span', null, tt('statDocs', { n: docs })),
-          h('span', { title: t('statCallsHint') }, Number.isInteger(index.stats?.calls)
-            ? tt('statCalls', {
-              calls: index.stats.calls,
-              external: index.stats.callsExternal ?? 0,
-              ambiguous: index.stats.callsAmbiguous ?? 0,
-              unresolved: index.stats.callsUnresolved ?? 0,
-              truncated: index.stats.callsTruncated ? tt('statCallsTruncated') : '',
-            })
-            : t('statCallsUnavailable')),
-          languageCount > 0 ? h('span', null, tt('statLangs', { n: languageCount })) : null,
-          (index.stats?.skipped ?? 0) > 0
-            ? h('span', {
-              title: t('statSkippedHint'),
-            }, tt('statSkipped', { n: index.stats.skipped }))
-            : null,
-          indexWarnings.length > 0
-            ? h('button', {
-              type: 'button',
-              'aria-expanded': warningsOpen,
-              'aria-controls': 'repowiki-index-warnings',
-              title: `${indexWarnings.slice(0, 3).join('\n')}${indexWarnings.length > 3 ? `\n… +${indexWarnings.length - 3}` : ''}\n${t('warningsToggleHint')}`,
-              onClick: guard('toggle-warnings', () => setWarningsOpen(v => !v)),
-              style: {
-                background: 'transparent', border: 'none', padding: 0, margin: 0,
-                font: 'inherit', color: 'inherit', cursor: 'pointer',
-                textDecoration: 'underline', textUnderlineOffset: 2,
-              },
-            }, tt('statWarnings', { n: indexWarnings.length }))
-            : null,
-          gitBranch ? h('span', null, tt('gitBranch', { name: gitBranch })) : null,
-          // 最近一次抽取快照（knowledge/<locale>/_index.json 的 lastRun）：
-          // 失败数 > 0 用错误色提示，便于不打开会话就发现问题
-          lastExtract && h('span', {
-            title: typeof lastExtract.generatedAt === 'string' ? lastExtract.generatedAt : undefined,
-            role: lastExtract.failed > 0 ? 'status' : undefined,
-            style: lastExtract.failed > 0
-              ? { color: 'var(--dsw-alias-state-error-primary, #dc2626)' }
-              : undefined,
-          }, tt('lastExtract', {
-            n: lastExtract.extracted ?? 0,
-            failed: lastExtract.failed ?? 0,
-            retried: lastExtract.retried ?? 0,
-          })),
-          h('span', null, latestUpdate
-            ? tt('updated', { when: latestUpdate.slice(0, 10) })
-            : t('never')),
-          staleSet.size > 0 && h('span', {
-            style: { color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
-            role: 'status',
-          }, tt('staleHint', { n: staleSet.size })),
-        ),
-
-        // 索引告警明细：点击计数展开全部（tooltip 只列前三条）
-        !overview && status === 'ready' && index && warningsOpen && indexWarnings.length > 0 && h('ul', {
-          id: 'repowiki-index-warnings',
-          'aria-label': t('warningsDetails'),
-          style: { margin: '0 0 12px', paddingLeft: 20, fontSize: 12, lineHeight: 1.7, ...muted },
-        },
-          ...indexWarnings.map((warning, index) => h('li', { key: `${index}-${warning}` }, warning))),
-
-        // 语言分布：多语言时按文件数展示（可读语言名，最多 8 个 + 溢出计数）
-        !overview && status === 'ready' && index && languageDistribution.length > 1 && h('div', {
-          'aria-label': t('langDistribution'),
-          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
-        },
-          h('span', { style: { fontSize: 12, ...muted } }, t('langDistribution')),
-          ...languageDistribution.slice(0, 8).map(([lang, count]) => h('span', {
-            key: lang,
-            style: {
-              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
-              borderRadius: 'var(--dsw-radius-sm, 6px)',
-              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-              color: 'var(--dsw-alias-label-secondary, #6b7280)',
-            },
-          }, `${languageLabel(lang)} ${count}`)),
-          languageDistribution.length > 8 && h('span', { style: { fontSize: 11.5, ...muted } },
-            tt('langsMore', { n: languageDistribution.length - 8 })),
-        ),
-
-        // 高风险入口：被最多文件依赖的文件（改动影响面最大，与状态工具同口径）
-        !overview && status === 'ready' && index && hubs.length > 0 && h('div', {
-          'aria-label': t('hubLabel'),
-          title: t('hubHint'),
-          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
-        },
-          h('span', { style: { fontSize: 12, ...muted } }, t('hubLabel')),
-          ...hubs.map(hub => h('button', {
-            key: hub.path,
-            type: 'button',
-            onClick: guard('open-hub', () => {
-              const row = rowByPath.get(hub.path)
-              if (row) openDetail(row)
-            }),
-            'aria-label': `${hub.path} (${hub.dependents})`,
-            title: hub.path,
-            style: {
-              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
-              borderRadius: 'var(--dsw-radius-sm, 6px)',
-              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-              background: 'transparent', fontFamily: 'inherit', cursor: 'pointer',
-              color: 'var(--dsw-alias-label-secondary, #6b7280)',
-            },
-          }, `${hub.path} (${hub.dependents})`)),
-        ),
-
-        // 架构基线：循环组身份漂移 + 基线记录的上限/架构分（只读提示）
-        !overview && status === 'ready' && index && baselineDrift && h('div', {
-          'aria-label': t('baselineLabel'),
-          title: [
-            t('baselineHint'),
-            baselineDrift.sample.length > 0
-              ? tt('baselineSample', { routes: baselineDrift.sample.join('; ') })
-              : '',
-          ].filter(Boolean).join(' · '),
-          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
-        },
-          h('span', { style: { fontSize: 12, ...muted } }, t('baselineLabel')),
-          h('span', {
-            style: {
-              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
-              borderRadius: 'var(--dsw-radius-sm, 6px)',
-              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-              color: baselineDrift.newCycles > 0
-                ? 'var(--dsw-alias-state-error-primary, #dc2626)'
-                : 'var(--dsw-alias-label-secondary, #6b7280)',
-            },
-          }, baselineDrift.newCycles > 0
-            ? tt('baselineNewCycles', { n: baselineDrift.newCycles })
-            : t('baselineNoNewCycles')),
-          baselineDrift.resolvedCycles > 0 && h('span', {
-            style: {
-              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
-              borderRadius: 'var(--dsw-radius-sm, 6px)',
-              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-              color: 'var(--dsw-alias-state-success-primary, #16a34a)',
-            },
-          }, tt('baselineResolved', { n: baselineDrift.resolvedCycles })),
-          baselineDrift.score !== null && h('span', {
-            style: {
-              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
-              borderRadius: 'var(--dsw-radius-sm, 6px)',
-              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-              color: 'var(--dsw-alias-label-secondary, #6b7280)',
-            },
-          }, tt('baselineScore', { score: baselineDrift.score })),
-          baselineDrift.ceilings && h('span', {
-            style: {
-              fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
-              borderRadius: 'var(--dsw-radius-sm, 6px)',
-              border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-              color: 'var(--dsw-alias-label-secondary, #6b7280)',
-            },
-          }, tt('baselineCeilings', {
-            duplicates: baselineDrift.ceilings.duplicateBlocks,
-            high: baselineDrift.ceilings.highComplexity,
-            max: baselineDrift.ceilings.maxComplexity,
-          })),
-        ),
-
-        // 核心文件：静态 import 图 PageRank 前三（计入间接重要性，与 fan-in 互补）
-        !overview && status === 'ready' && index && coreFiles.length > 0 && h('div', {
-          'aria-label': t('coreLabel'),
-          title: t('coreHint'),
-          style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 },
-        },
-          h('span', { style: { fontSize: 12, ...muted } }, t('coreLabel')),
-          ...coreFiles.map((entry) => {
-            const label = `${entry.path} (${entry.score.toFixed(3)})`
-            return h('button', {
-              key: entry.path,
-              type: 'button',
-              onClick: guard('open-core', () => {
-                const row = rowByPath.get(entry.path)
-                if (row) openDetail(row)
-              }),
-              'aria-label': label,
-              title: `${entry.path} — PageRank ${entry.score.toFixed(3)}`,
-              style: {
-                fontSize: 11.5, lineHeight: '18px', padding: '1px 8px',
-                borderRadius: 'var(--dsw-radius-sm, 6px)',
-                border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-                background: 'transparent', fontFamily: 'inherit', cursor: 'pointer',
-                color: 'var(--dsw-alias-label-secondary, #6b7280)',
-              },
-            }, label)
+        // 事实栏（统计行/告警明细/语言分布/高风险入口/基线漂移/核心文件；
+        // v0.326 拆为 RepoWikiFacts 展示组件，显隐门控不变）
+        !overview && status === 'ready' && index && h(RepoWikiFacts, {
+          index, rows, cards, docs, languageCount, languageDistribution,
+          indexWarnings, warningsOpen,
+          onToggleWarnings: guard('toggle-warnings', () => setWarningsOpen(v => !v)),
+          gitBranch, lastExtract, latestUpdate, staleSet,
+          hubs,
+          onOpenHub: (path) => guard('open-hub', () => {
+            const row = rowByPath.get(path)
+            if (row) openDetail(row)
           }),
-        ),
+          coreFiles,
+          onOpenCore: (path) => guard('open-core', () => {
+            const row = rowByPath.get(path)
+            if (row) openDetail(row)
+          }),
+          baselineDrift, t, tt,
+        }),
 
         // 状态分支（单库模式）
         !overview && status === 'idle' && h('p', { role: 'status', style: { ...muted } }, t('pickHint')),

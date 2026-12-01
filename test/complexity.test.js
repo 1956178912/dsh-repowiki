@@ -113,6 +113,27 @@ test('computeComplexity：highTotal 精确、high 按 limit 截断', () => {
 test('computeComplexity：空输入返回零值', () => {
   const result = computeComplexity([], [])
   assert.deepEqual(result, {
-    total: 0, threshold: COMPLEXITY_THRESHOLD, average: 0, max: 0, highTotal: 0, high: [],
+    total: 0, threshold: COMPLEXITY_THRESHOLD, average: 0, max: 0, burden: 0, highTotal: 0, high: [],
   })
+})
+
+test('computeComplexity：负担按超出阈值的部分累加、拆分不增', () => {
+  // 同样 40 个 if：整函数复杂度 41（阈值 10 → 负担 31），
+  // 拆成两个 21 的函数合计负担 11 + 11 = 22——max(0, x − t) 次可加，
+  // 拆分不会推高负担；而新增一个高复杂函数必然按超出量线性累加。
+  const mk = (body) => [{ path: 'a.js', symbols: [{ name: 'f', kind: 'function', line: 1, endLine: body.length }] }]
+  const tenIfs = Array.from({ length: 24 }, (_, i) => `if (x${i}) y${i}();`)
+  const whole = computeComplexity(mk(tenIfs), [{ path: 'a.js', text: tenIfs.join('\n') }], { threshold: 10 })
+  assert.equal(whole.burden, Math.max(0, whole.max - 10))
+  const big = Array.from({ length: 40 }, (_, i) => `if (x${i}) y${i}();`)
+  const one40 = computeComplexity([{ path: 'a.js', symbols: [{ name: 'f', kind: 'function', line: 1, endLine: 40 }] }],
+    [{ path: 'a.js', text: big.join('\n') }], { threshold: 10 })
+  const two20 = computeComplexity([
+    { path: 'a.js', symbols: [
+      { name: 'f', kind: 'function', line: 1, endLine: 20 },
+      { name: 'g', kind: 'function', line: 21, endLine: 40 },
+    ] },
+  ], [{ path: 'a.js', text: big.join('\n') }], { threshold: 10 })
+  assert.ok(one40.burden > 0 && two20.burden > 0)
+  assert.ok(two20.burden <= one40.burden, '拆分不推高负担（次可加）')
 })

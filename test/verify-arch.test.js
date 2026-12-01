@@ -66,7 +66,7 @@ test('verify-arch：--update 写入基线，随后检查通过', async () => {
   assert.equal(update.updated, true)
   const written = readBaseline(root)
   assert.equal(written.schemaVersion, ARCH_BASELINE_SCHEMA_VERSION)
-  assert.deepEqual(written.ceilings, { duplicateBlocks: 0, highComplexity: 0, maxComplexity: 0 })
+  assert.deepEqual(written.ceilings, { duplicateBlocks: 0, highComplexity: 0, maxComplexity: 0, complexityBurden: 0 })
   assert.equal(written.architectureScore, 100)
   assert.ok(fs.readFileSync(baselineFile(root), 'utf8').endsWith('\n'), '基线以换行结尾')
 

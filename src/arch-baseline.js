@@ -44,8 +44,10 @@ export const MAX_BASELINE_LAYER_PAIRS = 100
  * @property {Array<string[]>} cycles - 循环组成员（已排序）。
  * @property {Array<{from:string, to:string, count:number}>} layerViolations - 跨层违规层对计数。
  * @property {Array<{path:string, specifier:string}>} unresolvedImports - 未解析的相对导入。
- * @property {{duplicateBlocks:number, highComplexity:number, maxComplexity:number}|null} [ceilings]
- *   上限型信号（null 表示基线未记录，比较时跳过）。
+ * @property {{duplicateBlocks:number, highComplexity:number, maxComplexity:number,
+ *   complexityBurden:number|null}|null} [ceilings]
+ *   上限型信号（null 表示基线未记录，比较时跳过；complexityBurden 为 null
+ *   表示该基线早于负担口径，该项棘轮关闭）。
  * @property {number|null} [architectureScore] - 架构分量分（null 表示不比较）。
  * @property {{cycles:boolean, unresolvedImports:boolean}} [truncated] - 生成时是否截断。
  */
@@ -107,7 +109,7 @@ function comparePairs(a, b) {
  * @param {Array<{files:string[], size:number}>} [facts.cycles] - 循环组（`findImportCycles` 输出）。
  * @param {{details?:Array, total?:number}} [facts.unresolved] - `findUnresolvedImports` 输出。
  * @param {{total?:number}} [facts.duplicates] - `findDuplicates` 输出。
- * @param {{high?:Array, highTotal?:number, max?:number}} [facts.complexity] - `computeComplexity` 输出。
+ * @param {{high?:Array, highTotal?:number, max?:number, burden?:number}} [facts.complexity] - `computeComplexity` 输出。
  * @param {Array<{path:string, dependents:number}>} [facts.hubs] - fan-in 排名。
  * @param {{duplicateMinLines:number, complexityThreshold:number}} facts.config - 生效阈值。
  * @param {{cycles?:boolean, unresolvedImports?:boolean}} [facts.truncated] - 输入是否被截断。
@@ -144,6 +146,8 @@ export function architectureFactsSnapshot(facts) {
     ? countOf(facts.complexity?.highTotal)
     : (Array.isArray(facts.complexity?.high) ? facts.complexity.high.length : 0)
   const maxComplexity = countOf(facts.complexity?.max)
+  /** 复杂度负担（Σ max(0, c − 阈值)）：拆分不增（次可加），按超出量惩罚新增复杂函数。 */
+  const complexityBurden = countOf(facts.complexity?.burden)
   const hubs = Array.isArray(facts.hubs) ? facts.hubs : []
   // 只取架构分量：文档/Wiki 资产状态与架构门禁无关，避免基线随资产生成漂移
   const health = assessHealth({
@@ -182,6 +186,7 @@ export function architectureFactsSnapshot(facts) {
       duplicateBlocks,
       highComplexity,
       maxComplexity,
+      complexityBurden,
     },
     architectureScore,
     truncated: {
@@ -240,7 +245,7 @@ export function snapshotArchitecture(input = {}) {
     : { total: 0 }
   const complexity = sources.length > 0
     ? computeComplexity(files, sources, { threshold })
-    : { total: 0, high: [], highTotal: 0, max: 0 }
+    : { total: 0, high: [], highTotal: 0, max: 0, burden: 0 }
   return architectureFactsSnapshot({
     files,
     edges: edges.length,
@@ -339,6 +344,10 @@ export function normalizeBaseline(raw) {
       duplicateBlocks: countOf(rawCeilings.duplicateBlocks),
       highComplexity: countOf(rawCeilings.highComplexity),
       maxComplexity: countOf(rawCeilings.maxComplexity),
+      // 旧基线无 complexityBurden：null 表示该项棘轮关闭（而非按 0 强制）
+      complexityBurden: Number.isInteger(rawCeilings.complexityBurden)
+        ? countOf(rawCeilings.complexityBurden)
+        : null,
     }
   } else {
     problems.push('baseline has no ceilings; ceiling ratchet disabled')
@@ -487,8 +496,32 @@ export function compareArchitecture(baseline, current) {
       duplicateBlocks: 'duplicate code blocks',
       highComplexity: 'high-complexity functions',
       maxComplexity: 'max function complexity',
+      complexityBurden: 'complexity burden (sum of excess over threshold)',
     }
-    for (const key of /** @type {const} */ (['duplicateBlocks', 'highComplexity', 'maxComplexity'])) {
+    // 复杂度上限是难分对：highComplexity 计数对拆分敏感（一个 176 拆成
+    // 64+54+25+20+16 计数 +5 而负担 −63），complexityBurden 按超出量计、
+    // 只随真实复杂度增长。规则：负担为硬棘轮；计数增长仅在负担未同步改善
+    // 时判回归（兜底"批量新增刚好达标函数、负担零增长"的漏洞）。
+    const burdenCompared = typeof baseline.ceilings.complexityBurden === 'number'
+      && typeof current.ceilings.complexityBurden === 'number'
+    const baseBurden = countOf(baseline.ceilings.complexityBurden)
+    const nowBurden = countOf(current.ceilings.complexityBurden)
+    if (burdenCompared) {
+      if (nowBurden > baseBurden) {
+        regressions.push({
+          kind: 'ceiling',
+          key: 'complexityBurden',
+          message: `${ceilingLabels.complexityBurden} increased from ${baseBurden} to ${nowBurden}`,
+        })
+      } else if (nowBurden < baseBurden) {
+        improvements.push({
+          kind: 'ceiling',
+          key: 'complexityBurden',
+          message: `${ceilingLabels.complexityBurden} decreased from ${baseBurden} to ${nowBurden}`,
+        })
+      }
+    }
+    for (const key of /** @type {const} */ (['duplicateBlocks', 'maxComplexity'])) {
       const before = countOf(baseline.ceilings[key])
       const now = countOf(current.ceilings[key])
       if (now > before) {
@@ -504,6 +537,26 @@ export function compareArchitecture(baseline, current) {
           message: `${ceilingLabels[key]} decreased from ${before} to ${now}`,
         })
       }
+    }
+    // highComplexity 计数：兜底棘轮（见上方难分对说明）
+    const beforeHigh = countOf(baseline.ceilings.highComplexity)
+    const nowHigh = countOf(current.ceilings.highComplexity)
+    if (nowHigh > beforeHigh) {
+      const burdenImproved = burdenCompared && nowBurden < baseBurden
+      if (!burdenImproved) {
+        regressions.push({
+          kind: 'ceiling',
+          key: 'highComplexity',
+          message: `${ceilingLabels.highComplexity} increased from ${beforeHigh} to ${nowHigh}`,
+        })
+      }
+      // 负担同步下降时，计数增长来自拆分：不判回归（负担改善已单独列出）
+    } else if (nowHigh < beforeHigh) {
+      improvements.push({
+        kind: 'ceiling',
+        key: 'highComplexity',
+        message: `${ceilingLabels.highComplexity} decreased from ${beforeHigh} to ${nowHigh}`,
+      })
     }
   }
 

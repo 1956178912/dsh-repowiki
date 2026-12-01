@@ -5,6 +5,36 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.326.0] - 2026-12-01
+
+### Changed
+
+- **RepoWikiPage decomposition (client.js, pure refactor)**: the page
+  component (176 estimated complexity, the repository's largest hotspot) is
+  split into three custom hooks and one presentational component:
+  `useRepoWikiData` (workspace index/cards/wiki/memory loading with cancellation
+  and the shared request sequencer), `useOverviewData` (per-workspace overview
+  statistics), `useRepoWikiDerived` (the pure derived-data memo chain) and
+  `RepoWikiFacts` (stats bar, index warnings, language distribution, hub/baseline/
+  core-file bars). `RepoWikiPage` keeps workspace selection, UI state and the
+  page shell; buttons/primary/input styles moved to factory scope. Behaviour is
+  unchanged: all 46 client smoke tests pass unmodified, and the rebuilt self-index
+  statistics are identical (152 files / 418 edges / 285 unresolved calls).
+  Client complexity: RepoWikiPage 176 → 64, repository max complexity 176 → 97.
+
+- **Complexity-burden ratchet (architecture gate metric)**: `highComplexity`
+  (count of functions ≥ 15) is a step function that penalises decomposition —
+  this very refactor raised the count 139 → 141 while cutting the repository's
+  total excess complexity by 63 and the maximum by 79.
+  `computeComplexity` now also returns `burden` (Σ max(0, complexity −
+  threshold)); the baseline records it as a new ceiling and the gate ratchets
+  on it as the hard limit, with `highComplexity` demoted to a creep backstop
+  (a count increase only fails when the burden did not improve — verified by
+  a dedicated test using the real 139/141 vs 1954/1891 numbers from this
+  refactor). Old baselines without the field keep the previous behaviour
+  until the next `--update`. `repowiki-status` exposes `complexity.burden`
+  in its schema and summary.
+
 ## [0.325.0] - 2026-12-01
 
 ### Changed

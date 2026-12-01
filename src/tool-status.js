@@ -993,6 +993,7 @@ export function repowikiStatusTool(ctx) {
               average: { type: 'number', description: 'Mean complexity (2 decimals).' },
               max: { type: 'integer' },
               highTotal: { type: 'integer', description: 'Functions at or above the threshold (exact, even when the detail list is capped).' },
+              burden: { type: 'integer', description: 'Complexity burden: sum of each function’s excess over the threshold. Never increases when a function splits (subadditive) and grows linearly with new complexity, complementing highTotal (a refactor can raise the count while cutting the burden).' },
               high: {
                 type: 'array',
                 description: 'Functions at or above the threshold (up to 10, highest first).',
@@ -1010,7 +1011,7 @@ export function repowikiStatusTool(ctx) {
                 },
               },
             },
-            required: ['total', 'threshold', 'average', 'max', 'highTotal', 'high'],
+            required: ['total', 'threshold', 'average', 'max', 'highTotal', 'burden', 'high'],
           },
           archBaseline: {
             type: 'object',
@@ -1125,7 +1126,7 @@ export function repowikiStatusTool(ctx) {
             ? value.coreFiles.map(entry => `${entry.path} (${entry.score.toFixed(4)})`).join('; ')
             : '(none)'}`,
           ...(value.complexity
-            ? [`Complexity: ${value.complexity.total} function(s), avg ${value.complexity.average}, max ${value.complexity.max}${value.complexity.highTotal > 0 ? ` — ${value.complexity.highTotal} ≥ ${value.complexity.threshold} (e.g. ${value.complexity.high[0].path}#${value.complexity.high[0].name} ${value.complexity.high[0].complexity})` : ''}`]
+            ? [`Complexity: ${value.complexity.total} function(s), avg ${value.complexity.average}, max ${value.complexity.max}${value.complexity.highTotal > 0 ? ` — ${value.complexity.highTotal} ≥ ${value.complexity.threshold} (burden ${value.complexity.burden ?? 0}, e.g. ${value.complexity.high[0].path}#${value.complexity.high[0].name} ${value.complexity.high[0].complexity})` : ''}`]
             : []),
           ...(value.unresolved
             ? [`Unresolved imports: ${value.unresolved.total === 0
@@ -1488,7 +1489,7 @@ export function repowikiStatusTool(ctx) {
           cycles: cycleResult.cycles,
           unresolved: unresolvedRaw,
           duplicates: duplicates ?? { total: 0 },
-          complexity: complexity ?? { high: [], highTotal: 0, max: 0 },
+          complexity: complexity ?? { high: [], highTotal: 0, max: 0, burden: 0 },
           hubs,
           config: {
             duplicateMinLines: plan.duplicateMinLines,

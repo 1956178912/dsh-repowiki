@@ -54,8 +54,11 @@ function countBranches(lines, startLine, endLine) {
  * @param {Array<{path:string, text:string}>} sources - 已读取的源码。
  * @param {{threshold?:number, limit?:number}} [opts] - 阈值与明细上限。
  * @returns {{total:number, threshold:number, average:number, max:number, highTotal:number,
+ *   burden:number,
  *   high:Array<{path:string, name:string, line:number, endLine:number, complexity:number}>}}
  *   统计结果：`total` 为参与统计的函数数，`highTotal` 为达到阈值的精确函数数，
+ *   `burden` 为复杂度负担（各函数超出阈值的部分之和：拆分不增（次可加）、新增复杂
+ *   函数按超出量累加——补齐 highTotal 计数在拆分激增时的口径盲区），
  *   `high` 为有界明细。
  */
 export function computeComplexity(files, sources, opts = {}) {
@@ -76,6 +79,8 @@ export function computeComplexity(files, sources, opts = {}) {
   let total = 0
   let sum = 0
   let max = 0
+  /** 复杂度负担：Σ max(0, complexity − threshold)。 */
+  let burden = 0
   for (const file of files) {
     if (typeof file?.path !== 'string') continue
     const text = textByPath.get(file.path)
@@ -93,6 +98,7 @@ export function computeComplexity(files, sources, opts = {}) {
       total++
       sum += complexity
       if (complexity > max) max = complexity
+      if (complexity >= threshold) burden += complexity - threshold
       if (complexity >= threshold) {
         high.push({
           path: file.path,
@@ -113,6 +119,7 @@ export function computeComplexity(files, sources, opts = {}) {
     threshold,
     average: total > 0 ? Math.round((sum / total) * 100) / 100 : 0,
     max,
+    burden,
     // 明细有界，但调用方（健康分、架构基线）需要精确计数
     highTotal: high.length,
     high: high.slice(0, limit),
