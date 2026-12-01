@@ -10,10 +10,10 @@
 >
 > 检测工具：`node scripts/upstream-diff.mjs`（默认锁定版本 → upstream-mirror）。本文件由其输出 + 人工分析维护。
 
-> **2026-12-01 状态**：12 条中 8 条已解决（UB-010 审计免疫 + 7 条架构免疫），4 条未解决
-> （UB-001/002/003/008，均待 dsh 0.2.3 宿主实机验证）。`expected-fail` 状态需要 GitHub
-> 跟踪 issue；本环境无 gh CLI/凭证，故暂以"未解决"承载，待发版人工补建 issue 后可转 expected-fail。
-> 工作流定义见 [docs/upstream-sync.md](docs/upstream-sync.md)。
+> **2026-12-01 状态**：12 条中 9 条已解决（UB-008 源码级令牌校验免疫 + UB-010 审计免疫 + 7 条架构免疫），
+> 3 条未解决（UB-001/002/003，待 dsh 0.2.3 宿主实机验证：工具注册器作用域化语义、ui-renderer 渲染根、
+> bundle 装载修正）。`expected-fail` 状态需要 GitHub 跟踪 issue；本环境无 gh CLI/凭证，
+> 故暂以"未解决"承载。
 
 ## UB-001 组合式工具注册器：`schemas()` → `projectToolSchema()` 与 `guidance` 字段
 
@@ -64,12 +64,21 @@
 - 适配方案：无需适配。
 - 状态：已解决（架构免疫，无适配 commit）
 
-## UB-008 shared-texture 接口与传输（desktop）
+## UB-008 shared-texture 接口与传输（desktop）——令牌层面已结案
 
 - 变更点：`feat(desktop)` 引入 `packages/shared-texture`（接口 + transport），并新增 `packages/account`、`packages/connector`、`packages/host/authentication-*`。
-- 受影响模块：`client.js`（若 shared texture 改变官方 CSS 令牌体系，`--dsw-alias-*` 引用可能失效）。
-- 适配方案：复跑 `verify-host-tokens`（脚本以退出码 3 表示本机无 app.asar 时跳过）；若令牌缺失则同步 client.js。
-- 状态：未解决（待新宿主 token 校验）
+- 受影响模块：`client.js`（`--dsw-alias-*` / `--dsh-*` 官方令牌引用）。
+- 源码级校验（2026-12-01，无需安装新宿主）：令牌定义文件
+  `packages/client/ui-theme/src/styles/design-platform.css` 两版比对——
+  rc5 132 / master 135 个 alias 令牌；master **新增 3 个**（appearance-selected-border/fill、
+  bg-presentation-stage）**零移除**；client.js 引用的全部 16 个令牌（12 alias + 4 布局）
+  在 upstream-mirror 源码中**全部存在且带深色重定义**。
+  `node scripts/verify-host-tokens.mjs --git-ref upstream-mirror` PASS
+  （--git-ref 模式为本条目新增：直接读上游 git 引用的主题 CSS，替代必须
+  安装宿主才能跑的 asar 模式；已纳入 CI dual-branch 门禁，每次同步自动复检）。
+- 适配方案：无需令牌适配。shared-texture 传输层不影响 client.js 现有挂载
+  （面板渲染流程未变——渲染根变更另由 UB-002 跟踪）。
+- 状态：已解决（源码级令牌校验免疫；自动化复检随 CI dual-branch 门禁运行）
 
 ## UB-009 会话 fork/锁相关导出移除
 
