@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.337.0] - 2026-12-01
+
+### Changed
+
+- **buildReferenceIndex decomposition (pure refactor)**: the reverse-reference
+  builder (52 estimated complexity) is regrouped around extracted module-scope
+  helpers — `lazyStarDefinitions` (memoised export-name table preserving the
+  original lazy evaluation), `expandEdgeSymbolNames` (edge symbol-name
+  expansion with Python `__all__` narrowing, Dart `hide` exclusion and
+  Rust/Go/Dart wildcard public-visibility rules), `addReferenceSite`
+  (deduplicating site writer), `collectBarrelEdges` (barrel-grouped edges),
+  `resolveBarrelReferences` (barrel reexport attribution: wildcard potential
+  references, barrel-local shadowing, ambiguous origins) and
+  `sortReferenceIndex` (stable sorted output). The two previously duplicated
+  byName/refs insertion blocks now share `addReferenceSite` (DRY).
+  Equivalence is proven by a query-level A/B differential on two real
+  corpora: `repowiki-cards references=true` on AITester (JavaScript/TypeScript,
+  81 reference entries / 230 sites) and skillspector (Python, 87 entries /
+  393 sites) produce **byte-identical** results; all 1043 tests pass.
+  Complexity burden 1294 → 1259, max 53 → 50.
+
 ## [0.336.0] - 2026-12-01
 
 ### Changed

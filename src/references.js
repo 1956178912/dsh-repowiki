@@ -56,6 +56,152 @@ function compareSite(a, b) {
  * @returns {Map<string, Map<string, ReferenceSite[]>>}
  *   目标文件 → 符号名 → 已排序引用位置（同一文件同一行只记一次）。
  */
+/**
+ * 导出名表的惰性求值器（Dart `hide` 展开用到目标星号定义）。
+ * 只有真正需要时才计算一次 exportedNamesByFile，保持拆分前的惰性语义。
+ * @param {Array<object>} files - 索引文件条目。
+ * @returns {() => Map<string, Set<string>>} 已缓存的导出名表 getter。
+ */
+function lazyStarDefinitions(files) {
+  let cache = null
+  return () => (cache ??= exportedNamesByFile(files))
+}
+
+/**
+ * 展开一条边的可引用符号名（星号/通配语义的 Language-specific 收窄）。
+ * Python 星号导入按 __all__/下划线收窄；Dart `hide` 按目标可见名排除；
+ * Rust/Go/Dart 通配导入只触达公开可导入项（私有项/方法/类体成员不是导入项；
+ * barrel 目标保留 `*` 由再导出链处理）。
+ * @param {IndexEdge} edge - 索引边。
+ * @param {{pythonFiles:Set<string>, pythonStarVisibility:Map<string, Set<string>>,
+ *   wildcardImports:Map<string, Set<string>>, starDefinitionsOf:() => Map<string, Set<string>>,
+ *   barrels:Set<string>}} ctx - 语言特定收窄所需的数据表。
+ * @returns {string[]|null} 展开后的符号名；null 表示该边无符号级引用信息。
+ */
+function expandEdgeSymbolNames(edge, {
+  pythonFiles, pythonStarVisibility, wildcardImports, starDefinitionsOf, barrels,
+}) {
+  let names = (Array.isArray(edge.symbols) ? edge.symbols : [])
+    .filter(name => typeof name === 'string' && name.length > 0)
+  if (names.length === 0) return null // 副作用导入没有符号级引用信息
+  // Python 星号导入按 __all__/下划线收窄，不把排除名当成潜在引用
+  if (names.includes('*') && pythonFiles.has(edge.from) && pythonStarVisibility.has(edge.to)) {
+    names = [...pythonStarVisibility.get(edge.to)]
+    if (names.length === 0) return null
+  }
+  // Dart `hide`：星号导入排除指定名，按目标可导入名展开为具名潜在引用
+  if (names.includes('*') && Array.isArray(edge.hidden) && edge.hidden.length > 0) {
+    const visible = wildcardImports.get(edge.to)
+      ?? starDefinitionsOf().get(edge.to)
+      ?? new Set()
+    const hiddenSet = new Set(edge.hidden)
+    names = [...visible].filter(name => !hiddenSet.has(name))
+    if (names.length === 0) return null
+  }
+  // Rust/Go/Dart 通配导入：私有项、方法与类体成员不是可导入符号，按
+  // 目标可见名展开；无符号信息或目标是 barrel 时保留 `*`（后者由再导出链处理）。
+  if (names.length === 1 && names[0] === '*' && !barrels.has(edge.to)
+    && !(Array.isArray(edge.hidden) && edge.hidden.length > 0)) {
+    const visible = wildcardImports.get(edge.to)
+    if (visible) {
+      names = [...visible]
+      if (names.length === 0) return null
+    }
+  }
+  return names
+}
+
+/**
+ * 写入一条引用位置（同文件同行只保留一次）。
+ * @param {Map<string, Map<string, Map<string, ReferenceSite>>>} byTarget - 目标 → 符号 → 位置表（写入侧）。
+ * @param {string} target - 目标文件。
+ * @param {string} name - 符号名（`*` 表示潜在引用）。
+ * @param {ReferenceSite} site - 引用位置。
+ * @returns {void}
+ */
+function addReferenceSite(byTarget, target, name, site) {
+  let byName = byTarget.get(target)
+  if (!byName) {
+    byName = new Map()
+    byTarget.set(target, byName)
+  }
+  let refs = byName.get(name)
+  if (!refs) {
+    refs = new Map()
+    byName.set(name, refs)
+  }
+  refs.set(`${site.path}\u0000${site.line ?? 0}`, site)
+}
+
+/**
+ * 收集指向 barrel 的边（按 barrel 分组）。
+ * @param {IndexEdge[]} edges - 索引边。
+ * @param {Set<string>} barrels - barrel 文件集合。
+ * @returns {Map<string, IndexEdge[]>} barrel → 边列表。
+ */
+function collectBarrelEdges(edges, barrels) {
+  /** @type {Map<string, IndexEdge[]>} */
+  const byBarrel = new Map()
+  for (const edge of edges) {
+    if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
+    if (edge.from === edge.to || !barrels.has(edge.to)) continue
+    const list = byBarrel.get(edge.to)
+    if (list) list.push(edge)
+    else byBarrel.set(edge.to, [edge])
+  }
+  return byBarrel
+}
+
+/**
+ * barrel 再导出链：把 `import { x } from './barrel'` 的引用归到真实定义文件。
+ * 通配导入/再导出记为下游任意符号的潜在引用（`*`）；barrel 自身导出同名
+ * 符号时引用属于 barrel 不再下传；歧义来源（多源）不下传。
+ * @param {Map<string, Map<string, Map<string, ReferenceSite>>>} byTarget - 引用表（写入侧）。
+ * @param {{byBarrel:Map<string, IndexEdge[]>, barrels:Set<string>,
+ *   maps:(ReturnType<typeof buildReexportMaps>|null), definitions:Map<string, Set<string>>}} ctx - barrel 归因所需的数据表。
+ * @returns {void}
+ */
+function resolveBarrelReferences(byTarget, { byBarrel, barrels, maps, definitions }) {
+  for (const barrel of [...barrels].sort()) {
+    for (const edge of byBarrel.get(barrel) ?? []) {
+      const names = (Array.isArray(edge.symbols) ? edge.symbols : [])
+        .filter(name => typeof name === 'string' && name.length > 0)
+      if (names.length === 0) continue
+      const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : undefined
+      /** @type {ReferenceSite} */
+      const site = { path: edge.from, ...(line ? { line } : {}) }
+      if (names.includes('*')) {
+        // 通配导入/再导出：barrel 下游文件的任意符号都可能被使用
+        for (const target of reexportTargets(barrel, maps)) addReferenceSite(byTarget, target, '*', site)
+        continue
+      }
+      for (const name of new Set(names)) {
+        // barrel 自身导出同名符号时引用属于 barrel，不再下传
+        if (definitions.get(barrel)?.has(name)) continue
+        const origins = resolveReexportOrigins(barrel, name, maps, definitions)
+        if (origins.length !== 1) continue
+        addReferenceSite(byTarget, origins[0].path, origins[0].name, site)
+      }
+    }
+  }
+}
+
+/**
+ * 引用表 Map → 排序数组，保证输出稳定（index.json 的 edges 顺序可能随遍历变化）。
+ * @param {Map<string, Map<string, Map<string, ReferenceSite>>>} byTarget - 引用表。
+ * @returns {Map<string, Map<string, ReferenceSite[]>>} 目标 → 符号 → 已排序位置。
+ */
+function sortReferenceIndex(byTarget) {
+  /** @type {Map<string, Map<string, ReferenceSite[]>>} */
+  const out = new Map()
+  for (const [target, byName] of byTarget) {
+    const sorted = new Map()
+    for (const [name, refs] of byName) sorted.set(name, [...refs.values()].sort(compareSite))
+    out.set(target, sorted)
+  }
+  return out
+}
+
 export function buildReferenceIndex(edges = [], files = []) {
   const pythonFiles = new Set(
     files.filter(file => file && file.path && file.lang === 'python').map(file => file.path),
@@ -66,124 +212,31 @@ export function buildReferenceIndex(edges = [], files = []) {
   // barrel 目标不能按目标自身符号表展开：它还要转发下游再导出符号
   const maps = files.length > 0 ? buildReexportMaps(edges, files) : null
   const barrels = maps ? new Set(barrelFiles(maps)) : new Set()
-  /** @type {Map<string, Set<string>>|null} 惰性导出名表（Dart `hide` 展开用）。 */
-  let starDefinitions = null
+  const starDefinitionsOf = lazyStarDefinitions(files)
   /** @type {Map<string, Map<string, Map<string, ReferenceSite>>>} */
   const byTarget = new Map()
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.from === edge.to) continue // 自引用不产生反向引用
-    let names = (Array.isArray(edge.symbols) ? edge.symbols : [])
-      .filter(name => typeof name === 'string' && name.length > 0)
-    if (names.length === 0) continue // 副作用导入没有符号级引用信息
-    // Python 星号导入按 __all__/下划线收窄，不把排除名当成潜在引用
-    if (names.includes('*') && pythonFiles.has(edge.from) && pythonStarVisibility.has(edge.to)) {
-      names = [...pythonStarVisibility.get(edge.to)]
-      if (names.length === 0) continue
-    }
-    // Dart `hide`：星号导入排除指定名，按目标可导入名展开为具名潜在引用
-    if (names.includes('*') && Array.isArray(edge.hidden) && edge.hidden.length > 0) {
-      const visible = wildcardImports.get(edge.to)
-        ?? (starDefinitions ??= exportedNamesByFile(files)).get(edge.to)
-        ?? new Set()
-      const hiddenSet = new Set(edge.hidden)
-      names = [...visible].filter(name => !hiddenSet.has(name))
-      if (names.length === 0) continue
-    }
-    // Rust/Go/Dart 通配导入：私有项、方法与类体成员不是可导入符号，按
-    // 目标可见名展开；无符号信息或目标是 barrel 时保留 `*`（后者由再导出链处理）。
-    if (names.length === 1 && names[0] === '*' && !barrels.has(edge.to)
-      && !(Array.isArray(edge.hidden) && edge.hidden.length > 0)) {
-      const visible = wildcardImports.get(edge.to)
-      if (visible) {
-        names = [...visible]
-        if (names.length === 0) continue
-      }
-    }
+    const names = expandEdgeSymbolNames(edge, {
+      pythonFiles, pythonStarVisibility, wildcardImports, starDefinitionsOf, barrels,
+    })
+    if (!names) continue
     const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : undefined
     /** @type {ReferenceSite} */
     const site = { path: edge.from, ...(line ? { line } : {}) }
-    const siteKey = `${edge.from}\u0000${line ?? 0}`
-    let byName = byTarget.get(edge.to)
-    if (!byName) {
-      byName = new Map()
-      byTarget.set(edge.to, byName)
-    }
-    for (const name of names) {
-      let refs = byName.get(name)
-      if (!refs) {
-        refs = new Map()
-        byName.set(name, refs)
-      }
-      refs.set(siteKey, site)
-    }
+    for (const name of names) addReferenceSite(byTarget, edge.to, name, site)
   }
   // barrel 再导出链：把 `import { x } from './barrel'` 的引用归到真实定义文件
   if (files.length > 0) {
     const definitions = exportedNamesByFile(files)
     if (maps && barrels.size > 0) {
-      /** @type {Map<string, IndexEdge[]>} */
-      const byBarrel = new Map()
-      for (const edge of edges) {
-        if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
-        if (edge.from === edge.to || !barrels.has(edge.to)) continue
-        const list = byBarrel.get(edge.to)
-        if (list) list.push(edge)
-        else byBarrel.set(edge.to, [edge])
-      }
-      /**
-       * 写入一条引用位置（同文件同行只保留一次）。
-       * @param {string} target - 目标文件。
-       * @param {string} name - 符号名（`*` 表示潜在引用）。
-       * @param {ReferenceSite} site - 引用位置。
-       * @returns {void}
-       */
-      const addSite = (target, name, site) => {
-        let byName = byTarget.get(target)
-        if (!byName) {
-          byName = new Map()
-          byTarget.set(target, byName)
-        }
-        let refs = byName.get(name)
-        if (!refs) {
-          refs = new Map()
-          byName.set(name, refs)
-        }
-        refs.set(`${site.path}\u0000${site.line ?? 0}`, site)
-      }
-      for (const barrel of [...barrels].sort()) {
-        for (const edge of byBarrel.get(barrel) ?? []) {
-          const names = (Array.isArray(edge.symbols) ? edge.symbols : [])
-            .filter(name => typeof name === 'string' && name.length > 0)
-          if (names.length === 0) continue
-          const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : undefined
-          /** @type {ReferenceSite} */
-          const site = { path: edge.from, ...(line ? { line } : {}) }
-          if (names.includes('*')) {
-            // 通配导入/再导出：barrel 下游文件的任意符号都可能被使用
-            for (const target of reexportTargets(barrel, maps)) addSite(target, '*', site)
-            continue
-          }
-          for (const name of new Set(names)) {
-            // barrel 自身导出同名符号时引用属于 barrel，不再下传
-            if (definitions.get(barrel)?.has(name)) continue
-            const origins = resolveReexportOrigins(barrel, name, maps, definitions)
-            if (origins.length !== 1) continue
-            addSite(origins[0].path, origins[0].name, site)
-          }
-        }
-      }
+      resolveBarrelReferences(byTarget, {
+        byBarrel: collectBarrelEdges(edges, barrels), barrels, maps, definitions,
+      })
     }
   }
-  // Map → 排序数组，保证输出稳定（index.json 的 edges 顺序可能随遍历变化）
-  /** @type {Map<string, Map<string, ReferenceSite[]>>} */
-  const out = new Map()
-  for (const [target, byName] of byTarget) {
-    const sorted = new Map()
-    for (const [name, refs] of byName) sorted.set(name, [...refs.values()].sort(compareSite))
-    out.set(target, sorted)
-  }
-  return out
+  return sortReferenceIndex(byTarget)
 }
 
 /** 单次检索返回的出边条目上限（与反向引用一致）。 */

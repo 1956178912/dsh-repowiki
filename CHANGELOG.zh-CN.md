@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.337.0] - 2026-12-01
+
+- **buildReferenceIndex 分解（纯重构）**：反向引用构建器（复杂度 52）重组为
+  模块作用域 helper——`lazyStarDefinitions`（导出名表惰性求值，保持原有
+  懒语义）、`expandEdgeSymbolNames`（Python `__all__` 收窄、Dart `hide`
+  排除、Rust/Go/Dart 通配可见名展开三套星号语义）、`addReferenceSite`
+  （同文件同行去重的写入器）、`collectBarrelEdges`、`resolveBarrelReferences`
+  （barrel 再导出归因：通配潜在引用、barrel 本地遮蔽、歧义不下传）、
+  `sortReferenceIndex`（稳定排序输出）；原先两段重复的 byName/refs 插入
+  逻辑合并为 `addReferenceSite`（DRY）。等价性经查询级 A/B：两个真实语料
+  上 `repowiki-cards references=true` 输出逐字段一致——AITester
+  （JS/TS，81 条引用 / 230 站点）与 skillspector（Python，87 条 / 393
+  站点）**逐字节一致**；1043 测试全绿。负担 1294→1259、max 53→50。
+
 ## [0.336.0] - 2026-12-01
 
 - **useRepoWikiDerived 分解（纯重构）**：派生数据 hook（复杂度 53）重组——
