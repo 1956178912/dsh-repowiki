@@ -6018,6 +6018,226 @@ function verilogSubName(text) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
  */
+/**
+ * 登记一个 Verilog 容器/子程序符号。
+ * @param {Array} symbols - 符号累积数组（引用传递）。
+ * @param {string} type - 块类型（module/interface/package/class/program/function/task）。
+ * @param {string} name - 符号名。
+ * @param {number} startLine - 起始行（1-based）。
+ * @param {number} headerEnd - 声明头结束行（1-based）。
+ * @param {string} [parent] - 所属容器名。
+ * @param {string} [kind] - 符号种类（默认 class）。
+ * @param {boolean} [exported] - 是否导出（默认 true）。
+ * @returns {number} 符号在数组中的下标。
+ */
+function pushVerilogDecl(symbols, type, name, startLine, headerEnd, parent = '', kind = 'class', exported = true) {
+  const symbol = { name, kind, line: startLine, endLine: headerEnd, exported }
+  if (parent) symbol.parent = parent
+  symbols.push(symbol)
+  return symbols.length - 1
+}
+
+/**
+ * 关闭栈顶尚未收尾的 function/task 原型（按声明头结束）。
+ * @param {Array} stack - 块栈（引用传递）。
+ * @param {Array} symbols - 符号数组（引用传递）。
+ * @returns {void}
+ */
+function closeVerilogPendingSub(stack, symbols) {
+  const top = stack[stack.length - 1]
+  if (!top || (top.type !== 'function' && top.type !== 'task')) return
+  symbols[top.symbolIndex].endLine = Math.max(symbols[top.symbolIndex].line, top.headerEnd)
+  stack.pop()
+}
+
+/**
+ * 最近容器块的帧（class/interface/module/package/program）。
+ * @param {Array} stack - 块栈。
+ * @returns {object|null} 帧或 null（栈无容器）。
+ */
+function enclosingVerilogContainer(stack) {
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (VERILOG_CONTAINERS.has(stack[i].type)) return stack[i]
+  }
+  return null
+}
+
+/**
+ * 处理 `end(module|interface|package|class|function|task|program)` 收尾：
+ * 自栈顶向下找第一个类型匹配的未闭合帧收尾。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array} stack - 块栈（引用传递）。
+ * @param {Array} symbols - 符号数组（引用传递）。
+ * @param {number} startIdx - 当前行下标（0-based）。
+ * @returns {number|null} 命中返回当前行下标（不推进解析），否则 null。
+ */
+function verilogEndBlock(line, stack, symbols, startIdx) {
+  const endMatch = /^end(module|interface|package|class|function|task|program)\b/.exec(line)
+  if (!endMatch) return null
+  const want = endMatch[1]
+  const sub = want === 'function' || want === 'task'
+  for (let j = stack.length - 1; j >= 0; j--) {
+    const frame = stack[j]
+    const matched = sub ? frame.type === 'function' || frame.type === 'task' : frame.type === want
+    if (!matched) continue
+    symbols[frame.symbolIndex].endLine = Math.max(symbols[frame.symbolIndex].line, startIdx + 1)
+    stack.length = j
+    break
+  }
+  return startIdx
+}
+
+/**
+ * 处理容器声明（module/macromodule/class/interface/package/program）：
+ * 登记符号并按声明头终止行跳过头部。interface class 归 class 分支
+ * （interfaceMatch 的 negative lookahead 排除）。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图行数组。
+ * @param {number} startIdx - 当前行下标（0-based）。
+ * @param {Array} stack - 块栈（引用传递）。
+ * @param {Array} symbols - 符号数组（引用传递）。
+ * @returns {number|null} 命中返回声明头终止行下标（调用方跳过），否则 null。
+ */
+function verilogContainerDecl(line, masked, startIdx, stack, symbols) {
+  const moduleMatch = /^(?:macromodule\s+)?module\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
+  const classMatch = /^(?:(?:virtual|interface)\s+)?class\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
+  const interfaceMatch = /^interface\s+(?!class\b)(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
+  const packageMatch = /^package\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
+  const programMatch = /^program\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
+  const container = moduleMatch ?? classMatch ?? interfaceMatch ?? packageMatch ?? programMatch
+  if (!container) return null
+  closeVerilogPendingSub(stack, symbols)
+  const type = moduleMatch ? 'module'
+    : classMatch ? 'class'
+      : interfaceMatch ? 'interface'
+        : packageMatch ? 'package' : 'program'
+  const endIdx = verilogTerminator(masked, startIdx)
+  const headerEnd = endIdx + 1
+  const parentFrame = enclosingVerilogContainer(stack)
+  const outerParent = parentFrame ? parentFrame.name : ''
+  const index = pushVerilogDecl(
+    symbols,
+    type,
+    container[1],
+    startIdx + 1,
+    headerEnd,
+    outerParent,
+    type === 'interface' ? 'interface' : 'class',
+  )
+  if (!verilogClosesInline(masked, endIdx, type)) {
+    stack.push({ type, name: container[1], symbolIndex: index, headerEnd })
+  }
+  return endIdx
+}
+
+/**
+ * 处理 function/task 声明：qualifier 前缀（local/protected/extern/pure
+ * virtual 等）剥离后解析子程序名与作用域；原型（extern、pure virtual）
+ * 不入栈等实现。解析失败时按原行为不推进解析。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图行数组。
+ * @param {number} startIdx - 当前行下标（0-based）。
+ * @param {Array} stack - 块栈（引用传递）。
+ * @param {Array} symbols - 符号数组（引用传递）。
+ * @returns {number|null} 命中返回应跳至的行下标（解析失败返回 startIdx），否则 null。
+ */
+function verilogSubDecl(line, masked, startIdx, stack, symbols) {
+  const qualifierPrefix = VERILOG_SUB_QUALIFIERS.exec(line)?.[0] ?? ''
+  const subLine = line.slice(qualifierPrefix.length)
+  const subMatch = /^(function|task)\b/.exec(subLine)
+  if (!subMatch) return null
+  closeVerilogPendingSub(stack, symbols)
+  const keyword = subMatch[1]
+  const endIdx = verilogTerminator(masked, startIdx)
+  const header = verilogHeader(masked, startIdx, endIdx)
+  const headerNoQual = header.replace(VERILOG_SUB_QUALIFIERS, '')
+  const parsed = verilogSubName(headerNoQual.slice(keyword.length))
+  if (!parsed) return startIdx
+  const parentFrame = enclosingVerilogContainer(stack)
+  const parent = parsed.scope || (parentFrame ? parentFrame.name : '')
+  const isMethod = Boolean(parsed.scope)
+    || parentFrame?.type === 'class' || parentFrame?.type === 'interface'
+  const exported = !/\b(?:local|protected)\b/.test(qualifierPrefix)
+  const prototype = /\bextern\b/.test(qualifierPrefix)
+    || (/\bpure\b/.test(qualifierPrefix) && /\bvirtual\b/.test(qualifierPrefix))
+  const index = pushVerilogDecl(
+    symbols,
+    keyword,
+    parsed.name,
+    startIdx + 1,
+    endIdx + 1,
+    parent,
+    isMethod ? 'method' : 'function',
+    exported,
+  )
+  if (!prototype && !verilogClosesInline(masked, endIdx, keyword)) {
+    stack.push({ type: keyword, name: parsed.name, symbolIndex: index, headerEnd: endIdx + 1 })
+  }
+  return endIdx
+}
+
+/**
+ * 处理 typedef 声明：头部去尾分号后取最后一个标识符为类型名
+ * （关键字名不登记）。解析失败时按原行为不推进解析。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图行数组。
+ * @param {number} startIdx - 当前行下标（0-based）。
+ * @param {Array} stack - 块栈。
+ * @param {Array} symbols - 符号数组（引用传递）。
+ * @returns {number|null} 命中返回应跳至的行下标（名字非法返回 startIdx），否则 null。
+ */
+function verilogTypedefDecl(line, masked, startIdx, stack, symbols) {
+  if (!/^typedef\b/.test(line)) return null
+  const endIdx = verilogTerminator(masked, startIdx)
+  const header = verilogHeader(masked, startIdx, endIdx).replace(/;\s*$/, '')
+  const nameMatch = /([A-Za-z_]\w*)\s*$/.exec(header)
+  if (!nameMatch || VERILOG_KEYWORDS.has(nameMatch[1])) return startIdx
+  const parentFrame = enclosingVerilogContainer(stack)
+  pushVerilogDecl(symbols, 'typedef', nameMatch[1], startIdx + 1, endIdx + 1, parentFrame ? parentFrame.name : '', 'type')
+  return endIdx
+}
+
+/**
+ * 处理 localparam/parameter 声明：参数列表中每个 `NAME =` 登记一条
+ * （parameter 导出、localparam 私有；type 参数首个记 type 种类）。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图行数组。
+ * @param {number} startIdx - 当前行下标（0-based）。
+ * @param {Array} stack - 块栈。
+ * @param {Array} symbols - 符号数组（引用传递）。
+ * @returns {number|null} 命中返回声明头终止行下标，否则 null。
+ */
+function verilogParamDecl(line, masked, startIdx, stack, symbols) {
+  const paramMatch = /^(localparam|parameter)\b/.exec(line)
+  if (!paramMatch) return null
+  const endIdx = verilogTerminator(masked, startIdx)
+  const rest = verilogHeader(masked, startIdx, endIdx).replace(/^(?:localparam|parameter)\b/, '')
+  const isTypeParam = /^\s*type\b/.test(rest)
+  const parentFrame = enclosingVerilogContainer(stack)
+  const parent = parentFrame ? parentFrame.name : ''
+  const exported = paramMatch[1] === 'parameter'
+  const names = /([A-Za-z_]\w*)\s*=(?!=)/g
+  let first = true
+  let match
+  while ((match = names.exec(rest)) !== null) {
+    if (VERILOG_KEYWORDS.has(match[1])) continue
+    pushVerilogDecl(symbols, 'parameter', match[1], startIdx + 1, endIdx + 1, parent, isTypeParam && first ? 'type' : 'variable', exported)
+    first = false
+  }
+  return endIdx
+}
+
+/**
+ * Verilog/SystemVerilog 符号提取：容器（module/interface/package/class/
+ * program）+ 子程序（function/task）+ typedef + 参数 + `define。
+ * 声明头内部（`#(...)`、端口列表、`function ...;` 首行）不参与后续解析。
+ * v0.355 按关键字分支重组：六个分支各自拆为模块作用域 handler
+ * （verilogEndBlock/verilogContainerDecl/verilogSubDecl/
+ * verilogTypedefDecl/verilogParamDecl），本函数保留遍历、宏续行
+ * 与未闭合兜底语义（行为逐字保持）。
+ * @param {string[]} lines - 源码行。
+ * @returns {Array<{name:string,kind:string,line:number,endLine:number,exported:boolean}>} 符号。
+ */
 function extractVerilog(lines) {
   const { masked } = verilogScan(lines)
   const symbols = []
@@ -6025,41 +6245,6 @@ function extractVerilog(lines) {
   const stack = []
   // `define 的续行（反斜杠结尾）不参与解析，避免宏体里的关键字产生假符号
   let macroContinuation = false
-
-  /** 关闭栈顶尚未收尾的 function/task 原型（按声明头结束）。 */
-  const closePendingSub = () => {
-    const top = stack[stack.length - 1]
-    if (!top || (top.type !== 'function' && top.type !== 'task')) return
-    symbols[top.symbolIndex].endLine = Math.max(symbols[top.symbolIndex].line, top.headerEnd)
-    stack.pop()
-  }
-
-  /** 最近容器块的名称（class/interface/module/package/program）。 */
-  const enclosingContainer = () => {
-    for (let i = stack.length - 1; i >= 0; i--) {
-      if (VERILOG_CONTAINERS.has(stack[i].type)) return stack[i]
-    }
-    return null
-  }
-
-  /**
-   * 登记一个容器或子程序符号。
-   * @param {string} type - 块类型（module/interface/package/class/program/function/task）。
-   * @param {string} name - 符号名。
-   * @param {number} startLine - 起始行（1-based）。
-   * @param {number} headerEnd - 声明头结束行（1-based）。
-   * @param {string} [parent] - 所属容器名。
-   * @param {string} [kind] - 符号种类（默认 class）。
-   * @param {boolean} [exported] - 是否导出（默认 true）。
-   * @returns {number} 符号在数组中的下标。
-   */
-  const pushDecl = (type, name, startLine, headerEnd, parent = '', kind = 'class', exported = true) => {
-    /** @type {object} */
-    const symbol = { name, kind, line: startLine, endLine: headerEnd, exported }
-    if (parent) symbol.parent = parent
-    symbols.push(symbol)
-    return symbols.length - 1
-  }
 
   for (let i = 0; i < masked.length; i++) {
     const rawLine = masked[i]
@@ -6070,121 +6255,21 @@ function extractVerilog(lines) {
       continue
     }
 
-    const endMatch = /^end(module|interface|package|class|function|task|program)\b/.exec(line)
-    if (endMatch) {
-      const want = endMatch[1]
-      const sub = want === 'function' || want === 'task'
-      for (let j = stack.length - 1; j >= 0; j--) {
-        const frame = stack[j]
-        const matched = sub ? frame.type === 'function' || frame.type === 'task' : frame.type === want
-        if (!matched) continue
-        symbols[frame.symbolIndex].endLine = Math.max(symbols[frame.symbolIndex].line, i + 1)
-        stack.length = j
-        break
-      }
-      continue
-    }
-
-    const moduleMatch = /^(?:macromodule\s+)?module\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
-    const classMatch = /^(?:(?:virtual|interface)\s+)?class\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
-    const interfaceMatch = /^interface\s+(?!class\b)(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
-    const packageMatch = /^package\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
-    const programMatch = /^program\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
-    const container = moduleMatch ?? classMatch ?? interfaceMatch ?? packageMatch ?? programMatch
-    if (container) {
-      closePendingSub()
-      const type = moduleMatch ? 'module'
-        : classMatch ? 'class'
-          : interfaceMatch ? 'interface'
-            : packageMatch ? 'package' : 'program'
-      const endIdx = verilogTerminator(masked, i)
-      const headerEnd = endIdx + 1
-      const parentFrame = enclosingContainer()
-      const outerParent = parentFrame ? parentFrame.name : ''
-      const index = pushDecl(
-        type,
-        container[1],
-        i + 1,
-        headerEnd,
-        outerParent,
-        type === 'interface' ? 'interface' : 'class',
-      )
-      if (!verilogClosesInline(masked, endIdx, type)) {
-        stack.push({ type, name: container[1], symbolIndex: index, headerEnd })
-      }
-      // 声明头内部（`#(...)` 参数、端口列表）不参与后续语句解析
-      i = endIdx
-      continue
-    }
-
-    const qualifierPrefix = VERILOG_SUB_QUALIFIERS.exec(line)?.[0] ?? ''
-    const subLine = line.slice(qualifierPrefix.length)
-    const subMatch = /^(function|task)\b/.exec(subLine)
-    if (subMatch) {
-      closePendingSub()
-      const keyword = subMatch[1]
-      const endIdx = verilogTerminator(masked, i)
-      const header = verilogHeader(masked, i, endIdx)
-      const headerNoQual = header.replace(VERILOG_SUB_QUALIFIERS, '')
-      const parsed = verilogSubName(headerNoQual.slice(keyword.length))
-      if (!parsed) continue
-      const parentFrame = enclosingContainer()
-      const parent = parsed.scope || (parentFrame ? parentFrame.name : '')
-      const isMethod = Boolean(parsed.scope)
-        || parentFrame?.type === 'class' || parentFrame?.type === 'interface'
-      const exported = !/\b(?:local|protected)\b/.test(qualifierPrefix)
-      const prototype = /\bextern\b/.test(qualifierPrefix)
-        || (/\bpure\b/.test(qualifierPrefix) && /\bvirtual\b/.test(qualifierPrefix))
-      const index = pushDecl(
-        keyword,
-        parsed.name,
-        i + 1,
-        endIdx + 1,
-        parent,
-        isMethod ? 'method' : 'function',
-        exported,
-      )
-      if (!prototype && !verilogClosesInline(masked, endIdx, keyword)) {
-        stack.push({ type: keyword, name: parsed.name, symbolIndex: index, headerEnd: endIdx + 1 })
-      }
-      i = endIdx
-      continue
-    }
-
-    if (/^typedef\b/.test(line)) {
-      const endIdx = verilogTerminator(masked, i)
-      const header = verilogHeader(masked, i, endIdx).replace(/;\s*$/, '')
-      const nameMatch = /([A-Za-z_]\w*)\s*$/.exec(header)
-      if (!nameMatch || VERILOG_KEYWORDS.has(nameMatch[1])) continue
-      const parentFrame = enclosingContainer()
-      pushDecl('typedef', nameMatch[1], i + 1, endIdx + 1, parentFrame ? parentFrame.name : '', 'type')
-      i = endIdx
-      continue
-    }
-
-    const paramMatch = /^(localparam|parameter)\b/.exec(line)
-    if (paramMatch) {
-      const endIdx = verilogTerminator(masked, i)
-      const rest = verilogHeader(masked, i, endIdx).replace(/^(?:localparam|parameter)\b/, '')
-      const isTypeParam = /^\s*type\b/.test(rest)
-      const parentFrame = enclosingContainer()
-      const parent = parentFrame ? parentFrame.name : ''
-      const exported = paramMatch[1] === 'parameter'
-      const names = /([A-Za-z_]\w*)\s*=(?!=)/g
-      let first = true
-      let match
-      while ((match = names.exec(rest)) !== null) {
-        if (VERILOG_KEYWORDS.has(match[1])) continue
-        pushDecl('parameter', match[1], i + 1, endIdx + 1, parent, isTypeParam && first ? 'type' : 'variable', exported)
-        first = false
-      }
-      i = endIdx
-      continue
-    }
-
+    // 各 handler 返回 null（未命中，试下一分支）或应跳至的行下标
+    // （== startIdx 表示已处理但不推进——对应原 continue 分支）
+    let adv = verilogEndBlock(line, stack, symbols, i)
+    if (adv !== null) { i = adv; continue }
+    adv = verilogContainerDecl(line, masked, i, stack, symbols)
+    if (adv !== null) { i = adv; continue }
+    adv = verilogSubDecl(line, masked, i, stack, symbols)
+    if (adv !== null) { i = adv; continue }
+    adv = verilogTypedefDecl(line, masked, i, stack, symbols)
+    if (adv !== null) { i = adv; continue }
+    adv = verilogParamDecl(line, masked, i, stack, symbols)
+    if (adv !== null) { i = adv; continue }
     const defineMatch = /^`define\s+([A-Za-z_]\w*)/.exec(line)
     if (defineMatch) {
-      pushDecl('define', defineMatch[1], i + 1, i + 1, '', 'variable')
+      pushVerilogDecl(symbols, 'define', defineMatch[1], i + 1, i + 1, '', 'variable')
       macroContinuation = rawLine.trimEnd().endsWith('\\')
       continue
     }
