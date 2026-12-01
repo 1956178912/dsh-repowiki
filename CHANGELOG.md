@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.343.0] - 2026-12-01
+
+### Changed
+
+- **maskSources state machine decomposition (pure refactor)**: the comment
+  and string masking state machine (45 estimated complexity, seven modes)
+  is regrouped around mode handlers — `MaskState` (mode / block depth /
+  triple-quote character carrier), `maskBlockChar` (block comments with the
+  Swift-only nesting depth rule), `maskTripleChar` (triple-quoted strings:
+  escaped quotes don't close, trailing backslash never joins lines),
+  `maskQuotedChar` (single/double/backtick strings with the same escape
+  rule) and `maskCodeChar` (dispatch: line/block comment start,
+  `#` comment via `isHashCommentStart` with the Python-unconditional /
+  leading-whitespace / PHP-`#[` / JS-private-field rules, triple-quote
+  priority over single quotes, quote opens). Handlers return
+  `{line, skip}` so the character cursor and masked line stay exact.
+  Equivalence is proven by full index-document A/B on AITester (20000
+  calls, docstring-masked) and skillspector (4601) — **byte-identical** —
+  plus a dedicated masking corpus (Swift nested block comments, JS
+  templates/private fields, Python docstrings with fake calls, Ruby
+  mid-line `#`) where docstring/comment fake calls are correctly excluded
+  and real calls kept, byte-identical; all 1043 tests pass. Complexity
+  burden 1098 → 1067, high 146 → 145, max 48 unchanged.
+
 ## [0.342.0] - 2026-12-01
 
 ### Changed

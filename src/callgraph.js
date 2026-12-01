@@ -352,12 +352,158 @@ const HASH_COMMENT_LANGS = new Set([
  * @param {string} [lang] - 语言 id（用于注释语义分流；shell 不走本函数）。
  * @returns {string[]} 与源码行等长的遮蔽后行数组（遮蔽字符替换为空格）。
  */
+/** 遮蔽状态机的共享状态（模式块注释深度/三引号字符）。 */
+class MaskState {
+  /** @param {string} mode - 初始模式（code）。 */
+  constructor(mode) {
+    /** code | line | block | single | double | backtick | triple */
+    this.mode = mode
+    this.blockDepth = 0
+    this.tripleQuote = ''
+  }
+}
+
+/**
+ * 块注释内字符遮蔽：嵌套注释语言（Swift）把内层 `/*` 计入深度，其余
+ * 语言第一个 `*/` 就结束注释，否则注释里出现的 `/*` 会吞掉后续真实代码。
+ * @param {string} ch - 当前字符。
+ * @param {string} next - 下一字符。
+ * @param {string} line - 当前行（遮蔽侧）。
+ * @param {MaskState} st - 状态（写入侧）。
+ * @param {boolean} nestedBlock - 是否嵌套块注释语言。
+ * @returns {{line:string, skip:number}} 新行与额外消耗的字符数。
+ */
+function maskBlockChar(ch, next, line, st, nestedBlock) {
+  if (nestedBlock && ch === '/' && next === '*') {
+    st.blockDepth += 1
+    return { line: line + '  ', skip: 1 }
+  }
+  if (ch === '*' && next === '/') {
+    if (!nestedBlock || st.blockDepth <= 1) st.mode = 'code'
+    else st.blockDepth -= 1
+    return { line: line + '  ', skip: 1 }
+  }
+  return { line: line + ' ', skip: 0 }
+}
+
+/**
+ * 三引号字符串内字符遮蔽（Python docstring 的主要载体）：转义引号不参与
+ * 闭合判定（`"""a\"""b"""` 里 `\"` 是转义引号字符，其后的 `""` 不足三引号）；
+ * 行尾反斜杠不吞换行，保持行数不变量。
+ * @param {string} ch - 当前字符。
+ * @param {string} next - 下一字符。
+ * @param {string} line - 当前行（遮蔽侧）。
+ * @param {MaskState} st - 状态（写入侧）。
+ * @param {string} text - 源码全文。
+ * @param {number} i - 当前字符下标。
+ * @returns {{line:string, skip:number}} 新行与额外消耗的字符数。
+ */
+function maskTripleChar(ch, next, line, st, text, i) {
+  if (ch === '\\' && next !== '\n') return { line: line + '  ', skip: 1 }
+  if (ch === st.tripleQuote && next === st.tripleQuote && text[i + 2] === st.tripleQuote) {
+    st.mode = 'code'
+    st.tripleQuote = ''
+    return { line: line + '   ', skip: 2 }
+  }
+  return { line: line + ' ', skip: 0 }
+}
+
+/**
+ * 单/双引号与反引号模板内字符遮蔽：转义只吞掉被转义的字符；行尾反斜杠
+ * 不能连换行一起吞掉，否则遮蔽结果比源码少一行，之后所有行号都会偏移
+ * （真实仓库里 `"""\` 就踩过这个坑）。
+ * @param {string} ch - 当前字符。
+ * @param {string} next - 下一字符。
+ * @param {string} line - 当前行（遮蔽侧）。
+ * @param {MaskState} st - 状态（写入侧）。
+ * @returns {{line:string, skip:number}} 新行与额外消耗的字符数。
+ */
+function maskQuotedChar(ch, next, line, st) {
+  const quote = st.mode === 'single' ? '\'' : st.mode === 'double' ? '"' : '`'
+  if (ch === '\\' && next !== '\n') return { line: line + '  ', skip: 1 }
+  if (ch === quote) {
+    st.mode = 'code'
+    return { line: line + ' ', skip: 0 }
+  }
+  return { line: line + ' ', skip: 0 }
+}
+
+/**
+ * `#` 行注释分流：Python 无条件；其余 `#` 注释语言要求前置空白且排除
+ * PHP 属性 `#[`；非 `#` 语言（JS/TS 私有字段等）仅行首。
+ * @param {string} ch - 当前字符。
+ * @param {string} next - 下一字符。
+ * @param {string} line - 当前行（遮蔽侧）。
+ * @param {string} lang - 语言 id。
+ * @returns {boolean} 起注释返回 true。
+ */
+function isHashCommentStart(ch, next, line, lang) {
+  if (ch !== '#') return false
+  const leads = line.trim() === '' || /\s$/.test(line)
+  return lang === 'python'
+    || (HASH_COMMENT_LANGS.has(lang) && leads && next !== '[')
+    || (!HASH_COMMENT_LANGS.has(lang) && line.trim() === '')
+}
+
+/**
+ * code 模式字符分流：`//`/`/*` 起注释、`#` 按语言分流（isHashCommentStart）、
+ * 三引号（优先于单引号：`"""` 是跨行字符串，不能按两次空字符串处理）
+ * 与普通引号开合。
+ * @param {string} ch - 当前字符。
+ * @param {string} next - 下一字符。
+ * @param {string} line - 当前行（遮蔽侧）。
+ * @param {MaskState} st - 状态（写入侧）。
+ * @param {string} lang - 语言 id。
+ * @param {string} text - 源码全文。
+ * @param {number} i - 当前字符下标。
+ * @returns {{line:string, skip:number}|null} 命中分流返回新行与额外消耗字符数；null 为普通字符。
+ */
+function maskCodeChar(ch, next, line, st, lang, text, i) {
+  if (ch === '/' && next === '/') {
+    st.mode = 'line'
+    return { line: line + '  ', skip: 1 }
+  }
+  if (ch === '/' && next === '*') {
+    st.mode = 'block'
+    st.blockDepth = 1
+    return { line: line + '  ', skip: 1 }
+  }
+  if (isHashCommentStart(ch, next, line, lang)) {
+    st.mode = 'line'
+    return { line: line + ' ', skip: 0 }
+  }
+  if ((ch === '"' || ch === '\'') && next === ch && text[i + 2] === ch) {
+    st.mode = 'triple'
+    st.tripleQuote = ch
+    return { line: line + '   ', skip: 2 }
+  }
+  if (ch === '\'' || ch === '"' || ch === '`') {
+    st.mode = ch === '\'' ? 'single' : ch === '"' ? 'double' : 'backtick'
+    return { line: line + ' ', skip: 0 }
+  }
+  return null
+}
+
+/**
+ * 遮蔽注释与字符串内容（保持字符位置与换行，便于按行号扫描）。
+ * 支持 `//`、块注释、`#` 行注释（按语言分流：`#` 注释语言的尾随注释
+ * 也屏蔽，JS/TS 仅行首以免误伤私有字段 `#x`）、单/双引号与反引号模板
+ * （含转义），以及 Python 的三引号字符串（`"""…"""` / `'''…'''`，可
+ * 跨行，含转义引号）。
+ *
+ * 三引号是 docstring 的主要载体：不遮蔽就会把文档示例里的 `foo()`、
+ * `pool.acquire()` 当成真实调用点，既虚增调用数，也会在示例名与仓库符号
+ * 同名时造出假边。三引号字符串从开头直到配对的三个引号都按内容遮掉。
+ * 模式分发（v0.342）拆为 maskBlockChar / maskTripleChar /
+ * maskQuotedChar / maskCodeChar，状态经 MaskState 传递。
+ * @param {string} text - 源码全文。
+ * @param {string} [lang] - 语言 id（用于注释语义分流；shell 不走本函数）。
+ * @returns {string[]} 与源码行等长的遮蔽后行数组（遮蔽字符替换为空格）。
+ */
 function maskSources(text, lang = '') {
   const lines = []
   let line = ''
-  let mode = 'code' // code | line | block | single | double | backtick | triple
-  let blockDepth = 0
-  let tripleQuote = ''
+  const st = new MaskState('code')
   const nestedBlock = NESTED_BLOCK_COMMENT_LANGS.has(lang)
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
@@ -366,63 +512,32 @@ function maskSources(text, lang = '') {
       lines.push(line)
       line = ''
       // 单行注释与普通引号在行尾结束；块注释、模板字符串与三引号可跨行
-      if (mode === 'line' || mode === 'single' || mode === 'double') mode = 'code'
+      if (st.mode === 'line' || st.mode === 'single' || st.mode === 'double') st.mode = 'code'
       continue
     }
-    if (mode === 'line') { line += ' '; continue }
-    if (mode === 'block') {
-      // 仅嵌套注释语言（Swift）才把内层 `/*` 计入深度；其余语言第一个
-      // `*/` 就结束注释，否则注释里出现的 `/*` 会吞掉后续真实代码
-      if (nestedBlock && ch === '/' && next === '*') { line += '  '; i += 1; blockDepth += 1; continue }
-      if (ch === '*' && next === '/') {
-        line += '  '; i += 1
-        if (!nestedBlock || blockDepth <= 1) mode = 'code'
-        else blockDepth -= 1
-        continue
-      }
-      line += ' '
+    if (st.mode === 'line') { line += ' '; continue }
+    if (st.mode === 'block') {
+      const r = maskBlockChar(ch, next, line, st, nestedBlock)
+      line = r.line
+      i += r.skip
       continue
     }
-    if (mode === 'triple') {
-      // 转义引号不参与闭合判定（`"""a\"""b"""` 里 `\"` 是转义引号字符，
-      // 其后的 `""` 不足三引号）；行尾反斜杠不吞换行，保持行数不变量
-      if (ch === '\\' && next !== '\n') { line += '  '; i += 1; continue }
-      if (ch === tripleQuote && next === tripleQuote && text[i + 2] === tripleQuote) {
-        line += '   '; i += 2; mode = 'code'; tripleQuote = ''
-        continue
-      }
-      line += ' '
+    if (st.mode === 'triple') {
+      const r = maskTripleChar(ch, next, line, st, text, i)
+      line = r.line
+      i += r.skip
       continue
     }
-    if (mode === 'single' || mode === 'double' || mode === 'backtick') {
-      const quote = mode === 'single' ? '\'' : mode === 'double' ? '"' : '`'
-      // 转义只吞掉被转义的字符；行尾反斜杠不能连换行一起吞掉，否则遮蔽结果
-      // 比源码少一行，之后所有行号都会偏移（真实仓库里 `"""\` 就踩过这个坑）
-      if (ch === '\\' && next !== '\n') { line += '  '; i += 1; continue }
-      if (ch === quote) { line += ' '; mode = 'code'; continue }
-      line += ' '
+    if (st.mode === 'single' || st.mode === 'double' || st.mode === 'backtick') {
+      const r = maskQuotedChar(ch, next, line, st)
+      line = r.line
+      i += r.skip
       continue
     }
-    // code 模式
-    if (ch === '/' && next === '/') { line += '  '; i += 1; mode = 'line'; continue }
-    if (ch === '/' && next === '*') { line += '  '; i += 1; mode = 'block'; blockDepth = 1; continue }
-    // `#` 行注释按语言分流：Python 无条件；其余 `#` 注释语言要求前置空白；
-    // PHP 排除 `#[`（属性）；非 `#` 语言（JS/TS 私有字段等）仅行首
-    if (ch === '#') {
-      const leads = line.trim() === '' || /\s$/.test(line)
-      if (lang === 'python' || (HASH_COMMENT_LANGS.has(lang) && leads && next !== '[')
-          || (!HASH_COMMENT_LANGS.has(lang) && line.trim() === '')) {
-        line += ' '; mode = 'line'; continue
-      }
-    }
-    // 三引号优先于单引号：`"""` 是跨行字符串，不能按两次空字符串处理
-    if ((ch === '"' || ch === '\'') && next === ch && text[i + 2] === ch) {
-      line += '   '; i += 2; mode = 'triple'; tripleQuote = ch
-      continue
-    }
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      line += ' '
-      mode = ch === '\'' ? 'single' : ch === '"' ? 'double' : 'backtick'
+    const r = maskCodeChar(ch, next, line, st, lang, text, i)
+    if (r) {
+      line = r.line
+      i += r.skip
       continue
     }
     line += ch

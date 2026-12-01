@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.343.0] - 2026-12-01
+
+- **maskSources 状态机分解（纯重构）**：注释/字符串遮蔽状态机（复杂度
+  45，七种模式）按模式重组为 handler——`MaskState`（模式/块深度/三引号
+  字符载体）、`maskBlockChar`（块注释与 Swift 专属嵌套深度）、
+  `maskTripleChar`（三引号：转义引号不参与闭合、行尾反斜杠不吞换行）、
+  `maskQuotedChar`（单/双引号与反引号，同转义规则）、`maskCodeChar`
+  （分流：行/块注释起始、经 `isHashCommentStart` 的 `#` 分流——
+  Python 无条件/前置空白/PHP `#[` 排除/JS 私有字段仅行首、三引号优先、
+  引号开合）。handler 返回 `{line, skip}` 保持字符游标与遮蔽行精确。
+  等价性经完整索引文档级 A/B：AITester（20000 调用，docstring 已遮蔽）
+  与 skillspector（4601）**逐字节一致**；另建遮蔽专属语料（Swift 嵌套
+  块注释、JS 模板与私有字段、含假调用的 Python docstring、Ruby 行中
+  `#`）——假调用被正确排除、真调用保留且字节一致；1043 测试全绿。
+  负担 1098→1067、high 146→145、max 48 不变。
+
 ## [0.342.0] - 2026-12-01
 
 - **extractAda 分解（纯重构）**：Ada 符号提取器（复杂度 46）按语法构造
