@@ -313,6 +313,14 @@ jobs:
           git fetch origin stable develop || true
           git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
           git fetch upstream --tags || true
+      - name: "Host tokens vs 上游镜像与锁定基线（UB-002/008 自动化）"
+        # 对上游镜像与锁定基线版本的主题 CSS 做 client.js 令牌校验：
+        # 镜像侧失败 → 驱动适配；基线侧失败 → client.js 相对锁定版本漂移
+        # （upstream tags 已在上一步 fetch，引用必存在，不设 || true）
+        run: |
+          node scripts/verify-host-tokens.mjs --git-ref upstream-mirror
+          BASELINE_TAG=$(node -p "'dsh-v' + (/dsh 版本号\s*\|\s*\\\`([^\\\`]+)\\\`/.exec(require('node:fs').readFileSync('DSH-BASELINE.md','utf8')) || [])[1]")
+          node scripts/verify-host-tokens.mjs --git-ref "$BASELINE_TAG"
       - name: "Branch consistency (warn-mode, 非尚未解决的告警不阻断)"
         run: node scripts/verify-branches.mjs
       - name: "Sync gate on develop (strict: 未解决条目阻断, §6)"
