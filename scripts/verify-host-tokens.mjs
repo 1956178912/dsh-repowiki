@@ -19,6 +19,7 @@
  */
 
 import fs from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -77,36 +78,89 @@ function collectClientTokens() {
   return [...names].sort()
 }
 
+/**
+ * 从本地 git 仓库的 dsh 上游引用收集令牌定义（--git-ref 模式）。
+ *
+ * 用途：不安装新宿主即可对任意 dsh 版本做令牌校验（UB-008 类条目的
+ * 源码级验证 / 每次 upstream 同步的自动化复检）。读取
+ * packages/client/ui-theme/src/styles/*.css 与 ui-layout 的 AppFrame.module.css。
+ * @param {string} ref - git 引用（upstream-mirror / dsh-vX.Y.Z tag）。
+ * @returns {{cssFiles:number, allDefs:Map<string, number>, darkSeen:boolean}|null}
+ *   令牌定义集合；ref 不存在（如 CI 未带 upstream refs）时返回 null。
+ */
+export function collectGitTokenDefs(ref) {
+  const run = (args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
+  let listing
+  try {
+    listing = run(['ls-tree', '-r', '--name-only', ref, 'packages/client/ui-theme/src/styles/', 'packages/client/ui-layout/src/client/']).split('\n').filter(Boolean)
+  } catch {
+    return null
+  }
+  const cssFiles = listing.filter((f) => f.endsWith('.css')
+    && (f.startsWith('packages/client/ui-theme/src/styles/')
+      || f === 'packages/client/ui-layout/src/client/AppFrame.module.css'))
+  const allDefs = new Map()
+  const darkSelector = 'body[data-ds-dark-theme]'
+  let darkSeen = false
+  for (const f of cssFiles) {
+    let text
+    try { text = run(['show', `${ref}:${f}`]) } catch { continue }
+    for (const m of text.matchAll(/(--ds[hw]-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\s*:/g)) {
+      allDefs.set(m[1], (allDefs.get(m[1]) || 0) + 1)
+    }
+    if (text.includes(darkSelector)) darkSeen = true
+  }
+  return { cssFiles: cssFiles.length, allDefs, darkSeen }
+}
+
 /** 定位本机 app.asar（找不到返回 null，供测试复用）。 */
 export function findAsarPath() {
   return CANDIDATES.find((p) => { try { return fs.statSync(p).isFile() } catch { return false } }) || null
 }
 
 function main() {
-  const asarPath = findAsarPath()
   const asJson = process.argv.includes('--json')
-  if (!asarPath) {
-    if (asJson) console.log(JSON.stringify({ status: 'skip', reason: '本机未找到 app.asar' }))
-    else console.log('跳过：本机未找到 app.asar（CI 环境属正常；本机自检请确认 DSH 安装路径或设 DSH_APP_ASAR）')
-    return 3
-  }
-
-  const { base, files } = readAsarIndex(asarPath)
-  // 官方令牌定义源：主题包 src/styles（design-platform.css 的 264 个 alias
-  // 令牌 + base.css 的 radius 等尺寸令牌），以及布局包 AppFrame.module.css
-  // （--dsh-frame-top-clearance 等布局令牌）
-  const themeCss = files.filter((f) =>
-    /dsh-client-ui-theme\/src\/styles\/.*\.css$/.test(f.path)
-    || /dsh-client-ui-layout\/src\/client\/AppFrame\.module\.css$/.test(f.path))
-  const allDefs = new Map() // 令牌名 -> 定义次数
+  const refIdx = process.argv.indexOf('--git-ref')
+  const gitRef = refIdx >= 0 ? process.argv[refIdx + 1] : undefined
+  const asarPath = findAsarPath()
   const darkSelector = 'body[data-ds-dark-theme]'
+  // 令牌定义来源：--git-ref <ref>（上游 git 引用，无需安装宿主）或本机 app.asar
+  let allDefs = new Map()
   let darkSeen = false
-  for (const f of themeCss) {
-    const text = readAsarFile(asarPath, f, base)
-    for (const m of text.matchAll(/(--ds[hw]-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\s*:/g)) {
-      allDefs.set(m[1], (allDefs.get(m[1]) || 0) + 1)
+  let source = ''
+  let cssFiles = 0
+  if (gitRef) {
+    const got = collectGitTokenDefs(gitRef)
+    if (!got) {
+      if (asJson) console.log(JSON.stringify({ status: 'skip', reason: `git 引用不存在: ${gitRef}` }))
+      else console.log(`跳过：git 引用 ${gitRef} 不存在（CI 未带 upstream refs 时属正常）`)
+      return 3
     }
-    if (text.includes(darkSelector)) darkSeen = true
+    allDefs = got.allDefs
+    darkSeen = got.darkSeen
+    cssFiles = got.cssFiles
+    source = `git:${gitRef}（${got.cssFiles} 个主题/布局 CSS）`
+  } else if (asarPath) {
+    const { base, files } = readAsarIndex(asarPath)
+    // 官方令牌定义源：主题包 src/styles（design-platform.css 的 264 个 alias
+    // 令牌 + base.css 的 radius 等尺寸令牌），以及布局包 AppFrame.module.css
+    // （--dsh-frame-top-clearance 等布局令牌）
+    const themeCss = files.filter((f) =>
+      /dsh-client-ui-theme\/src\/styles\/.*\.css$/.test(f.path)
+      || /dsh-client-ui-layout\/src\/client\/AppFrame\.module\.css$/.test(f.path))
+    for (const f of themeCss) {
+      const text = readAsarFile(asarPath, f, base)
+      for (const m of text.matchAll(/(--ds[hw]-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\s*:/g)) {
+        allDefs.set(m[1], (allDefs.get(m[1]) || 0) + 1)
+      }
+      if (text.includes(darkSelector)) darkSeen = true
+    }
+    cssFiles = themeCss.length
+    source = asarPath
+  } else {
+    if (asJson) console.log(JSON.stringify({ status: 'skip', reason: '本机未找到 app.asar' }))
+    else console.log('跳过：本机未找到 app.asar（CI 环境属正常；本机自检请确认 DSH 安装路径或设 DSH_APP_ASAR，或用 --git-ref <ref> 对上游版本校验）')
+    return 3
   }
   const tokens = collectClientTokens()
   const missing = tokens.filter((t) => !allDefs.has(t))
@@ -119,12 +173,12 @@ function main() {
   if (asJson) {
     console.log(JSON.stringify({
       status: missing.length === 0 && noDark.length === 0 ? 'pass' : 'fail',
-      asar: asarPath, cssFiles: themeCss.length, clientTokens: tokens,
+      source, cssFiles, clientTokens: tokens,
       missing, noDark, darkSelectorSeen: darkSeen,
     }, null, 1))
   } else {
-    console.log(`宿主：${asarPath}`)
-    console.log(`主题 CSS：${themeCss.length} 个（dsh-client-ui-theme/src/styles）`)
+    console.log(`宿主：${source}`)
+    console.log('主题 CSS：（dsh-client-ui-theme/src/styles + ui-layout AppFrame）')
     console.log(`深色选择器 ${darkSelector}：${darkSeen ? '存在' : '未发现'}`)
     console.log(`client.js 引用令牌 ${tokens.length} 个（alias 颜色类 ${tokens.filter(isAlias).length} + 尺寸类 ${flatTokens.length}）`)
     for (const t of tokens) {
