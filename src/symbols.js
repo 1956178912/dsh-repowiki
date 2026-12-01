@@ -54,72 +54,156 @@ const DART_KEYWORDS = new Set([
  * @returns {{text:string, blockComment:boolean, template:boolean}} 剩余
  *   代码与行末是否仍处于块注释/模板字符串中。
  */
-export function stripCommentsAndStrings(line, state = {}) {
-  let out = ''
-  let quote = null
+/**
+ * 块注释跳过：从位置 i 找块注释的闭合序列。
+ * @param {string} line - 源码行。
+ * @param {number} i - 起始下标。
+ * @returns {number} 块注释闭合后的位置；未闭合返回 -1。
+ */
+function stripBlockComment(line, i) {
+  const end = line.indexOf('*/', i)
+  return end < 0 ? -1 : end + 2
+}
+
+/**
+ * 模板字符串扫描：跳过转义，行内未闭合则延续到行尾。
+ * @param {string} line - 源码行。
+ * @param {number} i - 起始下标（模板体内）。
+ * @returns {{i:number, closed:boolean}} 结束位置与是否在本行闭合。
+ */
+function stripTemplateLiteral(line, i) {
   let escape = false
-  let mode = state.blockComment ? 'block'
-    : state.template ? 'template' : 'code'
-  let i = 0
   while (i < line.length) {
     const ch = line[i]
-    if (mode === 'block') {
-      const end = line.indexOf('*/', i)
-      if (end < 0) return { text: out, blockComment: true, template: false }
-      i = end + 2
-      mode = 'code'
-      continue
-    }
-    if (mode === 'template') {
-      // 模板体内字符（含 ${} 插值）不参与块配平
-      if (escape) escape = false
-      else if (ch === '\\') escape = true
-      else if (ch === '`') mode = 'code'
-      i++
-      continue
-    }
-    if (quote) {
-      if (escape) escape = false
-      else if (ch === '\\') escape = true
-      else if (ch === quote) quote = null
-      i++
-      continue
-    }
-    if (ch === '/' && line[i + 1] === '/') break
-    if (ch === '/' && line[i + 1] === '*') {
-      const close = line.indexOf('*/', i + 2)
-      if (close < 0) return { text: out, blockComment: true, template: false }
-      i = close + 2
-      continue
-    }
-    if (ch === '"' || ch === "'") { quote = ch; i++; continue }
-    if (ch === '`') { mode = 'template'; i++; continue }
-    if (ch === '\\' && i + 1 < line.length) { i += 2; continue }
+    if (escape) escape = false
+    else if (ch === '\\') escape = true
+    else if (ch === '`') return { i: i + 1, closed: true }
+    i++
+  }
+  return { i, closed: false }
+}
+
+/**
+ * 引号字符串扫描：跳过转义，行内未闭合则吃到行尾（跨行的引号不续接）。
+ * @param {string} line - 源码行。
+ * @param {number} i - 起始下标（开引号位置）。
+ * @param {string} quote - 引号字符。
+ * @returns {number} 结束位置（闭引号后或行尾）。
+ */
+function stripQuoted(line, i, quote) {
+  let escape = false
+  i++
+  while (i < line.length) {
+    const ch = line[i]
+    if (escape) escape = false
+    else if (ch === '\\') escape = true
+    else if (ch === quote) return i + 1
+    i++
+  }
+  return i
+}
+
+/**
+ * 正则字面量跳过：前一非空白字符是单词字符或 `)`/`]` 时为除法（返回 -1）；
+ * 否则按正则体扫描（字符类与转义感知），并吞掉尾部标志。
+ * @param {string} line - 源码行。
+ * @param {number} i - `/` 的下标。
+ * @param {string} out - 已累积的代码文本（用于前看判定）。
+ * @returns {number} 跳过后位置；除法返回 -1。
+ */
+function skipRegexLiteral(line, i, out) {
+  let j = out.length
+  while (j > 0 && /\s/.test(out[j - 1])) j--
+  const prev = j > 0 ? out[j - 1] : ''
+  const isDivision = prev === ')' || prev === ']' || /[A-Za-z0-9_$]/.test(prev)
+  if (isDivision) return -1
+  i++
+  let charClass = false
+  while (i < line.length) {
+    const rc = line[i]
+    if (rc === '\\') { i += 2; continue }
+    if (rc === '[') charClass = true
+    else if (rc === ']') charClass = false
+    else if (rc === '/' && !charClass) { i++; break }
+    i++
+  }
+  while (i < line.length && /[A-Za-z]/.test(line[i])) i++
+  return i
+}
+
+/**
+ * 行注释/块注释头判定与跳过。
+ * @param {string} line - 源码行。
+ * @param {number} i - `/` 的下标。
+ * @returns {{done?:boolean, blockContinues?:boolean, i?:number}|null}
+ *   `done`：行注释覆盖到行尾；`blockContinues`：块注释未闭合；
+ *   `i`：块注释闭合后的位置；null：不是注释头（除法或正则）。
+ */
+function stripLineComment(line, i) {
+  if (line[i + 1] === '/') return { done: true }
+  if (line[i + 1] === '*') {
+    const close = line.indexOf('*/', i + 2)
+    if (close < 0) return { blockContinues: true }
+    return { i: close + 2 }
+  }
+  return null
+}
+
+/**
+ * 代码模式的转义字符跳过：`\x` 成对跳过（成对才不破坏后续解析）。
+ * @param {string} line - 源码行。
+ * @param {number} i - 当前后标。
+ * @param {string} ch - 当前字符。
+ * @returns {number} 成对跳过后的位置；非转义返回 -1。
+ */
+function codeCharAdvance(line, i, ch) {
+  return ch === '\\' && i + 1 < line.length ? i + 2 : -1
+}
+
+/**
+ * 从位置 i 起按当前模式扫描到行尾，模式切换（块注释结束回代码、
+ * 模板闭合回代码、模板开启进入模板模式）时递归续接。
+ * @param {string} line - 源码行。
+ * @param {number} i - 起始下标。
+ * @param {string} out - 已累积的代码文本。
+ * @param {'code'|'block'|'template'} mode - 进入该行时的模式。
+ * @returns {{text:string, blockComment:boolean, template:boolean}} 剩余
+ *   代码与行末是否仍处于块注释/模板字符串中。
+ */
+function scanLineMode(line, i, out, mode) {
+  if (mode === 'block') {
+    const end = stripBlockComment(line, i)
+    return end < 0 ? { text: out, blockComment: true, template: false }
+      : scanLineMode(line, end, out, 'code')
+  }
+  if (mode === 'template') {
+    const next = stripTemplateLiteral(line, i)
+    return next.closed ? scanLineMode(line, next.i, out, 'code')
+      : { text: out, blockComment: false, template: true }
+  }
+  while (i < line.length) {
+    const ch = line[i]
+    if (ch === '"' || ch === "'") { i = stripQuoted(line, i, ch); continue }
     if (ch === '/') {
-      // 除法/正则判定：前一非空白字符是单词字符或 ) / ] 时为除法
-      let j = out.length
-      while (j > 0 && /\s/.test(out[j - 1])) j--
-      const prev = j > 0 ? out[j - 1] : ''
-      const isDivision = prev === ')' || prev === ']' || /[A-Za-z0-9_$]/.test(prev)
-      if (!isDivision) {
-        i++
-        let charClass = false
-        while (i < line.length) {
-          const rc = line[i]
-          if (rc === '\\') { i += 2; continue }
-          if (rc === '[') charClass = true
-          else if (rc === ']') charClass = false
-          else if (rc === '/' && !charClass) { i++; break }
-          i++
-        }
-        while (i < line.length && /[A-Za-z]/.test(line[i])) i++
-        continue
-      }
+      const comment = stripLineComment(line, i)
+      if (comment?.done) return { text: out, blockComment: false, template: false }
+      if (comment?.blockContinues) return { text: out, blockComment: true, template: false }
+      if (comment?.i !== undefined) { i = comment.i; continue }
+      const regex = skipRegexLiteral(line, i, out)
+      if (regex >= 0) { i = regex; continue }
     }
+    if (ch === '`') return scanLineMode(line, i + 1, out, 'template')
+    const escaped = codeCharAdvance(line, i, ch)
+    if (escaped >= 0) { i = escaped; continue }
     out += ch
     i++
   }
-  return { text: out, blockComment: false, template: mode === 'template' }
+  return { text: out, blockComment: false, template: false }
+}
+
+export function stripCommentsAndStrings(line, state = {}) {
+  const mode = state.blockComment ? 'block' : state.template ? 'template' : 'code'
+  return scanLineMode(line, 0, '', mode)
 }
 
 /**
