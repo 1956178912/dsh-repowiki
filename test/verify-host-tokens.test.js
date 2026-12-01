@@ -130,3 +130,29 @@ test('漂移自检：asar 损坏 → 可读错误并以 1 退出', () => {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('漂移自检 --git-ref：对上游 ref 校验令牌（ref 存在时）', () => {
+  // UB-008 自动化：不装新宿主即可对任意 dsh 版本跑令牌校验。
+  // ref 缺失（CI 未带 upstream）时 collectGitTokenDefs 返回 null → exit 3，测试跳过。
+  import(path.join(ROOT, 'scripts', 'verify-host-tokens.mjs')).then(({ collectGitTokenDefs }) => {
+    const got = collectGitTokenDefs('upstream-mirror')
+    if (!got) return
+    assert.ok(got.cssFiles > 0, '应枚举到主题/布局 CSS')
+    assert.ok(got.darkSeen, '应识别深色选择器')
+    // 插件引用的每个 alias 令牌在 upstream-mirror 源码中应存在且带深色重定义
+    const tokens = clientTokens()
+    const alias = tokens.filter((t) => t.startsWith('--dsw-alias-'))
+    assert.ok(alias.length >= 12, `alias 令牌两位数（实为 ${alias.length}）`)
+    for (const t of alias) {
+      const n = got.allDefs.get(t) || 0
+      assert.ok(n >= 2, `${t} 应有浅色+深色双重定义（找到 ${n} 处）`)
+    }
+  })
+})
+
+test('漂移自检 --git-ref：未知 ref → exit 3（跳过语义）', () => {
+  const res = spawnSync(process.execPath, [SCRIPT, '--json', '--git-ref', 'no-such-ref'], { encoding: 'utf8' })
+  assert.equal(res.status, 3)
+  const j = JSON.parse(res.stdout)
+  assert.equal(j.status, 'skip')
+})
