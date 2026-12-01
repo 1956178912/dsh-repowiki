@@ -2420,6 +2420,129 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ── 页面拼装单元（v0.334 自 RepoWikiPage 拆出） ── */
+
+    /**
+     * 页面重新可见时重载一次：切回会话看生成结果，总览模式同样刷新。
+     * 依赖数组与拆分前逐一对应（[load, current, overview]）。
+     * @param {object} deps - { current, overview, load, setOverviewTick }。
+     * @returns {void}
+     */
+    function useVisibilityReload({ current, overview, load, setOverviewTick }) {
+      useEffect(() => {
+        const onVisibility = () => {
+          if (document.hidden) return
+          if (current) {
+            const ac = new AbortController()
+            load(ac.signal)
+          }
+          if (overview) setOverviewTick((n) => n + 1)
+        }
+        document.addEventListener('visibilitychange', onVisibility)
+        return () => document.removeEventListener('visibilitychange', onVisibility)
+      }, [load, current, overview])
+    }
+
+    /**
+     * 键盘快捷键：Escape 关闭详情（卡片/记忆共用），卡片页按 `/` 聚焦搜索框。
+     * 两个 effect 的依赖数组（[detail, memorySelected] / [tab]）与拆分前一致，
+     * 成员函数沿用调用方传入的闭包（保持原有的陈旧闭包语义）。
+     * @param {object} deps - { tab, detail, memorySelected, searchRef, closeDetail, closeMemory }。
+     * @returns {void}
+     */
+    function useRepoWikiKeys({ tab, detail, memorySelected, searchRef, closeDetail, closeMemory }) {
+      // Escape 关闭详情（卡片详情与记忆详情共用）
+      useEffect(() => {
+        if (!detail && !memorySelected) return
+        const onKey = (e) => {
+          if (e.key !== 'Escape') return
+          if (detail) closeDetail()
+          if (memorySelected) closeMemory()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [detail, memorySelected])
+
+      // `/` 聚焦搜索框（输入控件内不拦截）
+      useEffect(() => {
+        const onKey = (e) => {
+          if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
+          if (tab !== 'cards') return
+          const tag = String(e.target?.tagName ?? '').toLowerCase()
+          if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return
+          e.preventDefault()
+          searchRef.current?.focus?.()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [tab])
+    }
+
+    /**
+     * 单库模式头部行：工作区下拉 + 总览/单库模式切换 + 刷新按钮。
+     * 空工作区列表降级为提示 span（原内联三元保持不变）。
+     * @param {object} props - { items, current, overview, t, onPick, onOverview, onSingle, onReload }。
+     * @returns {object} 头部行元素。
+     */
+    function RepoWikiHeader({ items, current, overview, t, onPick, onOverview, onSingle, onReload }) {
+      return h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 16 } },
+        h('label', { htmlFor: 'repowiki-workspace', style: { fontSize: 14 } }, t('workspace')),
+        items.length === 0
+          ? h('span', { style: { ...inputStyle, display: 'inline-flex', alignItems: 'center', ...muted } }, t('empty'))
+          : h('select', {
+              id: 'repowiki-workspace', value: current, inputMode: 'none',
+              style: inputStyle,
+              onChange: onPick,
+              'aria-label': t('pickHint'),
+            },
+            h('option', { value: '' }, t('pickHint')),
+            ...items.map(w => h('option', { key: w.workspaceId, value: w.workspaceId },
+              `${w.title || w.path} — ${w.path}`)),
+          ),
+        h('button', {
+          type: 'button', 'aria-pressed': overview,
+          style: overview ? primaryStyle : buttonStyle,
+          onClick: onOverview,
+        }, t('modeOverview')),
+        h('button', {
+          type: 'button', 'aria-pressed': !overview,
+          style: !overview ? primaryStyle : buttonStyle,
+          onClick: onSingle,
+        }, t('modeSingle')),
+        h('button', {
+          type: 'button', style: buttonStyle, onClick: onReload,
+          'aria-label': t('reload'),
+        }, t('reload')),
+      )
+    }
+
+    /**
+     * 单库模式状态分支：idle / no-session / no-asset / loading / error
+     * （error 附重试按钮，重试沿用原无 guard 包装的处理器）。ready 与未知
+     * 状态渲染 null——ready 的事实栏与主区由调用方自行门控。
+     * @param {object} props - { status, errorCode, current, load, t, tt }。
+     * @returns {object|null} 状态提示元素。
+     */
+    function RepoWikiStatus({ status, errorCode, current, load, t, tt }) {
+      if (status === 'idle') return h('p', { role: 'status', style: { ...muted } }, t('pickHint'))
+      if (status === 'no-session') return h('p', { role: 'status', style: { ...muted } }, t('noSession'))
+      if (status === 'no-asset') return h('p', { role: 'status', style: { ...muted } }, t('noAsset'))
+      if (status === 'loading') return h('p', { role: 'status', style: { ...muted } }, t('loading'))
+      if (status === 'error') return h('div', { role: 'alert' },
+        h('p', { style: { margin: '0 0 8px', color: 'var(--dsw-alias-state-error-primary, #dc2626)' } },
+          tt('loadFailed', { code: errorCode })),
+        h('button', {
+          type: 'button', style: buttonStyle,
+          onClick: () => {
+            if (!current) return
+            const ac = new AbortController()
+            load(ac.signal)
+          },
+        }, t('retry')),
+      )
+      return null
+    }
+
     /* ── 页面 ── */
 
     /**
@@ -2527,44 +2650,10 @@ window.__ModuleLoader__.load({
       }, [t])
 
       // 回到页面时刷新一次（会话里生成完成后切回可见结果）；总览模式同样刷新
-      useEffect(() => {
-        const onVisibility = () => {
-          if (document.hidden) return
-          if (current) {
-            const ac = new AbortController()
-            load(ac.signal)
-          }
-          if (overview) setOverviewTick((n) => n + 1)
-        }
-        document.addEventListener('visibilitychange', onVisibility)
-        return () => document.removeEventListener('visibilitychange', onVisibility)
-      }, [load, current, overview])
+      useVisibilityReload({ current, overview, load, setOverviewTick })
 
-      // Escape 关闭详情（卡片详情与记忆详情共用）
-      useEffect(() => {
-        if (!detail && !memorySelected) return
-        const onKey = (e) => {
-          if (e.key !== 'Escape') return
-          if (detail) closeDetail()
-          if (memorySelected) closeMemory()
-        }
-        document.addEventListener('keydown', onKey)
-        return () => document.removeEventListener('keydown', onKey)
-      }, [detail, memorySelected])
-
-      // 快捷键：卡片页按 `/` 聚焦搜索框（输入控件内不拦截）
-      useEffect(() => {
-        const onKey = (e) => {
-          if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
-          if (tab !== 'cards') return
-          const tag = String(e.target?.tagName ?? '').toLowerCase()
-          if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return
-          e.preventDefault()
-          searchRef.current?.focus?.()
-        }
-        document.addEventListener('keydown', onKey)
-        return () => document.removeEventListener('keydown', onKey)
-      }, [tab])
+      // 快捷键：Escape 关闭详情（卡片详情/记忆详情）与卡片页 `/` 聚焦搜索框
+      useRepoWikiKeys({ tab, detail, memorySelected, searchRef, closeDetail, closeMemory })
 
       /**
        * 在所选工作区开新会话发起生成任务。
@@ -2695,47 +2784,25 @@ window.__ModuleLoader__.load({
         h('h1', { style: { margin: '0 0 4px', fontSize: 22 } }, t('title')),
         h('p', { style: { margin: '0 0 20px', ...muted } }, t('subtitle')),
 
-        // 头部行：工作区下拉 + 模式切换 + 刷新
-        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 16 } },
-          h('label', { htmlFor: 'repowiki-workspace', style: { fontSize: 14 } }, t('workspace')),
-          items.length === 0
-            ? h('span', { style: { ...inputStyle, display: 'inline-flex', alignItems: 'center', ...muted } }, t('empty'))
-            : h('select', {
-                id: 'repowiki-workspace', value: current, inputMode: 'none',
-                style: inputStyle,
-                onChange: guard('pick-workspace', (e) => {
-                  setSelected(e.target.value)
-                  setOverview(false)
-                }),
-                'aria-label': t('pickHint'),
-              },
-                h('option', { value: '' }, t('pickHint')),
-                ...items.map(w => h('option', { key: w.workspaceId, value: w.workspaceId },
-                  `${w.title || w.path} — ${w.path}`)),
-              ),
-          h('button', {
-            type: 'button', 'aria-pressed': overview,
-            style: overview ? primaryStyle : buttonStyle,
-            onClick: guard('mode-overview', () => setOverview(true)),
-          }, t('modeOverview')),
-          h('button', {
-            type: 'button', 'aria-pressed': !overview,
-            style: !overview ? primaryStyle : buttonStyle,
-            onClick: guard('mode-single', () => setOverview(false)),
-          }, t('modeSingle')),
-          h('button', {
-            type: 'button', style: buttonStyle, onClick: guard('reload', () => {
-              if (current) {
-                const ac = new AbortController()
-                load(ac.signal)
-              } else {
-                setOverviewRows([])
-                setOverviewStatus('idle')
-              }
-            }),
-            'aria-label': t('reload'),
-          }, t('reload')),
-        ),
+        // 头部行：工作区下拉 + 模式切换 + 刷新（v0.334 拆为 RepoWikiHeader）
+        h(RepoWikiHeader, {
+          items, current, overview, t,
+          onPick: guard('pick-workspace', (e) => {
+            setSelected(e.target.value)
+            setOverview(false)
+          }),
+          onOverview: guard('mode-overview', () => setOverview(true)),
+          onSingle: guard('mode-single', () => setOverview(false)),
+          onReload: guard('reload', () => {
+            if (current) {
+              const ac = new AbortController()
+              load(ac.signal)
+            } else {
+              setOverviewRows([])
+              setOverviewStatus('idle')
+            }
+          }),
+        }),
 
         // 生成动作（单库模式才需要选定工作区）
         !overview && h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
@@ -2766,23 +2833,8 @@ window.__ModuleLoader__.load({
           baselineDrift, t, tt,
         }),
 
-        // 状态分支（单库模式）
-        !overview && status === 'idle' && h('p', { role: 'status', style: { ...muted } }, t('pickHint')),
-        !overview && status === 'no-session' && h('p', { role: 'status', style: { ...muted } }, t('noSession')),
-        !overview && status === 'no-asset' && h('p', { role: 'status', style: { ...muted } }, t('noAsset')),
-        !overview && status === 'loading' && h('p', { role: 'status', style: { ...muted } }, t('loading')),
-        !overview && status === 'error' && h('div', { role: 'alert' },
-          h('p', { style: { margin: '0 0 8px', color: 'var(--dsw-alias-state-error-primary, #dc2626)' } },
-            tt('loadFailed', { code: errorCode })),
-          h('button', {
-            type: 'button', style: buttonStyle,
-            onClick: () => {
-              if (!current) return
-              const ac = new AbortController()
-              load(ac.signal)
-            },
-          }, t('retry')),
-        ),
+        // 状态分支（单库模式；v0.334 拆为 RepoWikiStatus，ready/未知状态渲染 null）
+        !overview && h(RepoWikiStatus, { status, errorCode, current, load, t, tt }),
 
         // 主区：卡片/Wiki 双页签 + 筛选 + 搜索 + 视图切换 + 列表（单库模式）
         !overview && status === 'ready' && h('div', null,

@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.335.0] - 2026-12-01
+
+- **RepoWikiPage 分解（纯重构）**：主页面组件（复杂度 64，529 行）重组为
+  四个工厂作用域单元——`useVisibilityReload`（页面可见时重载，依赖
+  `[load, current, overview]` 不变）、`useRepoWikiKeys`（Escape 关详情、
+  卡片页 `/` 聚焦搜索框，effect 依赖数组与原有陈旧闭包语义保持）、
+  `RepoWikiHeader`（工作区下拉含空列表降级、总览/单库切换、刷新按钮及
+  guard 包装的处理器）、`RepoWikiStatus`（idle/no-session/no-asset/
+  loading/error 五状态分支与无 guard 包装的重试按钮；ready 与未知状态
+  渲染 null）。等价性经页面级 A/B：用冒烟测试 fixture 挂载页面，12 个
+  状态（总览、选库就绪、搜索、待更新筛选、详情开、Escape 关、Wiki
+  页签、Wiki 页打开、返回、记忆页签、记忆条目打开、切回总览）逐一
+  快照整棵渲染树（桩的 createElement 内联展开函数组件，树即解析后的
+  DOM）与全量文案，HEAD 与重构**逐字节一致**；1043 测试全绿。
+  负担 1361→1333、max 64→54。
+
 ## [0.334.0] - 2026-12-01
 
 - **renderMermaidDiagram 分解（纯重构）**：Wiki 的 mermaid 渲染器（58）

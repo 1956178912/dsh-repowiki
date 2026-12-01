@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.335.0] - 2026-12-01
+
+### Changed
+
+- **RepoWikiPage decomposition (pure refactor)**: the main page component
+  (64 estimated complexity, 529 lines) is regrouped around four extracted
+  factory-scope units — `useVisibilityReload` (visibilitychange reload with
+  the `[load, current, overview]` dep contract), `useRepoWikiKeys` (Escape
+  closes detail, `/` focuses search when the cards tab is active; effect
+  dep arrays `[detail, memorySelected]` / `[tab]` and the pre-existing
+  stale-closure semantics preserved), `RepoWikiHeader` (workspace select
+  with empty-list fallback, overview/single mode toggle, reload with its
+  guard-wrapped handlers) and `RepoWikiStatus` (idle / no-session / no-asset
+  / loading / error branches with the unguarded retry handler; ready and
+  unknown statuses render null). Equivalence is proven by a page-level UI
+  A/B differential: the page is mounted through the client smoke harness
+  with the smoke-test fixture and twelve states are snapshotted (overview,
+  select-workspace ready, search, stale filter, detail open, Escape close,
+  wiki tab, wiki page open, wiki back, memory tab, memory entry open,
+  overview mode) — each snapshot serializes the whole rendered tree (the
+  stub's createElement inlines function components, so the tree is the
+  resolved DOM) plus all texts, and is **byte-identical** between HEAD and
+  the refactor; all 1043 tests pass. Complexity burden 1361 → 1333, max
+  64 → 54.
+
 ## [0.334.0] - 2026-12-01
 
 ### Changed
