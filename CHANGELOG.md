@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.353.0] - 2026-12-01
+
+### Changed
+
+- **repowiki-cards decomposition (pure refactor)**: the cards tool's
+  factory `repowikiCardsTool` (37 estimated complexity — the repo maximum)
+  is regrouped around module-scope helpers — `resolveCardsArgs` (target /
+  limit / offset / depth normalization), `searchCardsMatches` (symbol
+  search dispatch), `rankHybridMatches` (BM25 re-rank over
+  cards/wiki/accepted-memory documents), `rankKnowledgeDocuments` (docs
+  BM25 with the empty-query hint), per-facet collectors
+  (`referencesFacet`, `importsFacet`, `dependentsFacet`, `usagesFacet`,
+  `callGraphFacet`, `wikiReferencesFacet`) gathered by
+  `collectCardsFacets`, `summarizeIncludedMemories`,
+  `lazyAcceptedMemories` (memoized accepted memory shared by docs and
+  includeMemory), `assembleCardsResult` (output assembly, original key
+  order preserved), plus the extracted `renderCardsResult` and
+  `summarizeCardsResult`. Equivalence is proven by a 40-scenario tool-level
+  A/B across a seeded fixture corpus (cards + wiki manifest + accepted/
+  pending memory, covering docs/hybrid/wiki/memory/locale-fallback) and
+  the AITester/skillspector corpora (references 81/87 entries, usages,
+  callGraph, dependents, hybrid, docs) — execute results, rendered text
+  and presentResult summaries are **byte-identical** to HEAD; all 1043
+  tests pass. Complexity burden 785 → 756, max 37 → 36, high 134.
+
 ## [0.352.0] - 2026-12-01
 
 ### Changed

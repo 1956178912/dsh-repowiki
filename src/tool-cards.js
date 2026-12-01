@@ -85,6 +85,427 @@ function formatReferenceSite(site) {
  * @param {PluginContext} ctx - 插件上下文。
  * @returns {object} ToolDefinition。
  */
+
+/**
+ * 归一化查询参数：target/limit/offset/depth 的钳制集中一处。
+ * @param {object} args - 工具入参（limit=0 钳制为 ≥1，depth 钳制到 1–MAX_IMPORT_DEPTH）。
+ * @returns {{target:string, limit:number|undefined, offset:number, depth:number}} 归一化参数。
+ */
+function resolveCardsArgs(args) {
+  const target = ['symbols', 'docs', 'all'].includes(args.target) ? args.target : 'symbols'
+  const limit = typeof args.limit === 'number' ? Math.max(1, Math.floor(args.limit)) : undefined
+  const offset = typeof args.offset === 'number' && Number.isFinite(args.offset)
+    ? Math.max(0, Math.floor(args.offset))
+    : 0
+  // 出边（正向依赖）与依赖方（反向影响面）共用 depth：1–MAX_IMPORT_DEPTH，
+  // 非法或越界值集中钳制一次
+  const depth = typeof args.depth === 'number' && Number.isFinite(args.depth)
+    ? Math.min(MAX_IMPORT_DEPTH, Math.max(1, Math.floor(args.depth)))
+    : 1
+  return { target, limit, offset, depth }
+}
+
+/**
+ * 符号检索：target==='docs' 时不算符号命中（空结果），其余按过滤条件检索。
+ * @param {object} index - 索引文档。
+ * @param {object} args - 工具入参（query/kind/path/module/lang/exportedOnly 透传）。
+ * @param {{target:string, limit:number|undefined, offset:number}} opts - 归一化分页参数。
+ * @returns {{matches:Array, total:number, truncated:boolean}} 检索结果。
+ */
+function searchCardsMatches(index, args, { target, limit, offset }) {
+  if (target === 'docs') return { matches: [], total: 0, truncated: false }
+  return searchIndex(index, {
+    query: typeof args.query === 'string' ? args.query : undefined,
+    kind: typeof args.kind === 'string' ? args.kind : undefined,
+    pathPrefix: typeof args.path === 'string' ? args.path : undefined,
+    module: typeof args.module === 'string' ? args.module : undefined,
+    lang: typeof args.lang === 'string' ? args.lang : undefined,
+    exportedOnly: args.exportedOnly === true,
+    // limit=0 会得到 truncated=true 且空结果，钳制为 ≥1
+    limit,
+    offset,
+  })
+}
+
+/**
+ * 懒加载已采信记忆（docs 检索与 includeMemory 共用一个快照）。
+ * @param {FsService} fs - ctx.fs。
+ * @param {string} root - 资产根。
+ * @param {string} locale - 内容语言。
+ * @returns {() => Promise<object[]>} 返回记忆条目（带正文）的读取函数（带缓存）。
+ */
+function lazyAcceptedMemories(fs, root, locale) {
+  let acceptedEntries = null
+  return async () => {
+    if (!acceptedEntries) acceptedEntries = await listMemory(fs, root, locale, 'accepted', true)
+    return acceptedEntries
+  }
+}
+
+/**
+ * 混合检索：用知识正文/路径/模块给已有符号命中做 BM25 重排（不扩大召回）。
+ * @param {object} index - 索引文档。
+ * @param {object} args - 工具入参（过滤条件透传）。
+ * @param {{fs:FsService, root:string, locale:string,
+ *   readAccepted:() => Promise<object[]>, query:string,
+ *   limit:number|undefined, offset:number}} opts - 检索上下文。
+ * @returns {Promise<{matches:Array, total:number, truncated:boolean, hybrid:boolean}>} 重排结果。
+ */
+async function rankHybridMatches(index, args, { fs, root, locale, readAccepted, query, limit, offset }) {
+  const [cardDocs, wikiDocs, memoryEntries] = await Promise.all([
+    readCardDocuments(fs, root, locale),
+    readWikiDocuments(fs, root, locale),
+    readAccepted(),
+  ])
+  const docs = [
+    ...cardDocs.map(doc => ({ path: doc.path, title: doc.title, body: doc.body ?? '' })),
+    ...wikiDocs.map(doc => ({ path: doc.path, title: doc.title, body: doc.body ?? '' })),
+    ...memoryEntries.map(entry => ({ path: entry.path ?? '', title: entry.title, body: entry.body ?? '' })),
+  ]
+  return rankSymbolsHybrid(index, query, docs, {
+    kind: typeof args.kind === 'string' ? args.kind : undefined,
+    pathPrefix: typeof args.path === 'string' ? args.path : undefined,
+    module: typeof args.module === 'string' ? args.module : undefined,
+    lang: typeof args.lang === 'string' ? args.lang : undefined,
+    exportedOnly: args.exportedOnly === true,
+    limit,
+    offset,
+  })
+}
+
+/**
+ * 正文检索（BM25）：卡片 + Wiki + 已采信记忆；空 query 只给提示不算分。
+ * @param {{fs:FsService, root:string, locale:string,
+ *   readAccepted:() => Promise<object[]>, query:string,
+ *   limit:number|undefined, offset:number}} opts - 检索上下文。
+ * @returns {Promise<{knowledge:Array, knowledgeTotal:number,
+ *   knowledgeTruncated:boolean, knowledgeHint:string}>} 检索结果与降级提示。
+ */
+async function rankKnowledgeDocuments({ fs, root, locale, readAccepted, query, limit, offset }) {
+  if (!query) {
+    return { knowledge: [], knowledgeTotal: 0, knowledgeTruncated: false, knowledgeHint: 'query is required for docs search.' }
+  }
+  const [cardDocs, wikiDocs, memoryEntries] = await Promise.all([
+    readCardDocuments(fs, root, locale),
+    readWikiDocuments(fs, root, locale),
+    readAccepted(),
+  ])
+  const docs = [
+    ...cardDocs.map(doc => ({ ...doc, type: 'card' })),
+    ...wikiDocs.map(doc => ({ ...doc, type: 'wiki' })),
+    ...memoryEntries.map(entry => ({
+      id: `memory:${entry.slug}`,
+      type: 'memory',
+      path: entry.path ?? '',
+      title: entry.title,
+      tags: entry.tags,
+      body: entry.body ?? '',
+    })),
+  ]
+  const ranked = rankDocuments(docs, query, { limit: limit ?? DEFAULT_RESULT_LIMIT, offset })
+  return {
+    knowledge: ranked.results,
+    knowledgeTotal: ranked.total,
+    knowledgeTruncated: ranked.truncated,
+    knowledgeHint: '',
+  }
+}
+
+/**
+ * 反向引用 facet（import 级）：查询命中的符号被哪些文件导入。
+ * @param {object} index - 索引文档。
+ * @param {Array} matches - 命中的文件列表。
+ * @param {boolean} enabled - references=true 时启用。
+ * @returns {object|null} 引用结果（未启用时 null）。
+ */
+function referencesFacet(index, matches, enabled) {
+  if (!enabled) return null
+  return referencesFor(buildReferenceIndex(index.edges, index.files), matches)
+}
+
+/**
+ * 出边 facet（正向依赖）：命中文件 import 了哪些文件；depth>1 展开传递依赖。
+ * @param {object} index - 索引文档。
+ * @param {Array} matches - 命中的文件列表。
+ * @param {number} depth - 展开层数（1–MAX_IMPORT_DEPTH）。
+ * @param {boolean} enabled - imports=true 时启用。
+ * @returns {object|null} 出边结果（未启用时 null）。
+ */
+function importsFacet(index, matches, depth, enabled) {
+  if (!enabled) return null
+  return importsFor(index.edges, matches, MAX_IMPORT_ENTRIES, depth)
+}
+
+/**
+ * 依赖方 facet（反向影响面）：谁 import 了命中文件；depth>1 展开传递依赖方。
+ * @param {object} index - 索引文档。
+ * @param {Array} matches - 命中的文件列表。
+ * @param {number} depth - 展开层数（1–MAX_IMPORT_DEPTH）。
+ * @param {boolean} enabled - dependents=true 时启用。
+ * @returns {object|null} 依赖方结果（未启用时 null）。
+ */
+function dependentsFacet(index, matches, depth, enabled) {
+  if (!enabled) return null
+  return dependentsFor(index.edges, matches, MAX_IMPORT_ENTRIES, depth)
+}
+
+/**
+ * 词法使用点 facet：在直接具名导入方里按标识符边界定位出现行（有界读取）。
+ * @param {FsService} fs - ctx.fs。
+ * @param {string} root - 资产根。
+ * @param {object} index - 索引文档。
+ * @param {Array} matches - 命中的文件列表。
+ * @param {boolean} enabled - usages=true 时启用。
+ * @returns {Promise<object|null>} 使用点结果（未启用时 null）。
+ */
+async function usagesFacet(fs, root, index, matches, enabled) {
+  if (!enabled) return null
+  return collectSymbolUsages(fs, root, index.edges ?? [], matches, index.files ?? [])
+}
+
+/**
+ * 函数级调用图 facet：与 import 级 references 独立，按仓库内唯一定义归因。
+ * @param {object} index - 索引文档。
+ * @param {Array} matches - 命中的文件列表。
+ * @param {boolean} enabled - callGraph=true 时启用。
+ * @returns {object|null} 调用图结果（未启用时 null）。
+ */
+function callGraphFacet(index, matches, enabled) {
+  if (!enabled) return null
+  return collectCallGraph(index.calls ?? [], matches)
+}
+
+/**
+ * Wiki 引用反查 facet：命中文件被哪些 Wiki 页面/章节引用。
+ * @param {FsService} fs - ctx.fs。
+ * @param {string} root - 资产根。
+ * @param {string} locale - 内容语言。
+ * @param {Array} matches - 命中的文件列表。
+ * @param {boolean} enabled - wikiReferences=true 时启用。
+ * @returns {Promise<{wikiReferenceResult:object|null, wikiHint:string}>} 反查结果。
+ */
+async function wikiReferencesFacet(fs, root, locale, matches, enabled) {
+  if (!enabled) return { wikiReferenceResult: null, wikiHint: '' }
+  const manifest = await readWikiManifest(fs, root, locale)
+  if (manifest) {
+    return {
+      wikiReferenceResult: wikiReferencesFor(
+        buildWikiReferenceIndex(manifest),
+        matches.map(match => match.path),
+      ),
+      wikiHint: '',
+    }
+  }
+  return {
+    wikiReferenceResult: { wikiReferences: [], truncated: false },
+    wikiHint: 'No wiki manifest for this locale; run repowiki-generate before wikiReferences=true.',
+  }
+}
+
+/**
+ * 汇总查询的各 facet（references/imports/dependents/usages/callGraph/wiki）。
+ * @param {{fs:FsService, root:string, index:object, args:object, matches:Array,
+ *   locale:string, depth:number}} opts - facet 共享上下文。
+ * @returns {Promise<{referenceResult:object|null, importResult:object|null,
+ *   dependentResult:object|null, usageResult:object|null, callGraphResult:object|null,
+ *   wikiReferenceResult:object|null, wikiHint:string}>} facet 结果集合。
+ */
+async function collectCardsFacets({ fs, root, index, args, matches, locale, depth }) {
+  const usageResult = await usagesFacet(fs, root, index, matches, args.usages === true)
+  const { wikiReferenceResult, wikiHint } = await wikiReferencesFacet(fs, root, locale, matches, args.wikiReferences === true)
+  return {
+    referenceResult: referencesFacet(index, matches, args.references === true),
+    importResult: importsFacet(index, matches, depth, args.imports === true),
+    dependentResult: dependentsFacet(index, matches, depth, args.dependents === true),
+    usageResult,
+    callGraphResult: callGraphFacet(index, matches, args.callGraph === true),
+    wikiReferenceResult,
+    wikiHint,
+  }
+}
+
+/**
+ * 记忆消费侧（Phase 4）：includeMemory=true 时附已采信记忆，按 query 过滤。
+ * @param {() => Promise<object[]>} readAccepted - 已采信记忆读取函数（带缓存）。
+ * @param {string} query - 已 trim 的查询串（空串返回全部）。
+ * @returns {Promise<Array<object>>} 记忆摘要列表。
+ */
+async function summarizeIncludedMemories(readAccepted, query) {
+  const entries = await readAccepted()
+  const q = query.toLowerCase()
+  const filtered = q
+    ? entries.filter(m => `${m.title}\n${m.tags.join(' ')}\n${m.body ?? ''}`.toLowerCase().includes(q))
+    : entries
+  return filtered.map(m => ({
+    slug: m.slug,
+    title: m.title,
+    tags: m.tags,
+    summary: (m.body ?? '').split('\n')[0].slice(0, 200),
+    ...(typeof m.path === 'string' && m.path ? { path: m.path } : {}),
+  }))
+}
+
+/**
+ * 装配 execute 的输出对象（键序与 output.schema 声明一致）。
+ * @param {object} inputs - { root, index, locale, localeInfo, requestedLocale,
+ *   target, hybridUsed, matches, total, truncated, offset, docsResult,
+ *   facets, memories, knowledgeHint, wikiHint } 各分段结果。
+ * @returns {object} 工具结果。
+ */
+function assembleCardsResult({
+  root, index, locale, localeInfo, requestedLocale, target, hybridUsed,
+  matches, total, truncated, offset, docsResult, facets, memories, knowledgeHint, wikiHint,
+}) {
+  const localeHint = localeInfo.source === 'fallback'
+    ? `No ${requestedLocale} cards/wiki/memory were found; using ${locale} instead.`
+    : ''
+  const hint = [knowledgeHint, wikiHint, localeHint].filter(Boolean).join(' ')
+  return {
+    indexed: true,
+    root,
+    indexPath: `${root}/.dsh-repowiki/index.json`,
+    indexVersion: index.schemaVersion,
+    locale,
+    localeRequested: requestedLocale,
+    localeSource: localeInfo.source,
+    target,
+    hybrid: hybridUsed,
+    matches,
+    total,
+    truncated,
+    offset,
+    technologies: (index.stack?.technologies ?? []).map(t => ({ name: t.name, ecosystem: t.ecosystem })),
+    modules: Array.isArray(index.modules) ? index.modules : [],
+    ...(docsResult?.knowledge ? {
+      knowledge: docsResult.knowledge,
+      knowledgeTotal: docsResult.knowledgeTotal,
+      knowledgeTruncated: docsResult.knowledgeTruncated,
+    } : {}),
+    ...(hint ? { hint } : {}),
+    ...(memories ? { memories } : {}),
+    ...(facets.referenceResult ? {
+      references: facets.referenceResult.references,
+      referencesTruncated: facets.referenceResult.truncated,
+    } : {}),
+    ...(facets.importResult ? {
+      imports: facets.importResult.imports,
+      importsTruncated: facets.importResult.truncated,
+    } : {}),
+    ...(facets.dependentResult ? {
+      dependents: facets.dependentResult.dependents,
+      dependentsTruncated: facets.dependentResult.truncated,
+    } : {}),
+    ...(facets.usageResult ? {
+      symbolUsages: facets.usageResult.entries,
+      symbolUsagesSkipped: facets.usageResult.skipped,
+      symbolUsagesSkippedFiles: facets.usageResult.skippedFiles,
+      symbolUsagesTruncated: facets.usageResult.truncated,
+    } : {}),
+    ...(facets.callGraphResult ? {
+      callGraph: facets.callGraphResult.callGraph,
+      callGraphSkipped: facets.callGraphResult.skipped,
+      callGraphTruncated: facets.callGraphResult.truncated,
+    } : {}),
+    ...(facets.wikiReferenceResult
+      ? {
+        wikiReferences: facets.wikiReferenceResult.wikiReferences,
+        wikiReferencesTruncated: facets.wikiReferenceResult.truncated,
+      } : {}),
+  }
+}
+
+/**
+ * 渲染搜索结果为文本（官方渲染词汇：发现型搜索按文件分组显示匹配）。
+ * @param {object} value - execute 的结果。
+ * @returns {Array<{type:string, text:string}>} 文本片段。
+ */
+function renderCardsResult(value) {
+  if (!value.indexed) {
+    return [{ type: 'text', text: value.hint }]
+  }
+  const lines = value.matches.map(f =>
+    `${f.path} — ${f.symbols.length} symbol(s): ${f.symbols.slice(0, 8).map(s => `${s.name} (${s.kind}:${s.line}${s.parent ? `, in ${s.parent}` : ''})`).join(', ')}${f.symbols.length > 8 ? ', …' : ''}`)
+  const knowledgeLines = Array.isArray(value.knowledge) && value.knowledge.length > 0
+    ? value.knowledge.map(k => `[${k.type}] ${k.title} — ${k.path || '(no path)'} (score ${k.score})\n  ${k.snippet}`)
+    : []
+  const fileRange = value.matches.length > 0
+    ? `${value.offset + 1}–${value.offset + value.matches.length}`
+    : 'none'
+  const knowledgeRange = Array.isArray(value.knowledge) && value.knowledge.length > 0
+    ? `${value.offset + 1}–${value.offset + value.knowledge.length}`
+    : 'none'
+  const tail = value.truncated || value.offset > 0
+    ? `\n… ${value.total} matching file(s) total, showing ${fileRange}`
+    : ''
+  const knowledgeTail = value.knowledgeTruncated || value.offset > 0
+    ? `\n… ${value.knowledgeTotal} knowledge hit(s) total, showing ${knowledgeRange}`
+    : ''
+  const memoryLine = Array.isArray(value.memories) && value.memories.length > 0
+    ? `\nMemory: ${value.memories.map(m => `${m.title}${m.path ? ` (${m.path})` : ''}`).join('; ')}`
+    : ''
+  const hybridLine = value.hybrid ? '\nRanking: hybrid BM25' : ''
+  const localeLine = value.localeSource === 'fallback'
+    ? `\nLocale: ${value.locale} (requested ${value.localeRequested} has no assets)`
+    : ''
+  const referenceLines = Array.isArray(value.references) && value.references.length > 0
+    ? `\nReferences:\n${value.references.slice(0, 10).map(r => `- ${r.symbol} in ${r.path} ← ${r.referencedBy.map(formatReferenceSite).join(', ')}`).join('\n')}${value.referencesTruncated ? '\n… more reference entries omitted' : ''}`
+    : ''
+  const wikiLines = Array.isArray(value.wikiReferences) && value.wikiReferences.length > 0
+    ? `\nWiki citations:\n${value.wikiReferences.slice(0, 10).map(r => `- ${r.path} ← ${r.title}${r.sections.length > 0 ? ` (${r.sections.join(' / ')})` : ''}`).join('\n')}${value.wikiReferencesTruncated ? '\n… more wiki citations omitted' : ''}`
+    : ''
+  const importLines = Array.isArray(value.imports) && value.imports.length > 0
+    ? `\nImports:\n${formatEdgeEntries(value.imports, '→', '⇢')}${value.importsTruncated ? '\n… more import entries omitted' : ''}`
+    : ''
+  const dependentLines = Array.isArray(value.dependents) && value.dependents.length > 0
+    ? `\nDependents:\n${formatEdgeEntries(value.dependents, '←', '⇠')}${value.dependentsTruncated ? '\n… more dependent entries omitted' : ''}`
+    : ''
+  const callGraphLines = Array.isArray(value.callGraph) && value.callGraph.length > 0
+    ? `\nCall graph:\n${value.callGraph.slice(0, 10).map((entry) => {
+      const incoming = entry.calledBy.length > 0
+        ? ` ← ${entry.calledBy.slice(0, 5).map(site => `${site.symbol || 'module'}:${site.path}:L${site.line}`).join(', ')}`
+        : ''
+      const outgoing = entry.calls.length > 0
+        ? ` → ${entry.calls.slice(0, 5).map(site => `${site.symbol} (${site.path}:L${site.line})`).join(', ')}`
+        : ''
+      return `- ${entry.symbol} in ${entry.path}${incoming}${outgoing}`
+    }).join('\n')}${value.callGraphTruncated ? '\n… more call entries omitted' : ''}${value.callGraphSkipped > 0 ? `\n… ${value.callGraphSkipped} matched symbol(s) not expanded (cap 5)` : ''}`
+    : ''
+  const usageLines = Array.isArray(value.symbolUsages) && value.symbolUsages.length > 0
+    ? `\nUsages:\n${value.symbolUsages.map((entry) => {
+      const head = `- ${entry.symbol} in ${entry.path} — ${entry.usages.length} site(s) in ${entry.filesScanned} file(s)${entry.importers.length === 0 ? ' (no named importer)' : ''}${entry.truncated ? ' [truncated]' : ''}`
+      const sites = entry.usages.slice(0, 5).map(site => `  ${site.path}:L${site.line}: ${site.text}`)
+      const unreadable = entry.unreadable.length > 0
+        ? [`  unreadable: ${entry.unreadable.join(', ')} (usage unknown, not absent)`]
+        : []
+      return [head, ...sites, ...unreadable].join('\n')
+    }).join('\n')}${value.symbolUsagesTruncated ? '\n… more usage sites or importer files omitted' : ''}${value.symbolUsagesSkipped > 0 ? `\n… ${value.symbolUsagesSkipped} matched symbol(s) not scanned (cap 5)` : ''}`
+    : ''
+  return [{ type: 'text', text: [...lines, ...knowledgeLines].join('\n') + tail + knowledgeTail + memoryLine + hybridLine + localeLine + referenceLines + wikiLines + importLines + dependentLines + usageLines + callGraphLines + (value.hint ? `\n${value.hint}` : '') }]
+}
+
+/**
+ * presentResult 摘要：发现型搜索按 target 统计命中数与截断标记。
+ * @param {{value:object}} result - execute 的结果包装。
+ * @returns {object|undefined} 搜索卡片摘要（未索引时回退到 render 的 hint 文本）。
+ */
+function summarizeCardsResult(result) {
+  // 官方渲染词汇：发现型搜索用 card:'search'，按文件分组显示匹配
+  const value = result.value
+  if (!value?.indexed) return undefined // 回退到 render 的 hint 文本
+  const total = value.target === 'docs'
+    ? value.knowledgeTotal
+    : value.target === 'all'
+      ? value.total + (value.knowledgeTotal ?? 0)
+      : value.total
+  const truncated = value.target === 'docs' ? value.knowledgeTruncated : value.truncated
+  return {
+    card: 'search',
+    shape: 'matches',
+    title: total > 0 ? `${total} result(s) match` : 'No matches',
+    total,
+    truncated,
+  }
+}
 export function repowikiCardsTool(ctx) {
   return {
     name: 'repowiki-cards',
@@ -444,69 +865,7 @@ export function repowikiCardsTool(ctx) {
         },
         required: ['indexed', 'matches', 'total', 'truncated', 'offset'],
       },
-      render: (_args, value) => {
-        if (!value.indexed) {
-          return [{ type: 'text', text: value.hint }]
-        }
-        const lines = value.matches.map(f =>
-          `${f.path} — ${f.symbols.length} symbol(s): ${f.symbols.slice(0, 8).map(s => `${s.name} (${s.kind}:${s.line}${s.parent ? `, in ${s.parent}` : ''})`).join(', ')}${f.symbols.length > 8 ? ', …' : ''}`)
-        const knowledgeLines = Array.isArray(value.knowledge) && value.knowledge.length > 0
-          ? value.knowledge.map(k => `[${k.type}] ${k.title} — ${k.path || '(no path)'} (score ${k.score})\n  ${k.snippet}`)
-          : []
-        const fileRange = value.matches.length > 0
-          ? `${value.offset + 1}–${value.offset + value.matches.length}`
-          : 'none'
-        const knowledgeRange = Array.isArray(value.knowledge) && value.knowledge.length > 0
-          ? `${value.offset + 1}–${value.offset + value.knowledge.length}`
-          : 'none'
-        const tail = value.truncated || value.offset > 0
-          ? `\n… ${value.total} matching file(s) total, showing ${fileRange}`
-          : ''
-        const knowledgeTail = value.knowledgeTruncated || value.offset > 0
-          ? `\n… ${value.knowledgeTotal} knowledge hit(s) total, showing ${knowledgeRange}`
-          : ''
-        const memoryLine = Array.isArray(value.memories) && value.memories.length > 0
-          ? `\nMemory: ${value.memories.map(m => `${m.title}${m.path ? ` (${m.path})` : ''}`).join('; ')}`
-          : ''
-        const hybridLine = value.hybrid ? '\nRanking: hybrid BM25' : ''
-        const localeLine = value.localeSource === 'fallback'
-          ? `\nLocale: ${value.locale} (requested ${value.localeRequested} has no assets)`
-          : ''
-        const referenceLines = Array.isArray(value.references) && value.references.length > 0
-          ? `\nReferences:\n${value.references.slice(0, 10).map(r => `- ${r.symbol} in ${r.path} ← ${r.referencedBy.map(formatReferenceSite).join(', ')}`).join('\n')}${value.referencesTruncated ? '\n… more reference entries omitted' : ''}`
-          : ''
-        const wikiLines = Array.isArray(value.wikiReferences) && value.wikiReferences.length > 0
-          ? `\nWiki citations:\n${value.wikiReferences.slice(0, 10).map(r => `- ${r.path} ← ${r.title}${r.sections.length > 0 ? ` (${r.sections.join(' / ')})` : ''}`).join('\n')}${value.wikiReferencesTruncated ? '\n… more wiki citations omitted' : ''}`
-          : ''
-        const importLines = Array.isArray(value.imports) && value.imports.length > 0
-          ? `\nImports:\n${formatEdgeEntries(value.imports, '→', '⇢')}${value.importsTruncated ? '\n… more import entries omitted' : ''}`
-          : ''
-        const dependentLines = Array.isArray(value.dependents) && value.dependents.length > 0
-          ? `\nDependents:\n${formatEdgeEntries(value.dependents, '←', '⇠')}${value.dependentsTruncated ? '\n… more dependent entries omitted' : ''}`
-          : ''
-        const callGraphLines = Array.isArray(value.callGraph) && value.callGraph.length > 0
-          ? `\nCall graph:\n${value.callGraph.slice(0, 10).map((entry) => {
-            const incoming = entry.calledBy.length > 0
-              ? ` ← ${entry.calledBy.slice(0, 5).map(site => `${site.symbol || 'module'}:${site.path}:L${site.line}`).join(', ')}`
-              : ''
-            const outgoing = entry.calls.length > 0
-              ? ` → ${entry.calls.slice(0, 5).map(site => `${site.symbol} (${site.path}:L${site.line})`).join(', ')}`
-              : ''
-            return `- ${entry.symbol} in ${entry.path}${incoming}${outgoing}`
-          }).join('\n')}${value.callGraphTruncated ? '\n… more call entries omitted' : ''}${value.callGraphSkipped > 0 ? `\n… ${value.callGraphSkipped} matched symbol(s) not expanded (cap 5)` : ''}`
-          : ''
-        const usageLines = Array.isArray(value.symbolUsages) && value.symbolUsages.length > 0
-          ? `\nUsages:\n${value.symbolUsages.map((entry) => {
-            const head = `- ${entry.symbol} in ${entry.path} — ${entry.usages.length} site(s) in ${entry.filesScanned} file(s)${entry.importers.length === 0 ? ' (no named importer)' : ''}${entry.truncated ? ' [truncated]' : ''}`
-            const sites = entry.usages.slice(0, 5).map(site => `  ${site.path}:L${site.line}: ${site.text}`)
-            const unreadable = entry.unreadable.length > 0
-              ? [`  unreadable: ${entry.unreadable.join(', ')} (usage unknown, not absent)`]
-              : []
-            return [head, ...sites, ...unreadable].join('\n')
-          }).join('\n')}${value.symbolUsagesTruncated ? '\n… more usage sites or importer files omitted' : ''}${value.symbolUsagesSkipped > 0 ? `\n… ${value.symbolUsagesSkipped} matched symbol(s) not scanned (cap 5)` : ''}`
-          : ''
-        return [{ type: 'text', text: [...lines, ...knowledgeLines].join('\n') + tail + knowledgeTail + memoryLine + hybridLine + localeLine + referenceLines + wikiLines + importLines + dependentLines + usageLines + callGraphLines + (value.hint ? `\n${value.hint}` : '') }]
-      },
+      render: (_args, value) => renderCardsResult(value),
     },
     async execute(args, _exec) {
       const fs = ctx.fs
@@ -526,24 +885,8 @@ export function repowikiCardsTool(ctx) {
           hint: 'No usable index found for this project. Run the repowiki-index tool first to build .dsh-repowiki/index.json.',
         }
       }
-      const target = ['symbols', 'docs', 'all'].includes(args.target) ? args.target : 'symbols'
-      const limit = typeof args.limit === 'number' ? Math.max(1, Math.floor(args.limit)) : undefined
-      const offset = typeof args.offset === 'number' && Number.isFinite(args.offset)
-        ? Math.max(0, Math.floor(args.offset))
-        : 0
-      let { matches, total, truncated } = target === 'docs'
-        ? { matches: [], total: 0, truncated: false }
-        : searchIndex(index, {
-          query: typeof args.query === 'string' ? args.query : undefined,
-          kind: typeof args.kind === 'string' ? args.kind : undefined,
-          pathPrefix: typeof args.path === 'string' ? args.path : undefined,
-          module: typeof args.module === 'string' ? args.module : undefined,
-          lang: typeof args.lang === 'string' ? args.lang : undefined,
-          exportedOnly: args.exportedOnly === true,
-          // limit=0 会得到 truncated=true 且空结果，钳制为 ≥1
-          limit,
-          offset,
-        })
+      const { target, limit, offset, depth } = resolveCardsArgs(args)
+      let { matches, total, truncated } = searchCardsMatches(index, args, { target, limit, offset })
 
       const requestedLocale = typeof args.locale === 'string' && SUPPORTED_LOCALES.includes(args.locale)
         ? args.locale
@@ -553,37 +896,13 @@ export function repowikiCardsTool(ctx) {
       )
       const locale = localeInfo.locale
       const query = typeof args.query === 'string' ? args.query.trim() : ''
-      let acceptedEntries = null
-      /**
-       * 懒加载已采信记忆（docs 检索与 includeMemory 共用一个快照）。
-       * @returns {Promise<object[]>} 已采信记忆（带正文）。
-       */
-      const readAccepted = async () => {
-        if (!acceptedEntries) acceptedEntries = await listMemory(fs, root, locale, 'accepted', true)
-        return acceptedEntries
-      }
+      const readAccepted = lazyAcceptedMemories(fs, root, locale)
 
       // 混合检索：用知识正文/路径/模块给已有符号命中做 BM25 重排（不扩大召回）
       let hybridUsed = false
       if (args.hybrid === true && target !== 'docs' && query) {
-        const [cardDocs, wikiDocs, memoryEntries] = await Promise.all([
-          readCardDocuments(fs, root, locale),
-          readWikiDocuments(fs, root, locale),
-          readAccepted(),
-        ])
-        const docs = [
-          ...cardDocs.map(doc => ({ path: doc.path, title: doc.title, body: doc.body ?? '' })),
-          ...wikiDocs.map(doc => ({ path: doc.path, title: doc.title, body: doc.body ?? '' })),
-          ...memoryEntries.map(entry => ({ path: entry.path ?? '', title: entry.title, body: entry.body ?? '' })),
-        ]
-        const ranked = rankSymbolsHybrid(index, query, docs, {
-          kind: typeof args.kind === 'string' ? args.kind : undefined,
-          pathPrefix: typeof args.path === 'string' ? args.path : undefined,
-          module: typeof args.module === 'string' ? args.module : undefined,
-          lang: typeof args.lang === 'string' ? args.lang : undefined,
-          exportedOnly: args.exportedOnly === true,
-          limit,
-          offset,
+        const ranked = await rankHybridMatches(index, args, {
+          fs, root, locale, readAccepted, query, limit, offset,
         })
         matches = ranked.matches
         total = ranked.total
@@ -592,149 +911,24 @@ export function repowikiCardsTool(ctx) {
       }
 
       // 正文检索（BM25）：卡片 + Wiki + 已采信记忆
-      let knowledge = null
-      let knowledgeTotal = 0
-      let knowledgeTruncated = false
-      let knowledgeHint = ''
-      if (target !== 'symbols') {
-        if (!query) {
-          knowledge = []
-          knowledgeHint = 'query is required for docs search.'
-        } else {
-          const [cardDocs, wikiDocs, memoryEntries] = await Promise.all([
-            readCardDocuments(fs, root, locale),
-            readWikiDocuments(fs, root, locale),
-            readAccepted(),
-          ])
-          const docs = [
-            ...cardDocs.map(doc => ({ ...doc, type: 'card' })),
-            ...wikiDocs.map(doc => ({ ...doc, type: 'wiki' })),
-            ...memoryEntries.map(entry => ({
-              id: `memory:${entry.slug}`,
-              type: 'memory',
-              path: entry.path ?? '',
-              title: entry.title,
-              tags: entry.tags,
-              body: entry.body ?? '',
-            })),
-          ]
-          const ranked = rankDocuments(docs, query, { limit: limit ?? DEFAULT_RESULT_LIMIT, offset })
-          knowledge = ranked.results
-          knowledgeTotal = ranked.total
-          knowledgeTruncated = ranked.truncated
-        }
-      }
+      const docsResult = target !== 'symbols'
+        ? await rankKnowledgeDocuments({ fs, root, locale, readAccepted, query, limit, offset })
+        : null
 
-      // 反向引用（import 级）：查询命中的符号被哪些文件导入
-      let referenceResult = null
-      if (args.references === true) {
-        referenceResult = referencesFor(buildReferenceIndex(index.edges, index.files), matches)
-      }
-
-      // 出边（正向依赖）与依赖方（反向影响面）共用 depth：1–MAX_IMPORT_DEPTH，
-      // 非法或越界值集中钳制一次
-      const depth = typeof args.depth === 'number' && Number.isFinite(args.depth)
-        ? Math.min(MAX_IMPORT_DEPTH, Math.max(1, Math.floor(args.depth)))
-        : 1
-
-      // 出边（正向依赖）：命中文件 import 了哪些文件；depth>1 展开传递依赖
-      let importResult = null
-      if (args.imports === true) {
-        importResult = importsFor(index.edges, matches, MAX_IMPORT_ENTRIES, depth)
-      }
-
-      // 依赖方（反向影响面）：谁 import 了命中文件；depth>1 展开传递依赖方
-      let dependentResult = null
-      if (args.dependents === true) {
-        dependentResult = dependentsFor(index.edges, matches, MAX_IMPORT_ENTRIES, depth)
-      }
-
-      // 词法使用点：在直接具名导入方里按标识符边界定位出现行（有界读取）
-      let usageResult = null
-      if (args.usages === true) {
-        usageResult = await collectSymbolUsages(fs, root, index.edges ?? [], matches, index.files ?? [])
-      }
-
-      // 函数级调用图：与 import 级 references 独立，按仓库内唯一定义归因
-      let callGraphResult = null
-      if (args.callGraph === true) {
-        callGraphResult = collectCallGraph(index.calls ?? [], matches)
-      }
-
-      // Wiki 引用反查：命中文件被哪些 Wiki 页面/章节引用
-      let wikiReferenceResult = null
-      let wikiHint = ''
-      if (args.wikiReferences === true) {
-        const manifest = await readWikiManifest(fs, root, locale)
-        if (manifest) {
-          wikiReferenceResult = wikiReferencesFor(
-            buildWikiReferenceIndex(manifest),
-            matches.map(match => match.path),
-          )
-        } else {
-          wikiReferenceResult = { wikiReferences: [], truncated: false }
-          wikiHint = 'No wiki manifest for this locale; run repowiki-generate before wikiReferences=true.'
-        }
-      }
+      // 各查询 facet：references/imports/dependents/usages/callGraph/wikiReferences
+      const facets = await collectCardsFacets({ fs, root, index, args, matches, locale, depth })
 
       // 记忆消费侧（Phase 4）：includeMemory=true 时附已采信记忆，按 query 过滤
-      let memories
-      if (args.includeMemory === true) {
-        const entries = await readAccepted()
-        const q = query.toLowerCase()
-        const filtered = q
-          ? entries.filter(m => `${m.title}\n${m.tags.join(' ')}\n${m.body ?? ''}`.toLowerCase().includes(q))
-          : entries
-        memories = filtered.map(m => ({
-          slug: m.slug,
-          title: m.title,
-          tags: m.tags,
-          summary: (m.body ?? '').split('\n')[0].slice(0, 200),
-          ...(typeof m.path === 'string' && m.path ? { path: m.path } : {}),
-        }))
-      }
+      const memories = args.includeMemory === true
+        ? await summarizeIncludedMemories(readAccepted, query)
+        : undefined
 
-      const localeHint = localeInfo.source === 'fallback'
-        ? `No ${requestedLocale} cards/wiki/memory were found; using ${locale} instead.`
-        : ''
-      const hint = [knowledgeHint, wikiHint, localeHint].filter(Boolean).join(' ')
-      return {
-        indexed: true,
-        root,
-        indexPath: `${root}/.dsh-repowiki/index.json`,
-        indexVersion: index.schemaVersion,
-        locale,
-        localeRequested: requestedLocale,
-        localeSource: localeInfo.source,
-        target,
-        hybrid: hybridUsed,
-        matches,
-        total,
-        truncated,
-        offset,
-        technologies: (index.stack?.technologies ?? []).map(t => ({ name: t.name, ecosystem: t.ecosystem })),
-        modules: Array.isArray(index.modules) ? index.modules : [],
-        ...(knowledge ? { knowledge, knowledgeTotal, knowledgeTruncated } : {}),
-        ...(hint ? { hint } : {}),
-        ...(memories ? { memories } : {}),
-        ...(referenceResult ? { references: referenceResult.references, referencesTruncated: referenceResult.truncated } : {}),
-        ...(importResult ? { imports: importResult.imports, importsTruncated: importResult.truncated } : {}),
-        ...(dependentResult ? { dependents: dependentResult.dependents, dependentsTruncated: dependentResult.truncated } : {}),
-        ...(usageResult ? {
-          symbolUsages: usageResult.entries,
-          symbolUsagesSkipped: usageResult.skipped,
-          symbolUsagesSkippedFiles: usageResult.skippedFiles,
-          symbolUsagesTruncated: usageResult.truncated,
-        } : {}),
-        ...(callGraphResult ? {
-          callGraph: callGraphResult.callGraph,
-          callGraphSkipped: callGraphResult.skipped,
-          callGraphTruncated: callGraphResult.truncated,
-        } : {}),
-        ...(wikiReferenceResult
-          ? { wikiReferences: wikiReferenceResult.wikiReferences, wikiReferencesTruncated: wikiReferenceResult.truncated }
-          : {}),
-      }
+      return assembleCardsResult({
+        root, index, locale, localeInfo, requestedLocale, target, hybridUsed,
+        matches, total, truncated, offset, docsResult, facets, memories,
+        knowledgeHint: docsResult?.knowledgeHint ?? '',
+        wikiHint: facets.wikiHint,
+      })
     },
     presentCall: (args) => ({
       card: 'generic',
@@ -742,23 +936,6 @@ export function repowikiCardsTool(ctx) {
       kind: 'search',
       rawInput: { query: args.query ?? '', kind: args.kind ?? '', path: args.path ?? '', module: args.module ?? '', lang: args.lang ?? '', exportedOnly: args.exportedOnly ?? false, target: args.target ?? 'symbols', includeMemory: args.includeMemory ?? false, references: args.references ?? false, wikiReferences: args.wikiReferences ?? false, imports: args.imports ?? false, dependents: args.dependents ?? false, usages: args.usages ?? false, callGraph: args.callGraph ?? false, hybrid: args.hybrid ?? false, depth: args.depth ?? 1, locale: args.locale ?? 'auto' },
     }),
-    presentResult: (_args, result) => {
-      // 官方渲染词汇：发现型搜索用 card:'search'，按文件分组显示匹配
-      const value = result.value
-      if (!value?.indexed) return undefined // 回退到 render 的 hint 文本
-      const total = value.target === 'docs'
-        ? value.knowledgeTotal
-        : value.target === 'all'
-          ? value.total + (value.knowledgeTotal ?? 0)
-          : value.total
-      const truncated = value.target === 'docs' ? value.knowledgeTruncated : value.truncated
-      return {
-        card: 'search',
-        shape: 'matches',
-        title: total > 0 ? `${total} result(s) match` : 'No matches',
-        total,
-        truncated,
-      }
-    },
+    presentResult: (_args, result) => summarizeCardsResult(result),
   }
 }

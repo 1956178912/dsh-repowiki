@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.353.0] - 2026-12-01
+
+- **repowiki-cards 工具分解（纯重构）**：cards 工厂 `repowikiCardsTool`
+  （复杂度 37——仓库 max）重组为模块作用域 helper——`resolveCardsArgs`
+  （target/limit/offset/depth 归一化）、`searchCardsMatches`（符号检索派发）、
+  `rankHybridMatches`（卡片/Wiki/已采信记忆之上的 BM25 重排）、
+  `rankKnowledgeDocuments`（docs BM25 与空 query 提示）、六个 facet 收集器
+  （references/imports/dependents/usages/callGraph/wikiReferences，由
+  `collectCardsFacets` 汇总）、`summarizeIncludedMemories`、
+  `lazyAcceptedMemories`（docs 与 includeMemory 共享的记忆缓存）、
+  `assembleCardsResult`（输出装配，键序保持）及提取出的 `renderCardsResult`
+  与 `summarizeCardsResult`。等价性经 40 场景工具级 A/B：seeded fixture
+  语料（卡片 + Wiki 清单 + accepted/pending 记忆，覆盖 docs/hybrid/wiki/
+  memory/locale 回退）与 AITester/skillspector 实弹（references 81/87 条、
+  usages、callGraph、dependents、hybrid、docs）——execute 结果、render 文本
+  与 presentResult 摘要与 HEAD **逐字节一致**；1043 测试全绿。
+  负担 785→756、max 37→36、high 134。
+
 ## [0.352.0] - 2026-12-01
 
 - **repowiki-extract execute 分解（纯重构）**：抽取工具的 `execute`（复杂度
