@@ -718,6 +718,141 @@ function enclosingParent(scopes, scope) {
 }
 
 /**
+ * 逐行收集绑定：按所属作用域（或类体属性归属）聚合生产者，并统计每个
+ * 名字在整个文件里的绑定次数（模块/类体来源的唯一性判据）。
+ * @param {string[]} lines - 遮蔽后的源码行数组。
+ * @param {object[]} scopes - 函数/方法/类作用域符号。
+ * @param {string} lang - 语言 id。
+ * @param {Set<string>|null} wanted - 本文件出现的 receiver 名（限定提取范围）。
+ * @returns {{byScope:Map<string, {name:string, owner:string, kind:string, line:number, producers:string[]}>,
+ *   bindingCount:Map<string, number>}} 按作用域聚合的绑定与名字计数。
+ */
+function collectScopeBindings(lines, scopes, lang, wanted) {
+  /** @type {Map<string, number>} 每个名字在整个文件里的绑定次数 */
+  const bindingCount = new Map()
+  /** @type {Map<string, {name:string, owner:string, kind:string, line:number, producers:string[]}>} */
+  const byScope = new Map()
+  for (let i = 0; i < lines.length; i += 1) {
+    const scope = enclosingScope(scopes, i + 1)
+    for (const binding of parseBindings(lines[i], lang)) {
+      if (wanted && !wanted.has(binding.name)) continue
+      let owner = scope ? scope.name : ''
+      let kind = scope ? scope.kind : 'module'
+      if (binding.attr) {
+        // self.x = …：归属到所属类；不在方法内（无 parent）时无法定位类
+        if (!scope || scope.kind !== 'method' || typeof scope.parent !== 'string' || !scope.parent) continue
+        owner = scope.parent
+        kind = 'class'
+      }
+      bindingCount.set(binding.name, (bindingCount.get(binding.name) ?? 0) + 1)
+      const key = `${owner}\u0000${binding.name}`
+      let record = byScope.get(key)
+      if (!record) {
+        record = { name: binding.name, owner, kind, line: i + 1, producers: [] }
+        byScope.set(key, record)
+      }
+      record.producers.push(producerOf(binding.rhs, lang))
+    }
+  }
+  return { byScope, bindingCount }
+}
+
+/**
+ * 全部绑定都有可判定的调用式生产者（是否外部交由调用图证明阶段判定）。
+ * @param {object} record - 绑定记录。
+ * @returns {boolean} 生产者全部可判定。
+ */
+function resolvableRecord(record) {
+  return record.producers.length > 0
+    && record.producers.every(item => typeof item === 'string' && item !== '')
+}
+
+/**
+ * 把一条来源记录写入结果数组（多次绑定时去重并附 producers）。
+ * @param {Array<{name:string, producer:string, line:number, owner:string, producers?:string[]}>} origins - 结果数组。
+ * @param {object} record - 绑定记录。
+ * @param {string} owner - 归属作用域（闭包搬运时为内层函数名）。
+ * @returns {void}
+ */
+function pushOriginEntry(origins, record, owner) {
+  const producers = [...new Set(record.producers)]
+  const entry = { name: record.name, producer: producers[0], line: record.line, owner }
+  if (producers.length > 1) entry.producers = producers
+  origins.push(entry)
+}
+
+/**
+ * 发射作用域内来源：函数/方法按 (owner, name) 精确匹配（形参遮蔽跳过）；
+ * 类体与模块顶层会被其他作用域复用，要求全文件唯一且不被任何形参遮蔽。
+ * @param {object} opts - { byScope, scopeParams, anyParam, bindingCount, origins }。
+ * @returns {void} 就地写入 origins。
+ */
+function emitScopeOrigins({ byScope, scopeParams, anyParam, bindingCount, origins }) {
+  for (const record of byScope.values()) {
+    if (!resolvableRecord(record)) continue
+    const scoped = record.kind === 'function' || record.kind === 'method'
+    if (scoped) {
+      // 本作用域形参遮蔽同名绑定时不判
+      const params = scopeParams.get(record.owner)
+      if (params && params.has(record.name)) continue
+    } else {
+      // 类体与模块顶层会被其他作用域复用，要求全文件唯一且不被任何形参遮蔽
+      if ((bindingCount.get(record.name) ?? 0) !== 1) continue
+      if (anyParam.has(record.name)) continue
+    }
+    pushOriginEntry(origins, record, record.owner)
+  }
+}
+
+/**
+ * 闭包捕获：内层函数没有自己的绑定、也没有同名形参时，把外层函数里可见的
+ * 绑定搬进内层作用域（`owner` 记为内层函数名），使
+ * `start = threading.Event()` 之后内层线程函数里的 `start.wait()` 可判定。
+ * 只搬运**本文件真正用作 receiver** 的名字，且要求内层作用域名在文件内唯一。
+ * @param {object} opts - { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }。
+ * @returns {void} 就地写入 origins。
+ */
+function emitClosureOrigins({ scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }) {
+  /** @type {Map<string, number>} 作用域名出现次数（同名作用域无法安全搬运） */
+  const scopeNameCount = new Map()
+  for (const scope of scopes) {
+    if (scope.kind === 'function' || scope.kind === 'method') {
+      scopeNameCount.set(scope.name, (scopeNameCount.get(scope.name) ?? 0) + 1)
+    }
+  }
+  for (const scope of scopes) {
+    if (scope.kind !== 'function' && scope.kind !== 'method') continue
+    if ((scopeNameCount.get(scope.name) ?? 0) !== 1) continue
+    const ownParams = scopeParams.get(scope.name)
+    const prefix = `${scope.name}\u0000`
+    // 只搬运该作用域真正用作 receiver 的名字（调用方给了逐作用域表时）
+    const used = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
+    if (used && used.size === 0) continue
+    for (const name of used ?? wanted) {
+      if (ownParams && ownParams.has(name)) continue
+      // 本作用域已有该名字的绑定（无论是否可判定）→ 外层不可见
+      if (byScope.has(`${prefix}${name}`)) continue
+      let source = null
+      let parent = enclosingParent(scopes, scope)
+      while (parent !== null) {
+        if (parent.kind !== 'function' && parent.kind !== 'method') break
+        const parentParams = scopeParams.get(parent.name)
+        // 外层形参同名 → 外层可见的不是那条绑定，停止上溯
+        if (parentParams && parentParams.has(name)) break
+        const record = byScope.get(`${parent.name}\u0000${name}`)
+        if (record) {
+          // 外层自己绑定了这个名字：可判定就采用，否则不继续往上猜
+          if (resolvableRecord(record)) source = record
+          break
+        }
+        parent = enclosingParent(scopes, parent)
+      }
+      if (source !== null) pushOriginEntry(origins, source, scope.name)
+    }
+  }
+}
+
+/**
  * 从源码提取 receiver 的来源绑定（结构性证据，供外部判定使用）。
  *
  * 覆盖三类高置信绑定：赋值（`x = re.compile(…)`）、迭代（`for m in
@@ -757,97 +892,11 @@ export function extractReceiverOrigins(lines, symbols, lang = '', receiverNames 
   /** @type {Set<string>} 文件内任意函数的形参名（模块/类体来源的遮蔽判据） */
   const anyParam = new Set()
   for (const names of scopeParams.values()) for (const name of names) anyParam.add(name)
-  /** @type {Map<string, number>} 每个名字在整个文件里的绑定次数 */
-  const bindingCount = new Map()
-  /** @type {Map<string, {name:string, owner:string, kind:string, line:number, producers:string[]}>} */
-  const byScope = new Map()
-  for (let i = 0; i < lines.length; i += 1) {
-    const scope = enclosingScope(scopes, i + 1)
-    for (const binding of parseBindings(lines[i], lang)) {
-      if (wanted && !wanted.has(binding.name)) continue
-      let owner = scope ? scope.name : ''
-      let kind = scope ? scope.kind : 'module'
-      if (binding.attr) {
-        // self.x = …：归属到所属类；不在方法内（无 parent）时无法定位类
-        if (!scope || scope.kind !== 'method' || typeof scope.parent !== 'string' || !scope.parent) continue
-        owner = scope.parent
-        kind = 'class'
-      }
-      bindingCount.set(binding.name, (bindingCount.get(binding.name) ?? 0) + 1)
-      const key = `${owner}\u0000${binding.name}`
-      let record = byScope.get(key)
-      if (!record) {
-        record = { name: binding.name, owner, kind, line: i + 1, producers: [] }
-        byScope.set(key, record)
-      }
-      record.producers.push(producerOf(binding.rhs, lang))
-    }
-  }
-  /** 全部绑定都有可判定的调用式生产者（是否外部交由调用图证明阶段判定）。 */
-  const resolvable = record => record.producers.length > 0
-    && record.producers.every(item => typeof item === 'string' && item !== '')
+  const { byScope, bindingCount } = collectScopeBindings(lines, scopes, lang, wanted)
   /** @type {Array<{name:string, producer:string, line:number, owner:string, producers?:string[]}>} */
   const origins = []
-  /** @param {object} record @param {string} owner */
-  const pushOrigin = (record, owner) => {
-    const producers = [...new Set(record.producers)]
-    const entry = { name: record.name, producer: producers[0], line: record.line, owner }
-    if (producers.length > 1) entry.producers = producers
-    origins.push(entry)
-  }
-  for (const record of byScope.values()) {
-    if (!resolvable(record)) continue
-    const scoped = record.kind === 'function' || record.kind === 'method'
-    if (scoped) {
-      // 本作用域形参遮蔽同名绑定时不判
-      const params = scopeParams.get(record.owner)
-      if (params && params.has(record.name)) continue
-    } else {
-      // 类体与模块顶层会被其他作用域复用，要求全文件唯一且不被任何形参遮蔽
-      if ((bindingCount.get(record.name) ?? 0) !== 1) continue
-      if (anyParam.has(record.name)) continue
-    }
-    pushOrigin(record, record.owner)
-  }
-  if (wanted) {
-    /** @type {Map<string, number>} 作用域名出现次数（同名作用域无法安全搬运） */
-    const scopeNameCount = new Map()
-    for (const scope of scopes) {
-      if (scope.kind === 'function' || scope.kind === 'method') {
-        scopeNameCount.set(scope.name, (scopeNameCount.get(scope.name) ?? 0) + 1)
-      }
-    }
-    for (const scope of scopes) {
-      if (scope.kind !== 'function' && scope.kind !== 'method') continue
-      if ((scopeNameCount.get(scope.name) ?? 0) !== 1) continue
-      const ownParams = scopeParams.get(scope.name)
-      const prefix = `${scope.name}\u0000`
-      // 只搬运该作用域真正用作 receiver 的名字（调用方给了逐作用域表时）
-      const used = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
-      if (used && used.size === 0) continue
-      for (const name of used ?? wanted) {
-        if (ownParams && ownParams.has(name)) continue
-        // 本作用域已有该名字的绑定（无论是否可判定）→ 外层不可见
-        if (byScope.has(`${prefix}${name}`)) continue
-        let source = null
-        let parent = enclosingParent(scopes, scope)
-        while (parent !== null) {
-          if (parent.kind !== 'function' && parent.kind !== 'method') break
-          const parentParams = scopeParams.get(parent.name)
-          // 外层形参同名 → 外层可见的不是那条绑定，停止上溯
-          if (parentParams && parentParams.has(name)) break
-          const record = byScope.get(`${parent.name}\u0000${name}`)
-          if (record) {
-            // 外层自己绑定了这个名字：可判定就采用，否则不继续往上猜
-            if (resolvable(record)) source = record
-            break
-          }
-          parent = enclosingParent(scopes, parent)
-        }
-        if (source !== null) pushOrigin(source, scope.name)
-      }
-    }
-  }
+  emitScopeOrigins({ byScope, scopeParams, anyParam, bindingCount, origins })
+  if (wanted) emitClosureOrigins({ scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins })
   origins.sort((a, b) => (a.name === b.name ? 0 : a.name < b.name ? -1 : 1) || a.line - b.line
     || (a.owner === b.owner ? 0 : a.owner < b.owner ? -1 : 1))
   return origins

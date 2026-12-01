@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.333.0] - 2026-12-01
+
+### Changed
+
+- **extractReceiverOrigins decomposition (pure refactor)**: the receiver-origin
+  extractor (55 estimated complexity) is regrouped around extracted helpers —
+  `collectScopeBindings` (line-scan binding collection with class-attribute
+  ownership), `resolvableRecord` / `pushOriginEntry` (producer判定与去重写入)
+  and `emitScopeOrigins` / `emitClosureOrigins` (scoped records with parameter
+  shadowing and file-uniqueness guards; closure capture from enclosing
+  functions with the unique-scope-name requirement). Equivalence is proven by
+  full A/B differential: AITester (18.3 MB index document) and skillspector
+  (3.2 MB) produce **byte-identical complete indexes** — receiverOrigins
+  affects call attribution, so identical edge/call arrays cover the whole
+  path; all 1043 tests pass. Complexity burden 1423 → 1390.
+
 ## [0.332.0] - 2026-12-01
 
 ### Changed

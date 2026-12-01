@@ -3,6 +3,17 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.333.0] - 2026-12-01
+
+- **extractReceiverOrigins 分解（纯重构）**：receiver 来源提取器（55）
+  重组为提取 helper——`collectScopeBindings`（逐行绑定收集与类体属性
+  归属）、`resolvableRecord`/`pushOriginEntry`（生产者判定与去重写入）、
+  `emitScopeOrigins`/`emitClosureOrigins`（作用域记录的形参遮蔽与全文件
+  唯一性守卫、闭包捕获的唯一作用域名要求）。等价性经全量 A/B：AITester
+  （18.3MB 索引文档）与 skillspector（3.2MB）**完整索引逐字节一致**
+  ——receiverOrigins 影响调用归因，边/调用数组一致即覆盖全路径；1043
+  测试全绿。负担 1423→1390。
+
 ## [0.332.0] - 2026-12-01
 
 - **repowikiGenerateTool 分解（纯重构）**：生成工具的 runForLocale 闭包
