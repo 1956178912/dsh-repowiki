@@ -338,7 +338,8 @@ test('repowiki-context：无索引、空查询与无源码命中均如实降级'
   const originalRead = ctx.fs.readText
   ctx.fs.readText = async (filePath, options) => {
     const displayPath = String(filePath.displayPath ?? filePath)
-    if (/(?:^|\/)a\.ts$/.test(displayPath)) throw new Error('simulated source read failure')
+    // displayPath 是平台原生绝对路径（Windows 为反斜杠分隔），两种分隔符都要拦
+    if (/(?:^|[/\\])a\.ts$/.test(displayPath)) throw new Error('simulated source read failure')
     return originalRead(filePath, options)
   }
   const unreadable = await tool.execute({ query: 'value', includeDocs: false }, fakeExec)

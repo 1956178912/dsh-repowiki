@@ -41,7 +41,8 @@ test('repowiki-index execute：产出索引文件与统计', async () => {
   const value = await tool.execute({}, fakeExec)
 
   assert.equal(value.root, dir)
-  assert.ok(value.indexPath.endsWith('.dsh-repowiki/index.json'))
+  // indexPath 是平台原生分隔符路径（Windows 为反斜杠），断言前统一为 POSIX
+  assert.ok(value.indexPath.replace(/\\/g, '/').endsWith('.dsh-repowiki/index.json'))
   assert.equal(value.files, 1)
   assert.equal(value.symbols, 1)
   assert.equal(value.capped, false)
