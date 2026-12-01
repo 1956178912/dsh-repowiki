@@ -1599,6 +1599,149 @@ function resolveConstructorTarget({ site, binding, receiverScope, classPaths, fi
 }
 
 /**
+ * 导入别名把候选 widening 到原始定义名（`import { foo as bar }` 后调用
+ * `bar()` 的真实候选是 `foo` 的定义）。原地修改 candidates。
+ * @param {object[]} candidates - 候选数组（引用传递，原地追加）。
+ * @param {object|undefined} binding - 调用名的导入绑定（无 receiver 时查表所得）。
+ * @param {object} site - 调用点（需 name）。
+ * @param {Map<string, object[]>} definitions - 名称 → 定义条目表。
+ * @returns {void}
+ */
+function widenCandidatesByBinding(candidates, binding, site, definitions) {
+  if (!binding) return
+  for (const original of binding.names) {
+    if (original === site.name) continue
+    candidates.push(...(definitions.get(original) ?? []))
+  }
+}
+
+/**
+ * 候选池两级收窄：先按父类链（super.method/方法重写归属），再按导入绑定
+ * （receiver 经导入唯一解析到单文件时限定构造归因范围）。
+ * 任一级只要严格缩小才采用，避免把多候选误降为零候选。
+ * @param {object[]} pool - 当前候选池。
+ * @param {object} site - 调用点。
+ * @param {object} ctx - 解析上下文（inheritance/classPaths/importBindings/fileBindings）。
+ * @returns {object[]} 收窄后的候选池。
+ */
+function narrowCandidatePool(pool, site, ctx) {
+  if (pool.length > 1) {
+    const byParent = narrowByParent(pool, site, ctx.inheritance)
+    if (byParent.length > 0 && byParent.length < pool.length) pool = byParent
+  }
+  if (pool.length > 1 && ctx.importBindings.size > 0) {
+    const byImport = narrowByImports(pool, site, ctx.fileBindings, ctx.classPaths)
+    if (byImport.length > 0 && byImport.length < pool.length) pool = byImport
+  }
+  return pool
+}
+
+/**
+ * 构造归因（裸类名调用解析到唯一类符号）：仅在无函数/方法候选且具备
+ * receiver 模块限定证据时尝试。
+ * @param {object[]} candidates - 候选数组（非空则不尝试构造归因）。
+ * @param {object|null} receiverScope - receiver 的模块限定证据（null=无证据）。
+ * @param {object} site - 调用点。
+ * @param {object|undefined} binding - 调用名的导入绑定。
+ * @param {Map<string, Set<string>>} classPaths - 类名 → 定义文件路径集合。
+ * @param {object} file - 所属文件条目。
+ * @returns {{target:object}|{ambiguous:true}|null} 解析结果。
+ */
+function resolveCtorTarget(candidates, receiverScope, site, binding, classPaths, file) {
+  if (candidates.length > 0 || !receiverScope) return null
+  const ctor = resolveConstructorTarget({ site, binding, receiverScope, classPaths, file })
+  if (ctor?.target) return { target: ctor.target }
+  if (ctor?.ambiguous) return { ambiguous: true }
+  return null
+}
+
+/**
+ * 单个调用点的解析裁决：返回 `'external'`（已证不指向本仓库）、`'ambiguous'`
+ * （多候选无法唯一化）、`'unresolved'`（无候选且非已知外部 API）、或
+ * `{ status: 'call', call }`（已解析的调用边）。
+ * @param {object} site - 调用点（name/receiver/line/owner）。
+ * @param {object} file - 所属文件条目（path/lang）。
+ * @param {object} ctx - 解析上下文（definitions/knownNames/classNames/classPaths/
+ *   inheritance/importBindings/fileBindings/externalInfo/receiverOrigins）。
+ * @returns {{status:'call', call:object} | {status:'external'|'ambiguous'|'unresolved'}}
+ *   裁决结果。
+ */
+function resolveCallSite(site, file, ctx) {
+  const candidates = [...(ctx.definitions.get(site.name) ?? [])]
+  // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  const chainRoot = receiverChainRoot(site)
+  if (isExternalReceiverBinding(ctx.externalInfo, site, receiver, chainRoot)) {
+    return { status: 'external' }
+  }
+  // 赋值来源证明：receiver 在本作用域被赋为索引外的生产者
+  // （`_TOKEN_RE = re.compile(...)`、`loader = SourceFileLoader(...)`），
+  // 其方法/属性调用不可能指向本仓库定义，计入 external 而不建边
+  if (receiver) {
+    const fileOrigins = ctx.receiverOrigins.get(file.path)
+    const origin = receiverOriginFor(fileOrigins, site)
+    if (origin && originIsExternal(origin, {
+      lang: file.lang, knownNames: ctx.knownNames, classNames: ctx.classNames,
+      info: ctx.externalInfo, origins: fileOrigins, owner: origin.owner,
+    })) {
+      return { status: 'external' }
+    }
+  }
+  const binding = receiver ? undefined : ctx.fileBindings?.get(site.name)
+  // receiver 形态的模块限定证据：`from src.agents import executor as ex`
+  // 后的 `ex.ExecutorAgent()`——receiver 经导入绑定唯一解析到仓库文件时，
+  // 构造归因可以限定在该文件内；局部变量/外部库别名/多文件 barrel 一律
+  // 不给证据，保持未解析（不凭类名猜目标）
+  const receiverBinding = receiver && ctx.fileBindings ? ctx.fileBindings.get(receiver) : undefined
+  const receiverScope = !receiver
+    ? { paths: null }
+    : (receiverBinding && receiverBinding.paths.size === 1
+      ? { paths: /** @type {Set<string>} */ (receiverBinding.paths) } : null)
+  widenCandidatesByBinding(candidates, binding, site, ctx.definitions)
+  const local = candidates.filter(candidate => candidate.path === file.path)
+  // 本地定义优先；但 super.method() 必须跳过本类的同名定义，
+  // 从父类链解析，因此该情形直接用全局候选交给 narrowByParent
+  const isSuper = site.receiver === 'super'
+  let pool = (!isSuper && local.length > 0) ? local : candidates
+  pool = narrowCandidatePool(pool, site, ctx)
+  let target = pool.length === 1 ? pool[0] : null
+  if (!target) {
+    const ctor = resolveCtorTarget(candidates, receiverScope, site, binding, ctx.classPaths, file)
+    if (ctor?.ambiguous) return { status: 'ambiguous' }
+    if (ctor?.target) target = ctor.target
+  }
+  if (!target) {
+    if (candidates.length === 0) {
+      return isExternalCall(site, file.lang, ctx.knownNames)
+        ? { status: 'external' } : { status: 'unresolved' }
+    }
+    return { status: 'ambiguous' }
+  }
+  return {
+    status: 'call',
+    call: {
+      from: file.path,
+      fromSymbol: typeof site.owner === 'string' ? site.owner : null,
+      line: site.line,
+      to: target.path,
+      // 导入别名下调用名是本地绑定名，边仍指向定义文件的真实符号名
+      toSymbol: target.name ?? site.name,
+    },
+  }
+}
+
+/**
+ * 调用边按 from/line/to 排序（比较器闭包上移后不再计入主函数复杂度）。
+ * @param {object[]} calls - 调用边数组（引用传递，原地排序）。
+ * @returns {void}
+ */
+function sortCallEdges(calls) {
+  calls.sort((a, b) => (a.from === b.from ? 0 : a.from < b.from ? -1 : 1)
+    || (a.line ?? 0) - (b.line ?? 0)
+    || (a.to === b.to ? 0 : a.to < b.to ? -1 : 1))
+}
+
+/**
  * 把调用点解析到仓库内唯一定义，产出调用边。
  * 函数/方法调用解析到定义符号；没有任何函数/方法候选的裸类名调用解析到
  * 唯一类符号（构造边，toSymbol 为类名，语义是实例化该类）。
@@ -1629,91 +1772,26 @@ export function buildCallEdges(files, edges, diagnostics = null) {
   let truncated = false
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
-    const fileBindings = importBindings.get(file.path)
-    const externalInfo = externalImports.get(file.path)
+    const ctx = {
+      definitions, knownNames, classNames, classPaths, inheritance,
+      importBindings, fileBindings: importBindings.get(file.path),
+      externalInfo: externalImports.get(file.path), receiverOrigins,
+    }
     for (const site of file.callSites ?? []) {
-      const candidates = [...(definitions.get(site.name) ?? [])]
-      // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
-      const receiver = typeof site.receiver === 'string' ? site.receiver : ''
-      const chainRoot = receiverChainRoot(site)
-      if (isExternalReceiverBinding(externalInfo, site, receiver, chainRoot)) {
-        external += 1
-        continue
+      const resolved = resolveCallSite(site, file, ctx)
+      if (resolved.status === 'call') {
+        if (calls.length >= MAX_CALL_EDGES_TOTAL) { truncated = true; break }
+        calls.push(resolved.call)
+      } else if (resolved.status === 'external') external += 1
+      else if (resolved.status === 'ambiguous') ambiguous += 1
+      else {
+        unresolved += 1
+        recordUnresolved(diagnostics, file, site)
       }
-      // 赋值来源证明：receiver 在本作用域被赋为索引外的生产者
-      // （`_TOKEN_RE = re.compile(...)`、`loader = SourceFileLoader(...)`），
-      // 其方法/属性调用不可能指向本仓库定义，计入 external 而不建边
-      if (receiver) {
-        const fileOrigins = receiverOrigins.get(file.path)
-        const origin = receiverOriginFor(fileOrigins, site)
-        if (origin && originIsExternal(origin, {
-          lang: file.lang, knownNames, classNames, info: externalInfo,
-          origins: fileOrigins, owner: origin.owner,
-        })) {
-          external += 1
-          continue
-        }
-      }
-      const binding = receiver ? undefined : fileBindings?.get(site.name)
-      // receiver 形态的模块限定证据：`from src.agents import executor as ex`
-      // 后的 `ex.ExecutorAgent()`——receiver 经导入绑定唯一解析到仓库文件时，
-      // 构造归因可以限定在该文件内；局部变量/外部库别名/多文件 barrel 一律
-      // 不给证据，保持未解析（不凭类名猜目标）
-      const receiverBinding = receiver && fileBindings ? fileBindings.get(receiver) : undefined
-      const receiverScope = !receiver
-        ? { paths: null }
-        : (receiverBinding && receiverBinding.paths.size === 1
-          ? { paths: /** @type {Set<string>} */ (receiverBinding.paths) } : null)
-      if (binding) {
-        for (const original of binding.names) {
-          if (original === site.name) continue
-          candidates.push(...(definitions.get(original) ?? []))
-        }
-      }
-      const local = candidates.filter(candidate => candidate.path === file.path)
-      // 本地定义优先；但 super.method() 必须跳过本类的同名定义，
-      // 从父类链解析，因此该情形直接用全局候选交给 narrowByParent
-      const isSuper = site.receiver === 'super'
-      let pool = (!isSuper && local.length > 0) ? local : candidates
-      if (pool.length > 1) {
-        const byParent = narrowByParent(pool, site, inheritance)
-        if (byParent.length > 0 && byParent.length < pool.length) pool = byParent
-      }
-      if (pool.length > 1 && importBindings.size > 0) {
-        const byImport = narrowByImports(pool, site, fileBindings, classPaths)
-        if (byImport.length > 0 && byImport.length < pool.length) pool = byImport
-      }
-      let target = pool.length === 1 ? pool[0] : null
-      if (!target && candidates.length === 0 && receiverScope) {
-        const ctor = resolveConstructorTarget({ site, binding, receiverScope, classPaths, file })
-        if (ctor?.ambiguous) { ambiguous += 1; continue }
-        if (ctor?.target) target = ctor.target
-      }
-      if (!target) {
-        if (candidates.length === 0) {
-          if (isExternalCall(site, file.lang, knownNames)) external += 1
-          else {
-            unresolved += 1
-            recordUnresolved(diagnostics, file, site)
-          }
-        } else ambiguous += 1
-        continue
-      }
-      if (calls.length >= MAX_CALL_EDGES_TOTAL) { truncated = true; break }
-      calls.push({
-        from: file.path,
-        fromSymbol: typeof site.owner === 'string' ? site.owner : null,
-        line: site.line,
-        to: target.path,
-        // 导入别名下调用名是本地绑定名，边仍指向定义文件的真实符号名
-        toSymbol: target.name ?? site.name,
-      })
     }
     if (truncated) break
   }
-  calls.sort((a, b) => (a.from === b.from ? 0 : a.from < b.from ? -1 : 1)
-    || (a.line ?? 0) - (b.line ?? 0)
-    || (a.to === b.to ? 0 : a.to < b.to ? -1 : 1))
+  sortCallEdges(calls)
   return { calls, truncated, ambiguous, unresolved, external }
 }
 
