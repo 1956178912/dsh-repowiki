@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.330.0] - 2026-12-01
+
+### Changed
+
+- **repowikiImpactTool decomposition (pure refactor)**: the impact tool's
+  `execute` (47) and `render` (40) are regrouped around extracted helpers —
+  `collectSymbolUsages` (lexical usage scan: bounded importer files, unreadable
+  files reported, Dart same-library siblings), `collectCallBlast` (distinct
+  caller functions vs call sites), `collectImpactNotes` (hint notes in the
+  original if order), `renderSymbolScopeLines` and `renderArchitectureLines`
+  (text rendering segments). Equivalence is proven by full A/B differential
+  on AITester: both file scope (472 impacted / risk 70) and symbol scope
+  (60 impacted / callBlast 1 / hint) produce **byte-identical JSON output and
+  rendered text** against the previous implementation; all 1043 tests pass.
+  Complexity burden 1660 → 1554, max complexity 86 → 67.
+
 ## [0.329.0] - 2026-12-01
 
 ### Changed

@@ -3,6 +3,18 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.330.0] - 2026-12-01
+
+- **repowikiImpactTool 分解（纯重构）**：影响面工具的 execute（47）与
+  render（40）重组为提取 helper——`collectSymbolUsages`（词法使用点扫描：
+  有界导入方文件、不可读文件如实披露、Dart 同库兄弟文件单独限额）、
+  `collectCallBlast`（不同调用方函数 vs 调用点计数）、`collectImpactNotes`
+  （提示行保持原 if 顺序）、`renderSymbolScopeLines` 与
+  `renderArchitectureLines`（文本渲染分段）。等价性经全量 A/B：AITester
+  的文件级（472 受影响/风险 70）与符号级（60 受影响/callBlast 1/含 hint）
+  输出**JSON 与渲染文本逐字节一致**，1043 测试全绿。负担 1660→1554、
+  max 86→67。
+
 ## [0.329.0] - 2026-12-01
 
 - **repowikiStatusTool 分解（纯重构）**：状态工具 execute（79）重组为提取

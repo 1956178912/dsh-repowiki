@@ -92,6 +92,227 @@ function normalizeInputs(value) {
 }
 
 /**
+ * 收集符号级使用点：在直接具名导入方里按标识符边界定位出现行。这是词法
+ * 证据（可能命中字符串/行尾注释），不是解析后的调用点；读取有上限，
+ * 失败的文件单独披露，绝不把"没读到"当成"没使用"。Dart 同库文件
+ * （主库 + part）单独限额扫描，不占依赖方名额。
+ * @param {object} opts - { fs, root, index, symbolChanges }。
+ * @returns {Promise<object>} { usages, usagesScanned, usagesSkippedFiles,
+ *   usagesTruncated, usagesUnreadable }。
+ */
+async function collectSymbolUsages({ fs, root, index, symbolChanges }) {
+  /** @type {Array<{path:string, symbol:string, line:number, text:string}>} */
+  const usages = []
+  let usagesScanned = 0
+  let usagesSkippedFiles = 0
+  let usagesTruncated = false
+  /** @type {string[]} */
+  const usagesUnreadable = []
+  /** @type {Map<string, {symbols:Set<string>, importLines:Set<number>}>} */
+  const byFile = new Map()
+  for (const symbol of symbolChanges) {
+    for (const importer of usageImporters(index.edges ?? [], symbol, index.files ?? [])) {
+      let entry = byFile.get(importer.path)
+      if (!entry) {
+        entry = { symbols: new Set(), importLines: new Set() }
+        byFile.set(importer.path, entry)
+      }
+      entry.symbols.add(symbol.name)
+      for (const line of importer.importLines) entry.importLines.add(line)
+    }
+  }
+  /**
+   * 扫描一个候选文件里的若干符号并追加使用点。
+   * @param {string} path - 候选文件。
+   * @param {Iterable<string>} names - 待扫描符号名。
+   * @param {Set<number>} [skipLines] - 导入行（同库扫描无导入行）。
+   * @returns {Promise<boolean>} 是否成功读取。
+   */
+  const scanUsageFile = async (path, names, skipLines) => {
+    let source
+    try {
+      source = await fs.readText(await fs.resolve(path, { cwd: root }))
+    } catch {
+      // 读取失败：明确列为缺口，不静默当作零使用。
+      usagesUnreadable.push(path)
+      usagesSkippedFiles++
+      return false
+    }
+    for (const name of [...names].sort()) {
+      const remaining = MAX_USAGE_ENTRIES - usages.length
+      if (remaining <= 0) {
+        usagesTruncated = true
+        break
+      }
+      const found = findSymbolUsages(source, name, {
+        ...(skipLines ? { skipLines } : {}),
+        limit: Math.min(MAX_USAGES_PER_SYMBOL, remaining),
+      })
+      for (const site of found.usages) usages.push({ path, symbol: name, ...site })
+      if (found.truncated) usagesTruncated = true
+    }
+    return true
+  }
+  const selection = selectUsageFiles([...byFile.keys()].map(path => ({ path })))
+  usagesSkippedFiles += selection.skipped
+  for (const path of selection.scanned) {
+    const entry = byFile.get(path)
+    if (!entry) continue
+    if (await scanUsageFile(path, entry.symbols, entry.importLines)) usagesScanned++
+  }
+  const siblingsByPath = dartLibrarySiblings(index.edges ?? [])
+  /** @type {Map<string, Set<string>>} */
+  const libraryNames = new Map()
+  for (const symbol of symbolChanges) {
+    for (const path of siblingsByPath.get(symbol.path) ?? []) {
+      const names = libraryNames.get(path) ?? new Set()
+      names.add(symbol.name)
+      libraryNames.set(path, names)
+    }
+  }
+  const libraryPaths = [...libraryNames.keys()].sort()
+  if (libraryPaths.length > MAX_LIBRARY_FILES) usagesTruncated = true
+  for (const path of libraryPaths.slice(0, MAX_LIBRARY_FILES)) {
+    await scanUsageFile(path, libraryNames.get(path))
+  }
+  return { usages, usagesScanned, usagesSkippedFiles, usagesTruncated, usagesUnreadable }
+}
+
+/**
+ * 调用爆炸半径：有多少个不同函数在调用变更符号。模块顶层调用点不算
+ * "函数"但计入调用点；单个函数的多次调用不重复计调用方。
+ * @param {Array<object>} calls - 函数级调用边。
+ * @param {Array<{path:string, name:string}>} symbols - 已解析的变更符号。
+ * @returns {{callers:number, sites:number, samples:string[], truncated:boolean}} 半径。
+ */
+function collectCallBlast(calls, symbols) {
+  /** @type {Set<string>} */
+  const callerFunctions = new Set()
+  let callerSites = 0
+  let callerTruncated = false
+  for (const symbol of symbols) {
+    const edges = callersFor(calls, symbol.path, symbol.name)
+    callerSites += edges.length
+    // callersFor 每个符号有返回上限：命中上限即明细不完整（计数已封顶）
+    if (edges.length >= MAX_CALL_EDGES_PER_QUERY) callerTruncated = true
+    for (const edge of edges) {
+      if (edge.symbol) callerFunctions.add(`${edge.path}#${edge.symbol}`)
+    }
+  }
+  return {
+    callers: callerFunctions.size,
+    sites: callerSites,
+    samples: [...callerFunctions].sort().slice(0, 5),
+    truncated: callerTruncated,
+  }
+}
+
+/**
+ * 收集影响面输出的提示说明（截断/缺口/分层警告），与拆分前的逐条
+ * if 顺序一致（最终 join 成单条 hint）。
+ * @param {object} ctx2 - 各路结果片段（impact/cycles/docs/symbolChanges/usages/architecture/locale）。
+ * @returns {string[]} 提示行。
+ */
+function collectImpactNotes({
+  impact, cycleResult, docs, symbolChanges, usagesScanned,
+  usagesSkippedFiles, usagesUnreadable, usagesTruncated, symbolImpact,
+  requestedLocale, localeInfo, architecture,
+}) {
+  const notes = []
+  if (symbolChanges.unmatched.length > 0) notes.push(`No indexed definition matched: ${symbolChanges.unmatched.join(', ')}; these requests were not broadened to file scope.`)
+  if (usagesUnreadable.length > 0) notes.push(`Usage scan could not read: ${usagesUnreadable.join(', ')}; their usage sites are unknown, not absent.`)
+  if (usagesSkippedFiles > usagesUnreadable.length) notes.push(`Usage scan covered ${usagesScanned} importer file(s); the rest were skipped by the ${MAX_USAGE_FILES}-file cap.`)
+  if (usagesTruncated) notes.push(`Usage evidence is capped at ${MAX_USAGES_PER_SYMBOL} sites per symbol and ${MAX_USAGE_ENTRIES} in total.`)
+  if (impact.testsTruncated) notes.push('Affected test files are capped at 50; the list is incomplete but the impacted totals above remain exact.')
+  if (symbolImpact?.callImpactTruncated) notes.push(`Call evidence is capped at ${MAX_CALL_IMPACT_ENTRIES}; the listed call sites are a subset.`)
+  if (impact.truncated) notes.push(`Only the first ${impact.impacted.length} of ${impact.total} impacted files are listed; raise limit or lower depth for detail.`)
+  if (cycleResult.truncated) notes.push('More cycle groups touch the change than are listed; inspect repowiki-status cycles.')
+  if (docs.wikiTruncated) notes.push(`Only ${docs.wiki.length} wiki citation(s) are listed.`)
+  if (localeInfo.source === 'fallback') notes.push(`No ${requestedLocale} cards/wiki were found; docs are read from ${localeInfo.locale}.`)
+  if (architecture.crossLayerPairs.length > 0) {
+    notes.push(`The change crosses declared layers (${architecture.crossLayerPairs.map(pair => `${pair.from} → ${pair.to}`).join(', ')}); verify tests on both sides.`)
+  }
+  if (architecture.hotspotTotal > 0) {
+    notes.push(`${architecture.hotspotTotal} high-complexity function(s) live in the changed files; review them before editing.`)
+  }
+  return notes
+}
+
+/**
+ * 渲染 symbol 作用域专属的文本行（符号/调用证据/调用环/爆炸半径/使用点）。
+ * @param {object} value - execute 的输出。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function renderSymbolScopeLines(value, lines) {
+  if (value.scope !== 'symbol') return
+  lines.push(`Symbols: ${(value.symbolChanges ?? []).map(item => `${item.path}#${item.name}${item.line ? `:${item.line}` : ''}`).join('; ') || '(none resolved)'}`)
+  if ((value.unmatchedSymbols ?? []).length > 0) lines.push(`Unmatched symbols: ${value.unmatchedSymbols.join(', ')}`)
+  for (const ref of (value.symbolReferences ?? []).slice(0, 10)) {
+    lines.push(`- import evidence: ${ref.path}${ref.line ? `:${ref.line}` : ''} (${ref.symbols.join(', ')})`)
+  }
+  const callImpact = value.callImpact ?? []
+  for (const site of callImpact.slice(0, 8)) {
+    lines.push(`- call evidence: ${site.path}${site.line ? `:${site.line}` : ''} (${site.caller || 'module'} → ${site.symbol} in ${site.target})`)
+  }
+  if (callImpact.length > 8) lines.push(`… ${callImpact.length - 8} more call site(s) omitted`)
+  if (value.callImpactTruncated) lines.push(`… call evidence capped at ${MAX_CALL_IMPACT_ENTRIES}`)
+  for (const group of (value.callCycles ?? []).slice(0, 3)) {
+    // 代表回路超长时模块只给成员，不再硬凑一条读不完的路径
+    const route = group.path.length > 0
+      ? group.path.map(step => `${step.symbol}${step.path ? ` (${step.path})` : ''}`).join(' → ')
+      : group.members.map(step => `${step.symbol}${step.path ? ` (${step.path})` : ''}`).join(', ')
+    lines.push(`- call cycle (${group.size} function(s)): ${route}${group.path.length === 0 ? ' (route omitted: cycle larger than display cap)' : ''}`)
+  }
+  if ((value.callCyclesTotal ?? 0) > 3) lines.push(`… ${value.callCyclesTotal - 3} more call cycle(s) containing changed symbol(s)`)
+  const blast = value.callBlast
+  if (blast && blast.callers > 0) {
+    const samples = (blast.samples ?? []).slice(0, 3).join(', ')
+    const atLeast = blast.truncated ? '≥' : ''
+    lines.push(`- call blast radius: ${atLeast}${blast.callers} caller function(s) across ${atLeast}${blast.sites} call site(s)${samples ? ` — e.g. ${samples}` : ''}${blast.callers >= (value.callBlastThreshold ?? 5) ? ' (shared contract)' : ''}${blast.truncated ? ' (capped per symbol)' : ''}`)
+  }
+  const usages = value.usages ?? []
+  if (usages.length > 0) {
+    lines.push('Usage evidence (lexical occurrences, not resolved call sites):')
+    for (const site of usages.slice(0, 8)) {
+      lines.push(`- ${site.path}:${site.line} (${site.symbol}) — ${site.text}`)
+    }
+    if (usages.length > 8) lines.push(`… ${usages.length - 8} more usage site(s) omitted`)
+  } else if ((value.usagesScanned ?? 0) > 0) {
+    lines.push('Usage evidence: no lexical occurrence in the scanned importer files.')
+  }
+  if ((value.usagesUnreadable ?? []).length > 0) {
+    lines.push(`Unreadable for usage scan: ${value.usagesUnreadable.join(', ')} (usage unknown, not absent)`)
+  }
+}
+
+/**
+ * 渲染架构上下文文本行（声明层/受影响层分布/跨层边/热点函数）。
+ * @param {{declaredLayers:Array, changedLayers:Array, impactedLayers:Array,
+ *   crossLayerPairs:Array, hotspots:Array, hotspotTotal:number}} arch - architecture 输出。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function renderArchitectureLines(arch, lines) {
+  const parts = []
+  if (arch.declaredLayers.length > 0) {
+    parts.push(`layers ${arch.declaredLayers.map(layer => `${layer.name} (${layer.files})`).join(', ')}`)
+  }
+  if (arch.changedLayers.length > 0) parts.push(`changed ${arch.changedLayers.join(', ')}`)
+  if (arch.impactedLayers.length > 0) {
+    parts.push(`impacted ${arch.impactedLayers.map(layer => `${layer.layer} (${layer.files})`).join(', ')}`)
+  }
+  if (arch.crossLayerPairs.length > 0) {
+    parts.push(`cross-layer ${arch.crossLayerPairs.map(pair => `${pair.from} → ${pair.to} (${pair.count})`).join(', ')}`)
+  }
+  if (arch.hotspotTotal > 0) {
+    const example = arch.hotspots[0]
+    parts.push(`hotspots ${arch.hotspotTotal}${example ? ` — e.g. ${example.path}#${example.name} (${example.complexity})` : ''}`)
+  }
+  if (parts.length > 0) lines.push(`Architecture: ${parts.join('; ')}`)
+}
+
+/**
  * 构造 repowiki-impact 工具定义。
  * @param {PluginContext} ctx - 插件上下文（提供 ctx.fs）。
  * @returns {object} ToolDefinition。
@@ -488,46 +709,7 @@ export function repowikiImpactTool(ctx) {
           `Impact for ${value.changed.length} changed file(s) in ${value.root}${value.scope === 'symbol' ? ' [symbol scope]' : ''}${value.localeSource === 'fallback' ? ` (docs locale ${value.locale}, fallback from ${value.localeRequested})` : ''}`,
           `Changed: ${value.changed.map(item => `${item.path} (${item.lang || 'unknown'}, ${item.symbols} symbols)`).join('; ')}`,
         ]
-        if (value.scope === 'symbol') {
-          lines.push(`Symbols: ${(value.symbolChanges ?? []).map(item => `${item.path}#${item.name}${item.line ? `:${item.line}` : ''}`).join('; ') || '(none resolved)'}`)
-          if ((value.unmatchedSymbols ?? []).length > 0) lines.push(`Unmatched symbols: ${value.unmatchedSymbols.join(', ')}`)
-          for (const ref of (value.symbolReferences ?? []).slice(0, 10)) {
-            lines.push(`- import evidence: ${ref.path}${ref.line ? `:${ref.line}` : ''} (${ref.symbols.join(', ')})`)
-          }
-          const callImpact = value.callImpact ?? []
-          for (const site of callImpact.slice(0, 8)) {
-            lines.push(`- call evidence: ${site.path}${site.line ? `:${site.line}` : ''} (${site.caller || 'module'} → ${site.symbol} in ${site.target})`)
-          }
-          if (callImpact.length > 8) lines.push(`… ${callImpact.length - 8} more call site(s) omitted`)
-          if (value.callImpactTruncated) lines.push(`… call evidence capped at ${MAX_CALL_IMPACT_ENTRIES}`)
-          for (const group of (value.callCycles ?? []).slice(0, 3)) {
-            // 代表回路超长时模块只给成员，不再硬凑一条读不完的路径
-            const route = group.path.length > 0
-              ? group.path.map(step => `${step.symbol}${step.path ? ` (${step.path})` : ''}`).join(' → ')
-              : group.members.map(step => `${step.symbol}${step.path ? ` (${step.path})` : ''}`).join(', ')
-            lines.push(`- call cycle (${group.size} function(s)): ${route}${group.path.length === 0 ? ' (route omitted: cycle larger than display cap)' : ''}`)
-          }
-          if ((value.callCyclesTotal ?? 0) > 3) lines.push(`… ${value.callCyclesTotal - 3} more call cycle(s) containing changed symbol(s)`)
-          const blast = value.callBlast
-          if (blast && blast.callers > 0) {
-            const samples = (blast.samples ?? []).slice(0, 3).join(', ')
-            const atLeast = blast.truncated ? '≥' : ''
-            lines.push(`- call blast radius: ${atLeast}${blast.callers} caller function(s) across ${atLeast}${blast.sites} call site(s)${samples ? ` — e.g. ${samples}` : ''}${blast.callers >= (value.callBlastThreshold ?? 5) ? ' (shared contract)' : ''}${blast.truncated ? ' (capped per symbol)' : ''}`)
-          }
-          const usages = value.usages ?? []
-          if (usages.length > 0) {
-            lines.push('Usage evidence (lexical occurrences, not resolved call sites):')
-            for (const site of usages.slice(0, 8)) {
-              lines.push(`- ${site.path}:${site.line} (${site.symbol}) — ${site.text}`)
-            }
-            if (usages.length > 8) lines.push(`… ${usages.length - 8} more usage site(s) omitted`)
-          } else if ((value.usagesScanned ?? 0) > 0) {
-            lines.push('Usage evidence: no lexical occurrence in the scanned importer files.')
-          }
-          if ((value.usagesUnreadable ?? []).length > 0) {
-            lines.push(`Unreadable for usage scan: ${value.usagesUnreadable.join(', ')} (usage unknown, not absent)`)
-          }
-        }
+        renderSymbolScopeLines(value, lines)
         if (value.unmatched.length > 0) lines.push(`Unmatched: ${value.unmatched.join(', ')}`)
         for (const item of value.ambiguous ?? []) lines.push(`Ambiguous: ${item.query} → ${item.candidates.join(' | ')}`)
         const transitive = Math.max(0, value.impactedTotal - value.impactedDirect)
@@ -556,25 +738,7 @@ export function repowikiImpactTool(ctx) {
         if (value.hubs.length > 0) {
           lines.push(`Fan-in: ${value.hubs.map(hub => `${hub.path} (${hub.dependents})`).join('; ')}`)
         }
-        if (value.architecture) {
-          const arch = value.architecture
-          const parts = []
-          if (arch.declaredLayers.length > 0) {
-            parts.push(`layers ${arch.declaredLayers.map(layer => `${layer.name} (${layer.files})`).join(', ')}`)
-          }
-          if (arch.changedLayers.length > 0) parts.push(`changed ${arch.changedLayers.join(', ')}`)
-          if (arch.impactedLayers.length > 0) {
-            parts.push(`impacted ${arch.impactedLayers.map(layer => `${layer.layer} (${layer.files})`).join(', ')}`)
-          }
-          if (arch.crossLayerPairs.length > 0) {
-            parts.push(`cross-layer ${arch.crossLayerPairs.map(pair => `${pair.from} → ${pair.to} (${pair.count})`).join(', ')}`)
-          }
-          if (arch.hotspotTotal > 0) {
-            const example = arch.hotspots[0]
-            parts.push(`hotspots ${arch.hotspotTotal}${example ? ` — e.g. ${example.path}#${example.name} (${example.complexity})` : ''}`)
-          }
-          if (parts.length > 0) lines.push(`Architecture: ${parts.join('; ')}`)
-        }
+        if (value.architecture) renderArchitectureLines(value.architecture, lines)
         const cardPart = value.cards.length > 0
           ? `${value.cards.length} card(s)${value.cards.some(card => card.stale) ? `, ${value.cards.filter(card => card.stale).length} stale` : ''}`
           : 'no cards'
@@ -691,84 +855,12 @@ export function repowikiImpactTool(ctx) {
       // 证据（可能命中字符串/行尾注释），不是解析后的调用点；读取有上限，
       // 失败的文件单独披露，绝不把"没读到"当成"没使用"。
       const includeUsages = scope === 'symbol' && args.includeUsages !== false
-      /** @type {Array<{path:string, symbol:string, line:number, text:string}>} */
-      const usages = []
-      let usagesScanned = 0
-      let usagesSkippedFiles = 0
-      let usagesTruncated = false
-      /** @type {string[]} */
-      const usagesUnreadable = []
-      if (includeUsages && symbolChanges.resolved.length > 0) {
-        /** @type {Map<string, {symbols:Set<string>, importLines:Set<number>}>} */
-        const byFile = new Map()
-        for (const symbol of symbolChanges.resolved) {
-          for (const importer of usageImporters(index.edges ?? [], symbol, index.files ?? [])) {
-            let entry = byFile.get(importer.path)
-            if (!entry) {
-              entry = { symbols: new Set(), importLines: new Set() }
-              byFile.set(importer.path, entry)
-            }
-            entry.symbols.add(symbol.name)
-            for (const line of importer.importLines) entry.importLines.add(line)
-          }
-        }
-        /**
-         * 扫描一个候选文件里的若干符号并追加使用点。
-         * @param {string} path - 候选文件。
-         * @param {Iterable<string>} names - 待扫描符号名。
-         * @param {Set<number>} [skipLines] - 导入行（同库扫描无导入行）。
-         * @returns {Promise<boolean>} 是否成功读取。
-         */
-        const scanUsageFile = async (path, names, skipLines) => {
-          let source
-          try {
-            source = await fs.readText(await fs.resolve(path, { cwd: root }))
-          } catch {
-            // 读取失败：明确列为缺口，不静默当作零使用。
-            usagesUnreadable.push(path)
-            usagesSkippedFiles++
-            return false
-          }
-          for (const name of [...names].sort()) {
-            const remaining = MAX_USAGE_ENTRIES - usages.length
-            if (remaining <= 0) {
-              usagesTruncated = true
-              break
-            }
-            const found = findSymbolUsages(source, name, {
-              ...(skipLines ? { skipLines } : {}),
-              limit: Math.min(MAX_USAGES_PER_SYMBOL, remaining),
-            })
-            for (const site of found.usages) usages.push({ path, symbol: name, ...site })
-            if (found.truncated) usagesTruncated = true
-          }
-          return true
-        }
-        const selection = selectUsageFiles([...byFile.keys()].map(path => ({ path })))
-        usagesSkippedFiles += selection.skipped
-        for (const path of selection.scanned) {
-          const entry = byFile.get(path)
-          if (!entry) continue
-          if (await scanUsageFile(path, entry.symbols, entry.importLines)) usagesScanned++
-        }
-        // Dart 同库文件（主库 + part）：组内可直接使用彼此符号且没有 import
-        // 边；单独限额扫描，不占依赖方名额，也不计入 importer 文件计数。
-        const siblingsByPath = dartLibrarySiblings(index.edges ?? [])
-        /** @type {Map<string, Set<string>>} */
-        const libraryNames = new Map()
-        for (const symbol of symbolChanges.resolved) {
-          for (const path of siblingsByPath.get(symbol.path) ?? []) {
-            const names = libraryNames.get(path) ?? new Set()
-            names.add(symbol.name)
-            libraryNames.set(path, names)
-          }
-        }
-        const libraryPaths = [...libraryNames.keys()].sort()
-        if (libraryPaths.length > MAX_LIBRARY_FILES) usagesTruncated = true
-        for (const path of libraryPaths.slice(0, MAX_LIBRARY_FILES)) {
-          await scanUsageFile(path, libraryNames.get(path))
-        }
-      }
+      const usageScan = includeUsages && symbolChanges.resolved.length > 0
+        ? await collectSymbolUsages({ fs, root, index, symbolChanges: symbolChanges.resolved })
+        : { usages: [], usagesScanned: 0, usagesSkippedFiles: 0, usagesTruncated: false, usagesUnreadable: [] }
+      const {
+        usages, usagesScanned, usagesSkippedFiles, usagesTruncated, usagesUnreadable,
+      } = usageScan
       const cycleResult = cyclesForChanged(index.edges ?? [], match.matched, {
         limit: MAX_IMPACT_CYCLES, filesPerCycle: MAX_IMPACT_CYCLE_FILES,
       })
@@ -777,29 +869,9 @@ export function repowikiImpactTool(ctx) {
       const callCycles = scope === 'symbol' && includeCallGraph
         ? callCyclesContaining(index.calls ?? [], symbolChanges.resolved)
         : { groups: [], total: 0, truncated: false }
-      // 调用爆炸半径：有多少个不同的函数在调用变更符号。模块顶层调用点
-      // 不算"函数"，但计入调用点；单个函数的多次调用不重复计调用方。
-      /** @type {Set<string>} */
-      const callerFunctions = new Set()
-      let callerSites = 0
-      let callerTruncated = false
-      if (scope === 'symbol' && includeCallGraph) {
-        for (const symbol of symbolChanges.resolved) {
-          const edges = callersFor(index.calls ?? [], symbol.path, symbol.name)
-          callerSites += edges.length
-          // callersFor 每个符号有返回上限：命中上限即明细不完整（计数已封顶）
-          if (edges.length >= MAX_CALL_EDGES_PER_QUERY) callerTruncated = true
-          for (const edge of edges) {
-            if (edge.symbol) callerFunctions.add(`${edge.path}#${edge.symbol}`)
-          }
-        }
-      }
-      const callBlast = {
-        callers: callerFunctions.size,
-        sites: callerSites,
-        samples: [...callerFunctions].sort().slice(0, 5),
-        truncated: callerTruncated,
-      }
+      const callBlast = scope === 'symbol' && includeCallGraph
+        ? collectCallBlast(index.calls ?? [], symbolChanges.resolved)
+        : { callers: 0, sites: 0, samples: [], truncated: false }
       // 影响面落点：受影响的依赖方里是否只有测试文件
       const confinement = classifyImpactConfinement(impact.impacted.map(item => item.path))
       const risk = assessRisk({
@@ -839,23 +911,11 @@ export function repowikiImpactTool(ctx) {
       })
       const recommendations = recommendationsFor({ impact, cycles: cycleResult, hubs, docs, tests: impact.tests })
 
-      const notes = []
-      if (symbolChanges.unmatched.length > 0) notes.push(`No indexed definition matched: ${symbolChanges.unmatched.join(', ')}; these requests were not broadened to file scope.`)
-      if (usagesUnreadable.length > 0) notes.push(`Usage scan could not read: ${usagesUnreadable.join(', ')}; their usage sites are unknown, not absent.`)
-      if (usagesSkippedFiles > usagesUnreadable.length) notes.push(`Usage scan covered ${usagesScanned} importer file(s); the rest were skipped by the ${MAX_USAGE_FILES}-file cap.`)
-      if (usagesTruncated) notes.push(`Usage evidence is capped at ${MAX_USAGES_PER_SYMBOL} sites per symbol and ${MAX_USAGE_ENTRIES} in total.`)
-      if (impact.testsTruncated) notes.push('Affected test files are capped at 50; the list is incomplete but the impacted totals above remain exact.')
-      if (symbolImpact?.callImpactTruncated) notes.push(`Call evidence is capped at ${MAX_CALL_IMPACT_ENTRIES}; the listed call sites are a subset.`)
-      if (impact.truncated) notes.push(`Only the first ${impact.impacted.length} of ${impact.total} impacted files are listed; raise limit or lower depth for detail.`)
-      if (cycleResult.truncated) notes.push('More cycle groups touch the change than are listed; inspect repowiki-status cycles.')
-      if (docs.wikiTruncated) notes.push(`Only ${docs.wiki.length} wiki citation(s) are listed.`)
-      if (localeInfo.source === 'fallback') notes.push(`No ${requestedLocale} cards/wiki were found; docs are read from ${localeInfo.locale}.`)
-      if (architecture.crossLayerPairs.length > 0) {
-        notes.push(`The change crosses declared layers (${architecture.crossLayerPairs.map(pair => `${pair.from} → ${pair.to}`).join(', ')}); verify tests on both sides.`)
-      }
-      if (architecture.hotspotTotal > 0) {
-        notes.push(`${architecture.hotspotTotal} high-complexity function(s) live in the changed files; review them before editing.`)
-      }
+      const notes = collectImpactNotes({
+        impact, cycleResult, docs, symbolChanges, usagesScanned,
+        usagesSkippedFiles, usagesUnreadable, usagesTruncated, symbolImpact,
+        requestedLocale, localeInfo, architecture,
+      })
 
       return {
         indexed: true,
