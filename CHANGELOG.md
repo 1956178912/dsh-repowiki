@@ -5,6 +5,26 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.336.0] - 2026-12-01
+
+### Changed
+
+- **useRepoWikiDerived decomposition (pure refactor)**: the derived-data hook
+  (53 estimated complexity) is regrouped so each `useMemo` keeps only its
+  dependency shell while the bodies move to eight extracted factory-scope
+  pure functions — `buildCardRows` (row shape with symbol text, cycle badges,
+  card join), `staleCardSet` (sourceDigest drift), `filterCardRows` +
+  `sortCardRows` (state/language/tag filters, token scoring, score-then-
+  title/updated/path ordering), `topTagsFrom`, `groupRowsByModule` (root-
+  first module grouping), `languageDistributionFrom` (index stats with file-
+  row fallback) and `baselineDriftFor` (SCC cycle signature diff against the
+  archived baseline). All `useMemo` dependency arrays are unchanged.
+  Equivalence is proven by the page-level UI A/B differential: twelve states
+  (overview, ready, search, stale filter, detail open, Escape close, wiki
+  tab / page / back, memory tab / entry, overview mode) snapshot the whole
+  rendered tree plus texts — **byte-identical** between HEAD and the
+  refactor; all 1043 tests pass. Complexity burden 1333 → 1294, max 54 → 53.
+
 ## [0.335.0] - 2026-12-01
 
 ### Changed

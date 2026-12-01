@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.336.0] - 2026-12-01
+
+- **useRepoWikiDerived 分解（纯重构）**：派生数据 hook（复杂度 53）重组——
+  每个 `useMemo` 只留依赖外壳，memo 体移入八个工厂作用域纯函数：
+  `buildCardRows`（行形状：符号检索文本、循环徽章、卡片拼接）、
+  `staleCardSet`（sourceDigest 漂移）、`filterCardRows` + `sortCardRows`
+  （状态/语言/标签过滤、词元评分、分数→标题/更新/路径排序）、
+  `topTagsFrom`、`groupRowsByModule`（根目录最前的模块分组）、
+  `languageDistributionFrom`（索引 stats 优先、文件行回退）、
+  `baselineDriftFor`（SCC 循环签名与存档基线比对）。所有 useMemo 依赖
+  数组不变。等价性经页面级 A/B：12 状态整树快照与 HEAD **逐字节一致**；
+  1043 测试全绿。负担 1333→1294、max 54→53。
+
 ## [0.335.0] - 2026-12-01
 
 - **RepoWikiPage 分解（纯重构）**：主页面组件（复杂度 64，529 行）重组为

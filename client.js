@@ -1994,10 +1994,197 @@ window.__ModuleLoader__.load({
       return { overviewRows, overviewStatus, setOverviewRows, setOverviewStatus }
     }
 
+    /* ── 派生视图数据纯函数（v0.335 自 useRepoWikiDerived 的 memo 体拆出） ── */
+
+    /**
+     * 卡片行：每个索引文件一行，携带模块归属、符号数与可检索文本
+     * （符号名拼接 + 卡片正文小写副本）、循环成员信息与卡片本身。
+     * @param {object|null} index - 索引（旧索引无 module 字段时按路径推导）。
+     * @param {Map<string, object>} cardByPath - path → 卡片。
+     * @returns {Array<object>} 卡片行数组。
+     */
+    function buildCardRows(index, cardByPath) {
+      // 文件级循环成员（SCC）：卡片行显示 ⟲ 徽章，点开详情可看双向边
+      const cycleInfos = cycleInfoFor(index)
+      return (index?.files ?? []).map((f) => ({
+        path: f.path,
+        // 模块归属：新索引带 module 字段，旧索引按路径推导（深度 2）
+        module: typeof f.module === 'string' && f.module ? f.module : moduleFromPath(f.path),
+        lang: f.lang,
+        symbols: Array.isArray(f.symbols) ? f.symbols.length : 0,
+        // 符号名拼成可检索文本：面板可按符号名定位文件（无需先有卡片）
+        symbolText: (Array.isArray(f.symbols) ? f.symbols : [])
+          .map(s => (typeof s?.name === 'string' ? s.name : ''))
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase(),
+        // 卡片正文预算小写副本：全文检索不重复 toLowerCase（正文可达数 KB）
+        bodyText: String(cardByPath.get(f.path)?.body ?? '').toLowerCase(),
+        cycleSize: cycleInfos.get(f.path)?.size ?? 0,
+        cycleSample: cycleInfos.get(f.path)?.sample ?? [],
+        card: cardByPath.get(f.path) || null,
+      }))
+    }
+
+    /**
+     * 待更新卡片：卡片记录的 sourceDigest 与索引 digest 不一致（切片 3 更新检测）。
+     * @param {object|null} index - 索引（提供 digest）。
+     * @param {Array<object>} cards - 卡片列表。
+     * @returns {Set<string>} 待更新卡片 path 集合。
+     */
+    function staleCardSet(index, cards) {
+      const digestByPath = new Map((index?.files ?? []).map(f => [f.path, f.digest]))
+      const stale = new Set()
+      for (const card of cards) {
+        const digest = digestByPath.get(card.path)
+        if (digest !== undefined && digest !== card.sourceDigest) stale.add(card.path)
+      }
+      return stale
+    }
+
+    /**
+     * 过滤卡片行：按生成状态/语言/标签筛 + 词元评分命中，未启用词元时计 0 分。
+     * @param {Array<object>} rows - 卡片行（buildCardRows 输出）。
+     * @param {object} opts - { deferredQuery, filter, tagFilter, langFilter, staleSet, sortBy }。
+     * @returns {Array<object>} 过滤并排序后的卡片行数组。
+     */
+    function filterCardRows(rows, { deferredQuery, filter, tagFilter, langFilter, staleSet, sortBy }) {
+      const q = deferredQuery.trim()
+      const tokens = tokenizeClient(q)
+      const matched = []
+      for (const row of rows) {
+        if (filter === 'generated' && !row.card) continue
+        if (filter === 'pending' && row.card) continue
+        if (filter === 'stale' && !(row.card && staleSet.has(row.path))) continue
+        if (langFilter && row.lang !== langFilter) continue
+        if (tagFilter && !(row.card?.tags ?? []).includes(tagFilter)) continue
+        if (tokens.length > 0) {
+          const score = scoreCard(row, tokens)
+          if (score <= 0) continue
+          matched.push([row, score])
+        } else {
+          matched.push([row, 0])
+        }
+      }
+      return sortCardRows(matched, { tokens, sortBy })
+    }
+
+    /**
+     * 排序过滤结果：词元命中优先按分数降序，其次按标题/更新时间/路径。
+     * @param {Array<Array>} matched - [row, score] 配对列表（原地排序）。
+     * @param {object} opts - { tokens, sortBy }。
+     * @returns {Array<object>} 排序后的卡片行数组。
+     */
+    function sortCardRows(matched, { tokens, sortBy }) {
+      matched.sort((a, b) => {
+        if (tokens.length > 0 && b[1] !== a[1]) return b[1] - a[1]
+        if (sortBy === 'title') {
+          return (a[0].card?.title ?? a[0].path).localeCompare(b[0].card?.title ?? b[0].path)
+        }
+        if (sortBy === 'updated') {
+          return (b[0].card?.generatedAt ?? '').localeCompare(a[0].card?.generatedAt ?? '')
+        }
+        return a[0].path.localeCompare(b[0].path)
+      })
+      return matched.map(([row]) => row)
+    }
+
+    /**
+     * 热门标签（按卡片数降序、字典序打破平局，取前 12）。
+     * @param {Array<object>} cards - 卡片列表。
+     * @returns {Array<string>} 标签数组。
+     */
+    function topTagsFrom(cards) {
+      const counts = new Map()
+      for (const card of cards) {
+        for (const tag of card.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+      return [...counts.entries()]
+        .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+        .slice(0, 12)
+        .map(([tag]) => tag)
+    }
+
+    /**
+     * 按模块分组的过滤结果（分组开关开启时使用；根目录最前）。
+     * @param {Array<object>} visible - 当前可见的卡片行。
+     * @returns {Array<Array>} [module, rows] 配对数组。
+     */
+    function groupRowsByModule(visible) {
+      const byModule = new Map()
+      for (const row of visible) {
+        const key = row.module || '.'
+        if (!byModule.has(key)) byModule.set(key, [])
+        byModule.get(key).push(row)
+      }
+      return [...byModule.entries()].sort((a, b) => {
+        if (a[0] === '.') return -1
+        if (b[0] === '.') return 1
+        return a[0].localeCompare(b[0])
+      })
+    }
+
+    /**
+     * 语言分布（按文件数降序）：优先索引 stats.languages，旧索引回退到文件行推导。
+     * @param {object|null} index - 索引。
+     * @param {Array<object>} rows - 卡片行（回退口径的数据源）。
+     * @returns {Array<Array>} [lang, count] 配对数组。
+     */
+    function languageDistributionFrom(index, rows) {
+      const counts = index?.stats?.languages
+      let entries
+      if (counts && typeof counts === 'object') {
+        entries = Object.entries(counts).filter(([, n]) => typeof n === 'number' && n > 0)
+      } else {
+        const fallback = new Map()
+        for (const row of rows) {
+          if (typeof row.lang !== 'string' || row.lang === '') continue
+          fallback.set(row.lang, (fallback.get(row.lang) ?? 0) + 1)
+        }
+        entries = [...fallback.entries()]
+      }
+      return entries.sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+    }
+
+    /**
+     * 架构基线漂移：当前 SCC 循环组与 arch-baseline.json 的循环签名对比。
+     * 基线只记录循环组身份、上限与架构分；面板不重算重复块/复杂度。
+     * @param {object|null} archBaseline - 基线 JSON（无则返回 null）。
+     * @param {object|null} index - 索引。
+     * @returns {object|null} 漂移摘要（新增/解决循环组、样本、架构分、上限）。
+     */
+    function baselineDriftFor(archBaseline, index) {
+      if (!archBaseline || !Array.isArray(archBaseline.cycles)) return null
+      const current = cycleGroupsFor(index)
+      const currentKeys = new Set(current.map(group => group.join('\u0000')))
+      const baselineGroups = archBaseline.cycles
+        .filter(group => Array.isArray(group) && group.length > 1)
+        .map(group => [...group].sort())
+      const baselineKeys = new Set(baselineGroups.map(group => group.join('\u0000')))
+      const added = current.filter(group => !baselineKeys.has(group.join('\u0000')))
+      const resolved = baselineGroups.filter(group => !currentKeys.has(group.join('\u0000')))
+      const ceilings = archBaseline.ceilings
+        && Number.isFinite(archBaseline.ceilings.duplicateBlocks)
+        && Number.isFinite(archBaseline.ceilings.highComplexity)
+        && Number.isFinite(archBaseline.ceilings.maxComplexity)
+        ? archBaseline.ceilings
+        : null
+      return {
+        newCycles: added.length,
+        resolvedCycles: resolved.length,
+        sample: added.slice(0, 2).map(group =>
+          group.slice(0, 3).join(' ↔ ') + (group.length > 3 ? ` (+${group.length - 3})` : '')),
+        score: Number.isFinite(archBaseline.architectureScore) ? archBaseline.architectureScore : null,
+        ceilings,
+      }
+    }
+
     /**
      * 派生视图数据 hook：由 index/cards/wikis 与 UI 筛选/排序/分组状态派生
      * 卡片行、过滤结果、标签/语言选项、高低风险入口、基线漂移与详情反查。
-     * 纯派生（无副作用），便于页面聚焦渲染。
+     * 纯派生（无副作用），便于页面聚焦渲染。memo 体（v0.335）拆为工厂作用域
+     * 纯函数：buildCardRows / staleCardSet / filterCardRows / topTagsFrom /
+     * groupRowsByModule / languageDistributionFrom / baselineDriftFor。
      * @param {object} opts - 派生输入（index、cards、wikis、deferredQuery、filter、
      *   tagFilter、langFilter、sortBy、group、visibleCount、archBaseline、detail、importDepth）。
      * @returns {object} 派生结果集（rows/staleSet/filtered/visible/grouped/topTags/
@@ -2011,79 +2198,15 @@ window.__ModuleLoader__.load({
     }) {
       /* 派生视图数据 */
       const cardByPath = useMemo(() => new Map(cards.map(c => [c.path, c])), [cards])
-      const rows = useMemo(() => {
-        // 文件级循环成员（SCC）：卡片行显示 ⟲ 徽章，点开详情可看双向边
-        const cycleInfos = cycleInfoFor(index)
-        return (index?.files ?? []).map((f) => ({
-          path: f.path,
-          // 模块归属：新索引带 module 字段，旧索引按路径推导（深度 2）
-          module: typeof f.module === 'string' && f.module ? f.module : moduleFromPath(f.path),
-          lang: f.lang,
-          symbols: Array.isArray(f.symbols) ? f.symbols.length : 0,
-          // 符号名拼成可检索文本：面板可按符号名定位文件（无需先有卡片）
-          symbolText: (Array.isArray(f.symbols) ? f.symbols : [])
-            .map(s => (typeof s?.name === 'string' ? s.name : ''))
-            .filter(Boolean)
-            .join(' ')
-            .toLowerCase(),
-          // 卡片正文预算小写副本：全文检索不重复 toLowerCase（正文可达数 KB）
-          bodyText: String(cardByPath.get(f.path)?.body ?? '').toLowerCase(),
-          cycleSize: cycleInfos.get(f.path)?.size ?? 0,
-          cycleSample: cycleInfos.get(f.path)?.sample ?? [],
-          card: cardByPath.get(f.path) || null,
-        }))
-      }, [index, cardByPath])
+      const rows = useMemo(() => buildCardRows(index, cardByPath), [index, cardByPath])
       /** 待更新卡片：卡片记录的 sourceDigest 与索引 digest 不一致（切片 3 更新检测） */
-      const staleSet = useMemo(() => {
-        const digestByPath = new Map((index?.files ?? []).map(f => [f.path, f.digest]))
-        const stale = new Set()
-        for (const card of cards) {
-          const digest = digestByPath.get(card.path)
-          if (digest !== undefined && digest !== card.sourceDigest) stale.add(card.path)
-        }
-        return stale
-      }, [index, cards])
-      const filtered = useMemo(() => {
-        const q = deferredQuery.trim()
-        const tokens = tokenizeClient(q)
-        const matched = []
-        for (const row of rows) {
-          if (filter === 'generated' && !row.card) continue
-          if (filter === 'pending' && row.card) continue
-          if (filter === 'stale' && !(row.card && staleSet.has(row.path))) continue
-          if (langFilter && row.lang !== langFilter) continue
-          if (tagFilter && !(row.card?.tags ?? []).includes(tagFilter)) continue
-          if (tokens.length > 0) {
-            const score = scoreCard(row, tokens)
-            if (score <= 0) continue
-            matched.push([row, score])
-          } else {
-            matched.push([row, 0])
-          }
-        }
-        matched.sort((a, b) => {
-          if (tokens.length > 0 && b[1] !== a[1]) return b[1] - a[1]
-          if (sortBy === 'title') {
-            return (a[0].card?.title ?? a[0].path).localeCompare(b[0].card?.title ?? b[0].path)
-          }
-          if (sortBy === 'updated') {
-            return (b[0].card?.generatedAt ?? '').localeCompare(a[0].card?.generatedAt ?? '')
-          }
-          return a[0].path.localeCompare(b[0].path)
-        })
-        return matched.map(([row]) => row)
-      }, [rows, filter, deferredQuery, tagFilter, langFilter, sortBy, staleSet])
+      const staleSet = useMemo(() => staleCardSet(index, cards), [index, cards])
+      const filtered = useMemo(
+        () => filterCardRows(rows, { deferredQuery, filter, tagFilter, langFilter, staleSet, sortBy }),
+        [rows, filter, deferredQuery, tagFilter, langFilter, sortBy, staleSet],
+      )
       const visible = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
-      const topTags = useMemo(() => {
-        const counts = new Map()
-        for (const card of cards) {
-          for (const tag of card.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1)
-        }
-        return [...counts.entries()]
-          .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
-          .slice(0, 12)
-          .map(([tag]) => tag)
-      }, [cards])
+      const topTags = useMemo(() => topTagsFrom(cards), [cards])
       /** 索引中出现过的语言（按文件数降序），驱动语言筛选下拉。 */
       const langOptions = useMemo(() => {
         const counts = new Map()
@@ -2095,20 +2218,7 @@ window.__ModuleLoader__.load({
       }, [rows])
       const pendingCount = useMemo(() => rows.filter(r => !r.card).length, [rows])
       /** 按模块分组的过滤结果（分组开关开启时使用；根目录最前）。 */
-      const grouped = useMemo(() => {
-        if (!group) return null
-        const byModule = new Map()
-        for (const row of visible) {
-          const key = row.module || '.'
-          if (!byModule.has(key)) byModule.set(key, [])
-          byModule.get(key).push(row)
-        }
-        return [...byModule.entries()].sort((a, b) => {
-          if (a[0] === '.') return -1
-          if (b[0] === '.') return 1
-          return a[0].localeCompare(b[0])
-        })
-      }, [visible, group])
+      const grouped = useMemo(() => (group ? groupRowsByModule(visible) : null), [visible, group])
       const latestUpdate = useMemo(() => cards
         .map(c => c.generatedAt)
         .filter(Boolean)
@@ -2121,21 +2231,9 @@ window.__ModuleLoader__.load({
         return new Set(rows.map(r => r.lang).filter(Boolean)).size
       }, [index, rows])
       /** 语言分布（按文件数降序）：优先索引 stats，旧索引回退到文件行。 */
-      const languageDistribution = useMemo(() => {
-        const counts = index?.stats?.languages
-        let entries
-        if (counts && typeof counts === 'object') {
-          entries = Object.entries(counts).filter(([, n]) => typeof n === 'number' && n > 0)
-        } else {
-          const fallback = new Map()
-          for (const row of rows) {
-            if (typeof row.lang !== 'string' || row.lang === '') continue
-            fallback.set(row.lang, (fallback.get(row.lang) ?? 0) + 1)
-          }
-          entries = [...fallback.entries()]
-        }
-        return entries.sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
-      }, [index, rows])
+      const languageDistribution = useMemo(
+        () => languageDistributionFrom(index, rows), [index, rows],
+      )
       /** 行索引：hub chip 点击时定位到对应卡片行（rows 每文件唯一）。 */
       const rowByPath = useMemo(() => new Map(rows.map(r => [r.path, r])), [rows])
       /** 单库视图的高风险入口（fan-in 前三，与状态工具同口径）。 */
@@ -2146,31 +2244,7 @@ window.__ModuleLoader__.load({
        * 架构基线漂移：当前 SCC 循环组与 arch-baseline.json 的循环签名对比。
        * 基线只记录循环组身份、上限与架构分；面板不重算重复块/复杂度。
        */
-      const baselineDrift = useMemo(() => {
-        if (!archBaseline || !Array.isArray(archBaseline.cycles)) return null
-        const current = cycleGroupsFor(index)
-        const currentKeys = new Set(current.map(group => group.join('\u0000')))
-        const baselineGroups = archBaseline.cycles
-          .filter(group => Array.isArray(group) && group.length > 1)
-          .map(group => [...group].sort())
-        const baselineKeys = new Set(baselineGroups.map(group => group.join('\u0000')))
-        const added = current.filter(group => !baselineKeys.has(group.join('\u0000')))
-        const resolved = baselineGroups.filter(group => !currentKeys.has(group.join('\u0000')))
-        const ceilings = archBaseline.ceilings
-          && Number.isFinite(archBaseline.ceilings.duplicateBlocks)
-          && Number.isFinite(archBaseline.ceilings.highComplexity)
-          && Number.isFinite(archBaseline.ceilings.maxComplexity)
-          ? archBaseline.ceilings
-          : null
-        return {
-          newCycles: added.length,
-          resolvedCycles: resolved.length,
-          sample: added.slice(0, 2).map(group =>
-            group.slice(0, 3).join(' ↔ ') + (group.length > 3 ? ` (+${group.length - 3})` : '')),
-          score: Number.isFinite(archBaseline.architectureScore) ? archBaseline.architectureScore : null,
-          ceilings,
-        }
-      }, [archBaseline, index])
+      const baselineDrift = useMemo(() => baselineDriftFor(archBaseline, index), [archBaseline, index])
       /** 索引期告警（Go internal 越界、跳过文件等），统计行计数 + 悬停明细。 */
       const indexWarnings = useMemo(
         () => (Array.isArray(index?.warnings) ? index.warnings.filter(w => typeof w === 'string' && w) : []),
