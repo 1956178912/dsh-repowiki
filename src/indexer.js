@@ -343,7 +343,12 @@ async function walk(fs, rootAbs, dirPath, exclude, maxFiles, depth, sourceFiles,
           nextToStart++
         }
       }
-      await walk(fs, rootAbs, path.posix.join(dirPath, entry.name), exclude, maxFiles, depth + 1, sourceFiles, manifests, rules, budget, prefetcher, signal)
+      // 用条目自带的 displayPath 递归（权威路径），不另行 path.join 拼接：
+      // Windows 上 path.posix.join 与 listDir 返回的原生反斜杠 displayPath
+      // 形态不一致（D:\x/d00 ≠ D:\x\d00），会让 walk 无法命中预取器的
+      // pending 表——每行列举都另起一次未受并发上限保护的现查，压过 8 的
+      // 在途上限；预取结果也被白白丢弃（Windows 下纯无收益）。
+      await walk(fs, rootAbs, entry.target.displayPath, exclude, maxFiles, depth + 1, sourceFiles, manifests, rules, budget, prefetcher, signal)
     } else if (entry.type === 'file') {
       budget.count++
       if (MANIFEST_FILES[rel] || isConfigManifest(rel, entry.name)) {

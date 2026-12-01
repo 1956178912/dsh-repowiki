@@ -2270,6 +2270,51 @@ test('索引遍历：目录列举有界预取，结果与串行一致', async ()
   assert.ok(peak <= 8, '预取并发不超过上限')
 })
 
+test('索引遍历：目录 displayPath 与 posix 拼接形态不一致时仍命中预取（Windows 回归）', async () => {
+  // 回归 v0.355：walk 曾用 path.posix.join(父路径, 名字) 递归子目录，与
+  // listDir 返回的原生 displayPath 不等（Windows 上 D:\x\d00 会拼成
+  // D:\x/d00），pending 表永不命中 → 每行列举另起未受并发闸保护的现查
+  // （peak 9 > 上限 8），预取结果被白白丢弃。这里用“目录 displayPath 带
+  // 尾斜杠”跨平台复现同一 bug 类：posix.join 会剥掉尾斜杠，与 pending
+  // 键（原始 displayPath）不等。
+  const files = {}
+  for (let i = 0; i < 12; i++) {
+    files[`d${String(i).padStart(2, '0')}/f.ts`] = `export const v${i} = ${i}\n`
+  }
+  const dir = makeProject(files)
+  const base = makeFakeFs(dir)
+  const trailing = {
+    ...base,
+    async listDir(target) {
+      const entries = await base.listDir(target)
+      return entries.map(e => (e.type === 'directory'
+        ? { ...e, target: { ...e.target, displayPath: `${e.target.displayPath}/` } }
+        : e))
+    },
+  }
+  let active = 0
+  let peak = 0
+  const slow = {
+    ...trailing,
+    async listDir(target) {
+      active++
+      peak = Math.max(peak, active)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 3))
+        return await trailing.listDir(target)
+      } finally {
+        active--
+      }
+    },
+  }
+  const serial = await buildIndex(base, dir)
+  const prefetched = await buildIndex(slow, dir)
+  assert.deepEqual(prefetched.files.map(f => f.path), serial.files.map(f => f.path), 'displayPath 形态差异下结果与串行一致')
+  assert.deepEqual(prefetched.edges, serial.edges)
+  assert.ok(peak > 1, '兄弟目录应并发列举（预取生效）')
+  assert.ok(peak <= 8, '现查不应绕过并发闸（预取 pending 必须命中）')
+})
+
 test('Ada：with 单元名大小写不敏感，spec 优先、body 兜底', async () => {
   const dir = makeProject({
     'demo-utils.ads': 'package Demo.Utils is\n   procedure Hello;\nend Demo.Utils;\n',
