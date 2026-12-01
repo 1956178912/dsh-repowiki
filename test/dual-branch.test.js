@@ -127,6 +127,7 @@ test('verify-branches：三分支环境下退出码 0（告警不阻塞）', () 
 
 test('verify-branches：--strict 要求 UPSTREAM-BREAKING 全部解决', () => {
   if (!existsSync(path.join(ROOT, 'UPSTREAM-BREAKING.md'))) return // 非 develop 检出
+  if (!governanceRefsAvailable()) return // 单分支浅检出（CI test job）；同步门禁由 dual-branch CI job 验证
   const out = execFileSync('node', ['scripts/verify-branches.mjs'], {
     cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   })
