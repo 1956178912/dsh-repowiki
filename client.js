@@ -3609,39 +3609,29 @@ window.__ModuleLoader__.load({
     }
 
     /** Wiki 面板：页面列表与单页原文浏览；打开页面时聚焦返回按钮。 */
-    function WikiPanel({ entries, meta, selected, query, targetSection = '', onQuery, onSelect, onClose, t, tt }) {
-      const [onlyUntracked, setOnlyUntracked] = useState(false)
-      const backRef = useRef(null)
-      useEffect(() => { if (selected) backRef.current?.focus?.() }, [selected])
-      // 深链：页面渲染后滚动到目标章节（锚点 id 与 renderMarkdown 的标题锚一致）
-      useEffect(() => {
-        if (!selected || !targetSection) return
-        const id = anchorOf(targetSection, new Map())
-        const el = typeof document !== 'undefined' ? document.getElementById?.(id) : null
-        if (el && typeof el.scrollIntoView === 'function') {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        }
-      }, [selected, targetSection])
-      if (selected) {
-        return h('div', null,
-          h('div', {
-            style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 },
-          },
-            h('button', {
-              ref: backRef,
-              type: 'button', style: chipButtonStyle(), onClick: onClose,
-              'aria-label': t('wikiBack'),
-            }, '←'),
-            h('h2', {
-              style: { margin: 0, fontSize: 16, color: 'var(--dsw-alias-label-primary, #111827)' },
-            }, selected.title),
-          ),
-          // 原文 Markdown 渲染为排版文字（frontmatter 由渲染器跳过）
-          h('div', { style: { maxHeight: 560, overflow: 'auto' } }, ...renderMarkdown(selected.text)),
-        )
-      }
-      // 清单级诊断：上次生成失败页与磁盘缺失页（数据只来自清单与目录列表）
-      const diagnostics = h('div', null,
+    /** 已选中 Wiki 页面的原文视图（返回按钮 + 标题 + Markdown 渲染）。 */
+    function wikiSelectedView({ selected, backRef, onClose, t }) {
+      return h('div', null,
+        h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 },
+        },
+          h('button', {
+            ref: backRef,
+            type: 'button', style: chipButtonStyle(), onClick: onClose,
+            'aria-label': t('wikiBack'),
+          }, '←'),
+          h('h2', {
+            style: { margin: 0, fontSize: 16, color: 'var(--dsw-alias-label-primary, #111827)' },
+          }, selected.title),
+        ),
+        // 原文 Markdown 渲染为排版文字（frontmatter 由渲染器跳过）
+        h('div', { style: { maxHeight: 560, overflow: 'auto' } }, ...renderMarkdown(selected.text)),
+      )
+    }
+
+    /** 清单级诊断：上次生成失败页与磁盘缺失页（数据只来自清单与目录列表）。 */
+    function wikiManifestWarnings(meta, t, tt) {
+      return h('div', null,
         meta && meta.cardsStale === true && h('p', {
           role: 'status',
           style: { ...mutedStyle(), fontSize: 12, margin: '0 0 12px', color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
@@ -3679,30 +3669,31 @@ window.__ModuleLoader__.load({
           style: { ...mutedStyle(), fontSize: 12, margin: '0 0 12px', color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
         }, tt('wikiDuplicateSummary', { n: meta.duplicateTotal })),
       )
-      if (entries.length === 0) {
-        return h('div', null,
-          diagnostics,
-          h('p', { style: { padding: '48px 20px', textAlign: 'center', color: 'var(--dsw-alias-label-tertiary, #6b7280)', fontSize: '14px', lineHeight: '1.6' } }, t('wikiEmpty')),
-        )
-      }
-      const q = query.trim().toLowerCase()
-      const untrackedPages = entries.filter(entry => (entry.citationCoverage?.untracked ?? 0) > 0)
-      const filtered = entries.filter(entry => {
+    }
+
+    /** 按搜索词与“仅未覆盖”开关过滤条目。 */
+    function filterWikiList(entries, { q, onlyUntracked }) {
+      return entries.filter(entry => {
         if (onlyUntracked && (entry.citationCoverage?.untracked ?? 0) <= 0) return false
         if (!q) return true
         return `${entry.title}\n${entry.file}`.toLowerCase().includes(q)
       })
+    }
+
+    /** 过滤结果按模块分组（无模块条目归入 fallbackKey）。 */
+    function groupWikiList(filtered, fallbackKey) {
       const groups = new Map()
       for (const entry of filtered) {
-        const key = entry.module || t('wikiGeneral')
+        const key = entry.module || fallbackKey
         if (!groups.has(key)) groups.set(key, [])
         groups.get(key).push(entry)
       }
-      const showModule = entries.some(entry => entry.module)
-      const outOfRange = entries.reduce((sum, entry) => sum + (entry.outOfRange ?? 0), 0)
-      const unchecked = entries.reduce((sum, entry) => sum + (entry.unchecked ?? 0), 0)
-      // 指纹覆盖率：数据只来自清单；旧清单无指纹时给出降级说明，不逐页打扰
-      const coverage = entries.reduce((acc, entry) => {
+      return groups
+    }
+
+    /** 指纹覆盖率汇总：数据只来自清单；旧清单无指纹时给出降级说明，不逐页打扰。 */
+    function collectWikiCoverageSummary(entries) {
+      return entries.reduce((acc, entry) => {
         const item = entry.citationCoverage
         if (!item) return acc
         acc.total += item.total
@@ -3720,7 +3711,95 @@ window.__ModuleLoader__.load({
         hasDigests: false,
         reasons: { unreadable: 0, range: 0, cap: 0, unknown: 0 },
       })
-      const coverageReasons = formatCoverageReasons(coverage.reasons, tt)
+    }
+
+    /** 引用完整性摘要（越界/未检查）与指纹覆盖率摘要（有缺口时各一段）。 */
+    function wikiCoverageNoteLines({ outOfRange, unchecked, coverage, t, tt }) {
+      const notes = []
+      if (outOfRange > 0 || unchecked > 0) notes.push(h('p', {
+        role: 'status',
+        style: { ...mutedStyle(), fontSize: 12, margin: '0 0 12px' },
+      }, tt('wikiIssueSummary', { outOfRange, unchecked })))
+      if (coverage.total > 0 && (!coverage.hasDigests || coverage.untracked > 0)) notes.push(h('p', {
+        role: 'status',
+        style: { ...mutedStyle(), fontSize: 12, margin: '0 0 12px' },
+      }, coverage.hasDigests
+        ? tt('wikiCoverageSummary', { ...coverage, reasons: formatCoverageReasons(coverage.reasons, tt) })
+        : tt('wikiCoverageLegacy', { total: coverage.total })))
+      return notes
+    }
+
+    /** 条目按钮：标题 + 覆盖率/越界/孤儿徽章 + 生成日期。 */
+    function wikiListEntryButton(entry, { coverage, onSelect, t, tt }) {
+      return h('button', {
+        key: entry.file,
+        type: 'button',
+        onClick: () => onSelect(entry),
+        style: {
+          ...cardChipStyle(),
+          display: 'flex', alignItems: 'center', gap: 10, width: '100%',
+          marginBottom: 8, padding: '8px 14px', textAlign: 'left',
+        },
+        'aria-label': entry.title,
+      },
+        h('span', {
+          style: { flex: 1, fontSize: 13, overflow: 'hidden',
+            textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, entry.title),
+        coverage.hasDigests && entry.citationCoverage?.untracked > 0 && h('span', {
+          style: { fontSize: 11, flex: 'none', color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+          title: tt('wikiCoverageBadge', { n: entry.citationCoverage.untracked }),
+          'aria-label': tt('wikiCoverageHint', {
+            n: entry.citationCoverage.untracked,
+            reasons: formatCoverageReasons(entry.citationCoverage.reasons, tt),
+          }),
+        }, `◌ ${entry.citationCoverage.untracked}`),
+        entry.outOfRange > 0 && h('span', {
+          style: { fontSize: 11, flex: 'none', color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
+          title: tt('wikiRangeHint', { n: entry.outOfRange }),
+          'aria-label': tt('wikiRangeHint', { n: entry.outOfRange }),
+        }, `⚠ ${entry.outOfRange}`),
+        entry.orphan && h('span', {
+          style: { fontSize: 11, flex: 'none', color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
+        }, t('wikiOrphan')),
+        h('span', {
+          style: { fontSize: 12, flex: 'none', color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+        }, entry.generatedAt.slice(0, 10) || '—'),
+      )
+    }
+
+    function WikiPanel({ entries, meta, selected, query, targetSection = '', onQuery, onSelect, onClose, t, tt }) {
+      const [onlyUntracked, setOnlyUntracked] = useState(false)
+      const backRef = useRef(null)
+      useEffect(() => { if (selected) backRef.current?.focus?.() }, [selected])
+      // 深链：页面渲染后滚动到目标章节（锚点 id 与 renderMarkdown 的标题锚一致）
+      useEffect(() => {
+        if (!selected || !targetSection) return
+        const id = anchorOf(targetSection, new Map())
+        const el = typeof document !== 'undefined' ? document.getElementById?.(id) : null
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+      }, [selected, targetSection])
+      if (selected) {
+        return wikiSelectedView({ selected, backRef, onClose, t })
+      }
+      const diagnostics = wikiManifestWarnings(meta, t, tt)
+      if (entries.length === 0) {
+        return h('div', null,
+          diagnostics,
+          h('p', { style: { padding: '48px 20px', textAlign: 'center', color: 'var(--dsw-alias-label-tertiary, #6b7280)', fontSize: '14px', lineHeight: '1.6' } }, t('wikiEmpty')),
+        )
+      }
+      const q = query.trim().toLowerCase()
+      const untrackedPages = entries.filter(entry => (entry.citationCoverage?.untracked ?? 0) > 0)
+      const filtered = filterWikiList(entries, { q, onlyUntracked })
+      const groups = groupWikiList(filtered, t('wikiGeneral'))
+      const showModule = entries.some(entry => entry.module)
+      const outOfRange = entries.reduce((sum, entry) => sum + (entry.outOfRange ?? 0), 0)
+      const unchecked = entries.reduce((sum, entry) => sum + (entry.unchecked ?? 0), 0)
+      const coverage = collectWikiCoverageSummary(entries)
       return h('div', null,
         h('div', {
           style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 },
@@ -3757,17 +3836,7 @@ window.__ModuleLoader__.load({
           }, tt('wikiOnlyUntracked', { n: untrackedPages.length })),
         ),
         diagnostics,
-        // 引用完整性摘要：行号越界（索引有行数时可判）与未检查计数
-        (outOfRange > 0 || unchecked > 0) && h('p', {
-          role: 'status',
-          style: { ...mutedStyle(), fontSize: 12, margin: '0 0 12px' },
-        }, tt('wikiIssueSummary', { outOfRange, unchecked })),
-        coverage.total > 0 && (!coverage.hasDigests || coverage.untracked > 0) && h('p', {
-          role: 'status',
-          style: { ...mutedStyle(), fontSize: 12, margin: '0 0 12px' },
-        }, coverage.hasDigests
-          ? tt('wikiCoverageSummary', { ...coverage, reasons: coverageReasons })
-          : tt('wikiCoverageLegacy', { total: coverage.total })),
+        ...wikiCoverageNoteLines({ outOfRange, unchecked, coverage, t, tt }),
         filtered.length === 0
           ? h('p', { style: { ...mutedStyle(), fontSize: 13 }, role: 'status' }, t('wikiNoMatches'))
           : [...groups.entries()].map(([module, list]) => h('div', { key: module, style: { marginBottom: 12 } },
@@ -3777,42 +3846,7 @@ window.__ModuleLoader__.load({
                 color: 'var(--dsw-alias-label-secondary, #6b7280)',
               },
             }, module),
-            ...list.map(entry => h('button', {
-              key: entry.file,
-              type: 'button',
-              onClick: () => onSelect(entry),
-              style: {
-                ...cardChipStyle(),
-                display: 'flex', alignItems: 'center', gap: 10, width: '100%',
-                marginBottom: 8, padding: '8px 14px', textAlign: 'left',
-              },
-              'aria-label': entry.title,
-            },
-              h('span', {
-                style: { flex: 1, fontSize: 13, overflow: 'hidden',
-                  textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                  color: 'var(--dsw-alias-label-primary, #111827)' },
-              }, entry.title),
-              coverage.hasDigests && entry.citationCoverage?.untracked > 0 && h('span', {
-                style: { fontSize: 11, flex: 'none', color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-                title: tt('wikiCoverageBadge', { n: entry.citationCoverage.untracked }),
-                'aria-label': tt('wikiCoverageHint', {
-                  n: entry.citationCoverage.untracked,
-                  reasons: formatCoverageReasons(entry.citationCoverage.reasons, tt),
-                }),
-              }, `◌ ${entry.citationCoverage.untracked}`),
-              entry.outOfRange > 0 && h('span', {
-                style: { fontSize: 11, flex: 'none', color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
-                title: tt('wikiRangeHint', { n: entry.outOfRange }),
-                'aria-label': tt('wikiRangeHint', { n: entry.outOfRange }),
-              }, `⚠ ${entry.outOfRange}`),
-              entry.orphan && h('span', {
-                style: { fontSize: 11, flex: 'none', color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
-              }, t('wikiOrphan')),
-              h('span', {
-                style: { fontSize: 12, flex: 'none', color: 'var(--dsw-alias-label-secondary, #6b7280)' },
-              }, entry.generatedAt.slice(0, 10) || '—'),
-            )),
+            ...list.map(entry => wikiListEntryButton(entry, { coverage, onSelect, t, tt })),
           )),
       )
     }

@@ -5,6 +5,29 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.346.0] - 2026-12-01
+
+### Changed
+
+- **WikiPanel decomposition (pure refactor)**: the wiki panel (39 estimated
+  complexity) is regrouped around factory-scope units — `wikiSelectedView`
+  (selected page: back button + title + rendered markdown),
+  `wikiManifestWarnings` (six manifest-level diagnostics: stale cards/memory,
+  failed/missing/invalid/duplicate pages), `filterWikiList` /
+  `groupWikiList` (query + only-untracked filtering, module grouping),
+  `collectWikiCoverageSummary` (citation-coverage reduce),
+  `wikiCoverageNoteLines` (range/unchecked and coverage-gap summary
+  paragraphs) and `wikiListEntryButton` (title + coverage/range/orphan
+  badges + date). Equivalence is proven by the page-level UI A/B
+  differential: twelve states (overview, ready, search, stale filter,
+  detail open/Escape close, wiki tab/page/back, memory tab/entry,
+  overview mode) snapshot the whole rendered tree plus texts —
+  **byte-identical** between HEAD and the refactor; the manifest-warning
+  paths are covered by the dedicated wiki-tab unit tests (which caught a
+  name collision with an existing `wikiDiagnostics` helper during the
+  batch, fixed by renaming); all 1043 tests pass. Complexity burden
+  978 → 953, high 142 → 141, max 48 unchanged.
+
 ## [0.345.0] - 2026-12-01
 
 ### Changed

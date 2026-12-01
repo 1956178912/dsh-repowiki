@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.346.0] - 2026-12-01
+
+- **WikiPanel 分解（纯重构）**：Wiki 面板（复杂度 39）重组为工厂作用域
+  单元——`wikiSelectedView`（已选页面：返回按钮 + 标题 + Markdown 渲染）、
+  `wikiManifestWarnings`（六条清单级诊断：卡片/记忆过期、失败/缺失/非法/
+  重复页）、`filterWikiList`/`groupWikiList`（搜索 + 仅未覆盖过滤、模块
+  分组）、`collectWikiCoverageSummary`（引用覆盖率汇总）、
+  `wikiCoverageNoteLines`（越界/未检查与覆盖率缺口摘要段）、
+  `wikiListEntryButton`（标题 + 覆盖/越界/孤儿徽章 + 日期）。等价性经
+  页面级 A/B：12 状态整树快照与 HEAD **逐字节一致**；清单告警路径由
+  Wiki 页签单测覆盖（本批中单测捕获了与既有 `wikiDiagnostics` helper
+  的命名冲突，改名修复）；1043 测试全绿。负担 978→953、high 142→141、
+  max 48 不变。
+
 ## [0.345.0] - 2026-12-01
 
 - **repowikiContextTool execute 分解（纯重构）**：上下文工具的 execute
