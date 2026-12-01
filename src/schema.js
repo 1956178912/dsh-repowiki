@@ -157,7 +157,7 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v58：findBlockEnd 块闭合精度修复——字符串/正则/模板字符串里的括号、
  *       单行 JSDoc 的假跨行状态不再把 endLine 撑到文件末尾（max 复杂度
  *       1469→176）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 58
+export const INDEX_PARSER_VERSION = 59
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

@@ -6099,7 +6099,7 @@ function verilogEndBlock(line, stack, symbols, startIdx) {
  * @returns {number|null} 命中返回声明头终止行下标（调用方跳过），否则 null。
  */
 function verilogContainerDecl(line, masked, startIdx, stack, symbols) {
-  const moduleMatch = /^(?:macromodule\s+)?module\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
+  const moduleMatch = /^(?:macromodule|module)\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
   const classMatch = /^(?:(?:virtual|interface)\s+)?class\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
   const interfaceMatch = /^interface\s+(?!class\b)(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
   const packageMatch = /^package\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\b/.exec(line)
