@@ -31,6 +31,329 @@ import { cwdOf, resolveLocales, delayWithSignal } from './util.js'
 const RETRY_BASE_MS = 200
 const RETRY_MAX_MS = 1000
 
+
+/**
+ * 构建抽取 prompt 的项目上下文：项目名 + 技术栈 + 模块路径，
+ * 约束卡片的 relatedModules 不臆造。
+ * @param {{stack?:{projectName?:string, technologies?:Array<{name?:string}>},
+ *   modules?:Array<{path?:string}>}} index - 索引文档。
+ * @returns {{projectName:string, technologies:string[], modules:string[]}} 项目上下文。
+ */
+function extractProjectContext(index) {
+  return {
+    projectName: typeof index.stack?.projectName === 'string' ? index.stack.projectName : '',
+    technologies: (Array.isArray(index.stack?.technologies) ? index.stack.technologies : [])
+      .map(tech => (typeof tech?.name === 'string' ? tech.name : ''))
+      .filter(Boolean)
+      .slice(0, 8),
+    modules: (Array.isArray(index.modules) ? index.modules : [])
+      .map(mod => (typeof mod?.path === 'string' ? mod.path : ''))
+      .filter(path => path && path !== '.')
+      .slice(0, 20),
+  }
+}
+
+/**
+ * 候选防护检查：已有卡片仍新鲜则跳过；人工修订卡片受保护；空 slug（纯非
+ * ASCII 文件名）的路径会互相覆盖卡片文件，不能写盘。
+ * @param {{digest?:string}|undefined} file - 索引文件条目。
+ * @param {{meta?:{sourceDigest?:string, manuallyEdited?:boolean}}|undefined} prior - 已有卡片。
+ * @param {string} rel - 源文件相对路径。
+ * @returns {'fresh'|'protected'|'bad-slug'|null} 跳过原因；null 表示继续抽取。
+ */
+function extractSkipReason(file, prior, rel) {
+  if (cardIsFresh(file, prior)) return 'fresh'
+  // 人工修订保护：manuallyEdited=true 的卡片不被自动刷新覆盖（Phase 3
+  // §人工修订；force=true 时 existing 为空 Map，保护不生效）
+  if (cardIsProtected(prior)) return 'protected'
+  if (!cardSlug(rel)) return 'bad-slug'
+  return null
+}
+
+/**
+ * 读取候选源文件并按上限截断。
+ * @param {FsService} fs - ctx.fs。
+ * @param {string} root - 项目根。
+ * @param {string} rel - 源文件相对路径。
+ * @returns {Promise<{source:string, truncated:boolean}|null>} 源码与截断标记；null 表示不可读。
+ */
+async function readExtractSource(fs, root, rel) {
+  let source
+  try {
+    const target = await fs.resolve(rel, { cwd: root })
+    source = await fs.readText(target)
+  } catch {
+    return null
+  }
+  const truncated = source.length > MAX_SOURCE_CHARS
+  return truncated ? { source: source.slice(0, MAX_SOURCE_CHARS), truncated } : { source, truncated }
+}
+
+/**
+ * 单文件的子代理派发与有界重试：抛错/坏输出按指数退避重试，
+ * 子代理明确 skip 不重试；取消立即停止后续尝试。
+ * @param {PluginContext} ctx - 插件上下文。
+ * @param {object} exec - 工具执行上下文（含 agent 与可选 signal）。
+ * @param {{prompt:string, attempts:number, locale:string, seq:number}} opts - 派发参数。
+ * @returns {Promise<{card:object|null, lastReason:string, retried:number, aborted:boolean}>}
+ *   结构化卡片、末次失败原因、已重试次数与是否被取消。
+ */
+async function dispatchCardExtraction(ctx, exec, { prompt, attempts, locale, seq }) {
+  // 单文件有界重试：抛错/坏输出按指数退避重试；明确 skip 不重试
+  let card = null
+  let lastReason = ''
+  let retried = 0
+  let aborted = false
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (exec.signal?.aborted) { aborted = true; break }
+    try {
+      const result = await runSubagent(ctx, {
+        prompt,
+        outputSchema: cardOutputSchema(),
+        agent: exec.agent,
+        signal: exec.signal,
+        label: 'repowiki-extract',
+        name: `rw-extract-${locale}-${seq}-${attempt}`,
+      })
+      const structured = result?.structured
+      if (isUsableCard(structured)) {
+        card = structured
+        break
+      }
+      lastReason = result?.diagnostic || `subagent ended (${result?.stopReason ?? 'unknown'}) without a usable card`
+      if (structured?.skip === true) break
+    } catch (err) {
+      lastReason = err?.message ?? 'unknown error'
+    }
+    if (attempt < attempts) {
+      retried++
+      await delayWithSignal(
+        Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1)),
+        exec.signal,
+      )
+    }
+  }
+  return { card, lastReason, retried, aborted }
+}
+
+/**
+ * 写前二次判定 + 写卡：LLM 派发期间可能已有并发写者或人工修订，
+ * 卡片写入在资产根临界区内完成；force 时跳过保护。
+ * @param {FsService} fs - ctx.fs。
+ * @param {string} root - 项目根。
+ * @param {{rel:string, locale:string, force:boolean, file:{digest?:string}, md:string}} opts - 写入参数。
+ * @returns {Promise<'written'|'fresh'|'protected'>} 写入结果。
+ */
+async function writeExtractedCard(fs, root, { rel, locale, force, file, md }) {
+  return withLock(root, async () => {
+    const current = force ? null : await readCardFor(fs, root, rel, locale)
+    if (current && cardIsFresh(file, current)) return 'fresh'
+    if (current && cardIsProtected(current)) return 'protected'
+    await writeCard(fs, root, rel, locale, md)
+    return 'written'
+  })
+}
+
+/**
+ * 处理单个候选：防护跳过 → 源码读取 → 子代理派发（含重试）→ 渲染 → 写卡。
+ * @param {PluginContext} ctx - 插件上下文。
+ * @param {object} exec - 工具执行上下文（含 agent 与可选 signal）。
+ * @param {{fs:FsService, root:string, force:boolean, locale:string, attempts:number,
+ *   fileByPath:Map<string, {lang?:string, symbols?:Array, digest?:string}>,
+ *   existing:Map<string, {meta?:{sourceDigest?:string, manuallyEdited?:boolean}}>,
+ *   projectContext:object, dispatched:number}} state - 跨 worker 共享的抽取状态。
+ * @param {string} rel - 候选源文件相对路径。
+ * @returns {Promise<{tally:'extracted'|'skippedExisting'|'skippedManual'|null,
+ *   retried:number, aborted:boolean, failed:{path:string, reason:string}|null}>}
+ *   计数归属、重试次数、取消标记与失败条目。
+ */
+async function processExtractCandidate(ctx, exec, state, rel) {
+  const file = state.fileByPath.get(rel)
+  const prior = state.existing.get(rel)
+  const skip = extractSkipReason(file, prior, rel)
+  if (skip === 'fresh') return { tally: 'skippedExisting', retried: 0, aborted: false, failed: null }
+  if (skip === 'protected') return { tally: 'skippedManual', retried: 0, aborted: false, failed: null }
+  if (skip === 'bad-slug') {
+    return {
+      tally: null, retried: 0, aborted: false,
+      failed: { path: rel, reason: 'path cannot be slugified to a stable card file name' },
+    }
+  }
+  const read = await readExtractSource(state.fs, state.root, rel)
+  if (!read) {
+    return { tally: null, retried: 0, aborted: false, failed: { path: rel, reason: 'source unreadable' } }
+  }
+  const seq = ++state.dispatched
+  const prompt = extractPrompt(
+    { path: rel, lang: file.lang, symbols: file.symbols, source: read.source, truncated: read.truncated },
+    state.locale,
+    state.projectContext,
+  )
+  const attempted = await dispatchCardExtraction(ctx, exec, {
+    prompt, attempts: state.attempts, locale: state.locale, seq,
+  })
+  if (!attempted.card) {
+    // 取消不是文件失败：不计入 failed
+    if (attempted.aborted || exec.signal?.aborted) {
+      return { tally: null, retried: attempted.retried, aborted: true, failed: null }
+    }
+    return {
+      tally: null, retried: attempted.retried, aborted: false,
+      failed: { path: rel, reason: attempted.lastReason || 'no usable card after retries' },
+    }
+  }
+  const md = renderCardMarkdown(attempted.card, {
+    path: rel, lang: file.lang, locale: state.locale, generatedAt: new Date().toISOString(),
+    sourceDigest: file.digest,
+    // 索引里的符号行号：给卡片关键符号补充可定位的 Lx-Ly
+    symbols: file.symbols,
+  })
+  const outcome = await writeExtractedCard(state.fs, state.root, {
+    rel, locale: state.locale, force: state.force, file, md,
+  })
+  const tally = outcome === 'written' ? 'extracted'
+    : outcome === 'fresh' ? 'skippedExisting'
+      : 'skippedManual'
+  return { tally, retried: attempted.retried, aborted: attempted.aborted, failed: null }
+}
+
+/**
+ * 写知识库清单（模块 → 卡片 + 最近一次运行统计）：卡片目录读取与清单写入
+ * 在同一资产根临界区内完成，避免清单与卡片不一致。
+ * @param {FsService} fs - ctx.fs。
+ * @param {string} root - 项目根。
+ * @param {string} locale - 目标语言。
+ * @param {{indexFiles:Array<{path:string}>, stats:object}} opts - 索引文件与运行计数。
+ * @returns {Promise<{knowledgeIndex:string, orphaned:number}>} 清单相对路径与孤儿卡片数。
+ */
+async function writeLocaleKnowledgeIndex(fs, root, locale, { indexFiles, stats }) {
+  return withLock(root, async () => {
+    const currentCards = await readExistingCards(fs, root, locale)
+    // 孤儿卡片：源文件已不在索引中（删除/重命名后残留），只报告不删除
+    const orphaned = countOrphaned(currentCards, indexFiles)
+    const byModule = new Map(buildModules(indexFiles).map(m => [m.path, { ...m, cards: [] }]))
+    for (const relPath of currentCards.keys()) {
+      const modulePath = moduleOf(relPath)
+      if (!byModule.has(modulePath)) {
+        byModule.set(modulePath, {
+          path: modulePath, parent: parentModule(modulePath), files: 0, symbols: 0, cards: [],
+        })
+      }
+      const slug = cardSlug(relPath)
+      if (slug) byModule.get(modulePath).cards.push(slug)
+    }
+    const modules = sortModules([...byModule.values()])
+      .map(m => ({ ...m, cards: m.cards.sort() }))
+    const generatedAt = new Date().toISOString()
+    const knowledgeIndex = await writeKnowledgeIndex(fs, root, locale, {
+      schemaVersion: KNOWLEDGE_INDEX_SCHEMA_VERSION,
+      locale,
+      generatedAt,
+      modules,
+      // 最近一次抽取快照：供 repowiki-status 诊断（不替代卡片事实）
+      lastRun: {
+        generatedAt,
+        extracted: stats.extracted,
+        skippedExisting: stats.skippedExisting,
+        skippedManual: stats.skippedManual,
+        skippedSimple: stats.skippedSimple,
+        orphaned,
+        failed: stats.failed,
+        retried: stats.retried,
+        capped: stats.capped,
+        concurrency: stats.concurrency,
+        attempts: stats.attempts,
+        durationMs: stats.durationMs,
+      },
+    })
+    return { knowledgeIndex, orphaned }
+  })
+}
+
+/**
+ * 单 locale 抽取：逐候选派发子代理、写前二次判定、写卡片与模块清单。
+ * @param {object} opts - { ctx, exec, fs, root, locale, index, candidates, fileByPath,
+ *   projectContext, force, concurrency, attempts, skippedSimple, capped }。
+ * @returns {Promise<{result:object, abortMessage:string}>} result 与 output.schema.byLocale
+ *   项一致；取消时 abortMessage 为中止说明（空串表示未取消）。
+ */
+async function runLocaleExtraction({
+  ctx, exec, fs, root, locale, index, candidates, fileByPath, projectContext,
+  force, concurrency, attempts, skippedSimple, capped,
+}) {
+  const localeStartedAt = Date.now()
+  const existing = force ? new Map() : await readExistingCards(fs, root, locale)
+  const failed = []
+  let extracted = 0
+  let skippedExisting = 0
+  let skippedManual = 0
+  let retried = 0
+  let aborted = false
+  let cursor = 0
+  const state = { fs, root, force, locale, attempts, fileByPath, existing, projectContext, dispatched: 0 }
+
+  /**
+   * 有界并发 worker：从共享游标领取候选，LLM 在锁外执行，
+   * 写卡片时进入资产根临界区。取消后不再领取新候选。
+   * @returns {Promise<void>}
+   */
+  const worker = async () => {
+    while (true) {
+      // 协作式取消：停止派发新子代理，避免剩余候选继续产生 LLM 成本
+      if (exec.signal?.aborted) { aborted = true; return }
+      const position = cursor++
+      if (position >= candidates.length) return
+      const outcome = await processExtractCandidate(ctx, exec, state, candidates[position])
+      retried += outcome.retried
+      if (outcome.aborted) aborted = true
+      if (outcome.failed) failed.push(outcome.failed)
+      if (outcome.tally === 'extracted') extracted++
+      else if (outcome.tally === 'skippedExisting') skippedExisting++
+      else if (outcome.tally === 'skippedManual') skippedManual++
+    }
+  }
+  const workerCount = Math.min(concurrency, candidates.length)
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  // 并发完成顺序不稳定：失败清单按路径排序，保证工具输出可复现
+  failed.sort((a, b) => a.path.localeCompare(b.path))
+
+  // 知识库清单（模块 → 卡片 + 最近一次运行统计）：读取与写入在同一临界区
+  let knowledgeIndex = ''
+  let orphaned = 0
+  try {
+    const written = await writeLocaleKnowledgeIndex(fs, root, locale, {
+      indexFiles: index.files,
+      stats: {
+        extracted, skippedExisting, skippedManual,
+        skippedSimple: skippedSimple.length,
+        failed: failed.length, retried, capped, concurrency, attempts,
+        durationMs: Date.now() - localeStartedAt,
+      },
+    })
+    knowledgeIndex = written.knowledgeIndex
+    orphaned = written.orphaned
+  } catch (err) {
+    failed.push({ path: '_index.json', reason: err?.message ?? 'unknown error' })
+  }
+  const abortMessage = aborted
+    ? `Cancelled during ${locale}: ${candidates.length - state.dispatched} candidate(s) left unprocessed.`
+    : ''
+  return {
+    result: {
+      locale,
+      cardsDir: `${root}/.dsh-repowiki/knowledge/${locale}`,
+      extracted,
+      skippedExisting,
+      skippedManual,
+      skippedSimple: skippedSimple.length,
+      orphaned,
+      retried,
+      failed,
+      ...(knowledgeIndex ? { knowledgeIndex } : {}),
+    },
+    abortMessage,
+  }
+}
 /** 工具描述。 */
 const DESCRIPTION = [
   'Generate knowledge cards for repository files into .dsh-repowiki/knowledge/<locale>/,',
@@ -198,210 +521,7 @@ export function repowikiExtractTool(ctx) {
       )
       const fileByPath = new Map(index.files.map(file => [file.path, file]))
       // 项目上下文：技术栈 + 模块路径，约束卡片的 relatedModules 不臆造
-      const projectContext = {
-        projectName: typeof index.stack?.projectName === 'string' ? index.stack.projectName : '',
-        technologies: (Array.isArray(index.stack?.technologies) ? index.stack.technologies : [])
-          .map(tech => (typeof tech?.name === 'string' ? tech.name : ''))
-          .filter(Boolean)
-          .slice(0, 8),
-        modules: (Array.isArray(index.modules) ? index.modules : [])
-          .map(mod => (typeof mod?.path === 'string' ? mod.path : ''))
-          .filter(path => path && path !== '.')
-          .slice(0, 20),
-      }
-
-      /**
-       * 单 locale 抽取：逐候选派发子代理、写前二次判定、写卡片与模块清单。
-       * @param {string} locale - 目标语言。
-       * @returns {Promise<object>} 与 output.schema.byLocale 项一致的结果。
-       */
-      const runForLocale = async (locale) => {
-        const localeStartedAt = Date.now()
-        const existing = args.force ? new Map() : await readExistingCards(fs, root, locale)
-        const failed = []
-        let extracted = 0
-        let skippedExisting = 0
-        let skippedManual = 0
-        let dispatched = 0
-        let retried = 0
-        let aborted = false
-        let cursor = 0
-
-        /**
-         * 有界并发 worker：从共享游标领取候选，LLM 在锁外执行，
-         * 写卡片时进入资产根临界区。取消后不再领取新候选。
-         * @returns {Promise<void>}
-         */
-        const worker = async () => {
-          while (true) {
-            // 协作式取消：停止派发新子代理，避免剩余候选继续产生 LLM 成本
-            if (exec.signal?.aborted) { aborted = true; return }
-            const position = cursor++
-            if (position >= candidates.length) return
-            const rel = candidates[position]
-            const file = fileByPath.get(rel)
-            const prior = existing.get(rel)
-            if (prior && cardIsFresh(file, prior)) {
-              skippedExisting++
-              continue
-            }
-            // 人工修订保护：manuallyEdited=true 的卡片不被自动刷新覆盖（Phase 3
-            // §人工修订；force=true 时 existing 为空 Map，保护不生效）
-            if (prior && cardIsProtected(prior)) {
-              skippedManual++
-              continue
-            }
-            // 空 slug（纯非 ASCII 文件名）会互相覆盖卡片文件，直接记失败不写盘
-            if (!cardSlug(rel)) {
-              failed.push({ path: rel, reason: 'path cannot be slugified to a stable card file name' })
-              continue
-            }
-            const seq = ++dispatched
-            try {
-              let source = ''
-              try {
-                const target = await fs.resolve(rel, { cwd: root })
-                source = await fs.readText(target)
-              } catch {
-                failed.push({ path: rel, reason: 'source unreadable' })
-                continue
-              }
-              const truncated = source.length > MAX_SOURCE_CHARS
-              if (truncated) source = source.slice(0, MAX_SOURCE_CHARS)
-              const prompt = extractPrompt(
-                { path: rel, lang: file.lang, symbols: file.symbols, source, truncated },
-                locale,
-                projectContext,
-              )
-              // 单文件有界重试：抛错/坏输出按指数退避重试；明确 skip 不重试
-              let card = null
-              let lastReason = ''
-              for (let attempt = 1; attempt <= attempts; attempt++) {
-                if (exec.signal?.aborted) { aborted = true; break }
-                try {
-                  const result = await runSubagent(ctx, {
-                    prompt,
-                    outputSchema: cardOutputSchema(),
-                    agent: exec.agent,
-                    signal: exec.signal,
-                    label: 'repowiki-extract',
-                    name: `rw-extract-${locale}-${seq}-${attempt}`,
-                  })
-                  const structured = result?.structured
-                  if (isUsableCard(structured)) {
-                    card = structured
-                    break
-                  }
-                  lastReason = result?.diagnostic || `subagent ended (${result?.stopReason ?? 'unknown'}) without a usable card`
-                  if (structured?.skip === true) break
-                } catch (err) {
-                  lastReason = err?.message ?? 'unknown error'
-                }
-                if (attempt < attempts) {
-                  retried++
-                  await delayWithSignal(
-                    Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1)),
-                    exec.signal,
-                  )
-                }
-              }
-              if (!card) {
-                // 取消不是文件失败：不计入 failed
-                if (aborted || exec.signal?.aborted) { aborted = true; continue }
-                failed.push({ path: rel, reason: lastReason || 'no usable card after retries' })
-                continue
-              }
-              const md = renderCardMarkdown(card, {
-                path: rel, lang: file.lang, locale, generatedAt: new Date().toISOString(),
-                sourceDigest: file.digest,
-                // 索引里的符号行号：给卡片关键符号补充可定位的 Lx-Ly
-                symbols: file.symbols,
-              })
-              // 写前二次判定：LLM 期间可能已有并发写者或人工修订；force 时跳过保护
-              const outcome = await withLock(root, async () => {
-                const current = args.force ? null : await readCardFor(fs, root, rel, locale)
-                if (current && cardIsFresh(file, current)) return 'fresh'
-                if (current && cardIsProtected(current)) return 'protected'
-                await writeCard(fs, root, rel, locale, md)
-                return 'written'
-              })
-              if (outcome === 'written') extracted++
-              else if (outcome === 'fresh') skippedExisting++
-              else skippedManual++
-            } catch (err) {
-              failed.push({ path: rel, reason: err?.message ?? 'unknown error' })
-            }
-          }
-        }
-        const workerCount = Math.min(concurrency, candidates.length)
-        await Promise.all(Array.from({ length: workerCount }, () => worker()))
-        // 并发完成顺序不稳定：失败清单按路径排序，保证工具输出可复现
-        failed.sort((a, b) => a.path.localeCompare(b.path))
-
-        // 知识库清单（模块 → 卡片 + 最近一次运行统计）：读取与写入在同一临界区
-        let knowledgeIndex = ''
-        let currentCards = existing
-        let orphaned = 0
-        try {
-          knowledgeIndex = await withLock(root, async () => {
-            currentCards = await readExistingCards(fs, root, locale)
-            // 孤儿卡片：源文件已不在索引中（删除/重命名后残留），只报告不删除
-            orphaned = countOrphaned(currentCards, index.files)
-            const byModule = new Map(buildModules(index.files).map(m => [m.path, { ...m, cards: [] }]))
-            for (const relPath of currentCards.keys()) {
-              const modulePath = moduleOf(relPath)
-              if (!byModule.has(modulePath)) {
-                byModule.set(modulePath, {
-                  path: modulePath, parent: parentModule(modulePath), files: 0, symbols: 0, cards: [],
-                })
-              }
-              const slug = cardSlug(relPath)
-              if (slug) byModule.get(modulePath).cards.push(slug)
-            }
-            const modules = sortModules([...byModule.values()])
-              .map(m => ({ ...m, cards: m.cards.sort() }))
-            const generatedAt = new Date().toISOString()
-            return writeKnowledgeIndex(fs, root, locale, {
-              schemaVersion: KNOWLEDGE_INDEX_SCHEMA_VERSION,
-              locale,
-              generatedAt,
-              modules,
-              // 最近一次抽取快照：供 repowiki-status 诊断（不替代卡片事实）
-              lastRun: {
-                generatedAt,
-                extracted,
-                skippedExisting,
-                skippedManual,
-                skippedSimple: skippedSimple.length,
-                orphaned,
-                failed: failed.length,
-                retried,
-                capped,
-                concurrency,
-                attempts,
-                durationMs: Date.now() - localeStartedAt,
-              },
-            })
-          })
-        } catch (err) {
-          failed.push({ path: '_index.json', reason: err?.message ?? 'unknown error' })
-        }
-        if (aborted) {
-          abortMessage = `Cancelled during ${locale}: ${candidates.length - dispatched} candidate(s) left unprocessed.`
-        }
-        return {
-          locale,
-          cardsDir: `${root}/.dsh-repowiki/knowledge/${locale}`,
-          extracted,
-          skippedExisting,
-          skippedManual,
-          skippedSimple: skippedSimple.length,
-          orphaned,
-          retried,
-          failed,
-          ...(knowledgeIndex ? { knowledgeIndex } : {}),
-        }
-      }
+      const projectContext = extractProjectContext(index)
 
       let abortMessage = ''
       const byLocale = []
@@ -410,7 +530,12 @@ export function repowikiExtractTool(ctx) {
           abortMessage = abortMessage || 'Cancelled: no further locale was processed.'
           break
         }
-        byLocale.push(await runForLocale(locale))
+        const { result, abortMessage: localeAbort } = await runLocaleExtraction({
+          ctx, exec, fs, root, locale, index, candidates, fileByPath, projectContext,
+          force: Boolean(args.force), concurrency, attempts, skippedSimple, capped,
+        })
+        byLocale.push(result)
+        if (localeAbort) abortMessage = localeAbort
       }
       const primary = byLocale[0] ?? {
         locale: locales[0], cardsDir: '', extracted: 0, skippedExisting: 0,

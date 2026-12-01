@@ -5,6 +5,32 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.352.0] - 2026-12-01
+
+### Changed
+
+- **repowiki-extract execute decomposition (pure refactor)**: the extract
+  tool's `execute` (35 estimated complexity) and its factory
+  `repowikiExtractTool` (36) are regrouped around module-scope helpers —
+  `runLocaleExtraction` (per-locale orchestration: bounded-concurrency
+  worker loop over a shared cursor, failure sorting, knowledge-index
+  phase), `processExtractCandidate` (single-candidate pipeline: skip guard
+  → source read → dispatch with retry → render → write, returning a
+  `{tally, retried, aborted, failed}` outcome), `dispatchCardExtraction`
+  (bounded retry with exponential backoff; explicit model skips do not
+  retry, cancel stops immediately), `writeExtractedCard` (second-check
+  write inside the asset-root critical section), `writeLocaleKnowledgeIndex`
+  (module→cards manifest with the lastRun snapshot, original key order
+  preserved), plus `readExtractSource`, `extractSkipReason` and
+  `extractProjectContext`. Equivalence is proven by a 13-scenario tool-level
+  A/B with stub subagents (fresh extraction, unchanged skip, force
+  re-extract, manually-edited protection, orphaned cards, non-ASCII
+  bad-slug failure, multi-locale, retry-then-success, all-failed, mid-run
+  cancel, concurrency 2, no index) — execute results and all written
+  artifacts (cards + knowledge manifests, timestamps and temp paths
+  normalized) are **byte-identical** to HEAD; all 1043 tests pass.
+  Complexity burden 828 → 785, high 138 → 136.
+
 ## [0.351.0] - 2026-12-01
 
 ### Changed

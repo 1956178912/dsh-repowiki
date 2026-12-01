@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.352.0] - 2026-12-01
+
+- **repowiki-extract execute 分解（纯重构）**：抽取工具的 `execute`（复杂度
+  35）与工厂 `repowikiExtractTool`（36）重组为模块作用域 helper——
+  `runLocaleExtraction`（单 locale 编排：共享游标的有界并发 worker 循环、
+  失败排序、知识库清单写盘阶段）、`processExtractCandidate`（单候选流水线：
+  防护跳过 → 源码读取 → 派发重试 → 渲染 → 写卡，返回
+  `{tally, retried, aborted, failed}` 计数载体）、`dispatchCardExtraction`
+  （指数退避有界重试；明确 skip 不重试，取消立即停止）、`writeExtractedCard`
+  （资产根临界区内写前二次判定 + 写卡）、`writeLocaleKnowledgeIndex`
+  （模块→卡片清单 + lastRun 快照，原键序保持）、`readExtractSource`、
+  `extractSkipReason`、`extractProjectContext`。等价性经 13 场景工具级 A/B
+  （stub 子代理）：首抽/未变跳过/强制重抽/人工修订保护/孤儿卡片/纯非 ASCII
+  空 slug 失败/多 locale/重试后成功/全部失败/运行中取消/并发 2/无索引——
+  execute 结果与全部写盘产物（卡片 + 知识库清单，时间戳与临时路径归一化）
+  与 HEAD **逐字节一致**；1043 测试全绿。负担 828→785、high 138→136。
+
 ## [0.351.0] - 2026-12-01
 
 - **buildExternalImports 分解（纯重构）**：外部导入来源构建器（复杂度
