@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.350.0] - 2026-12-01
+
+- **extractHaskell 分解（纯重构）**：Haskell 符号提取器（复杂度 40）
+  重组为模块作用域 helper——`haskellClassMembers`（类体方法签名，含
+  多行 `name` / `::` 配对）、`haskellTypeLevelDecls`（module / data /
+  newtype / type family / class / pattern 类型级声明）、
+  `haskellValueLevelDecls`（操作符签名/定义、值签名、多行签名、函数
+  定义，保留字排除改为 `HASKELL_DEF_KEYWORDS` 集合）、
+  `mergeHaskellDecls`（签名+定义按作用域合并、范围取并集、按导出
+  清单判可见性）。裸名分支保持"命中即消耗当前行（即使下一行不是
+  `::`）"的语义（返回空数组而非 null）。等价性经专属 Haskell 语料
+  A/B：合成模块覆盖导出清单、record、newtype、type family、类方法
+  （含多行签名）、pattern 同义、操作符定义与下划线私有名——产出
+  **完整索引逐字节一致**（16 个符号的 kind/exported/行域全部吻合），
+  AITester 与 skillspector 亦一致；1043 测试全绿。负担 876→850、
+  max 41→37、high 140→139。
+
 ## [0.349.0] - 2026-12-01
 
 - **buildReexportMaps 分解（纯重构）**：barrel/再导出映射构建器（复杂度

@@ -5,6 +5,29 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.350.0] - 2026-12-01
+
+### Changed
+
+- **extractHaskell decomposition (pure refactor)**: the Haskell symbol
+  extractor (40 estimated complexity) is regrouped around module-scope
+  helpers — `haskellClassMembers` (class-body method signatures including
+  multi-line `name` / `::` pairs), `haskellTypeLevelDecls` (module / data /
+  newtype / type-family / class / pattern), `haskellValueLevelDecls`
+  (operator signatures/definitions, value signatures, multi-line
+  signatures, function definitions with the reserved-word exclusion now a
+  `HASKELL_DEF_KEYWORDS` set) and `mergeHaskellDecls` (signature+definition
+  merge with union ranges and export-list visibility). The bare-name
+  branch keeps its "match consumes the line even without a `::` follow-up"
+  semantics by returning an empty array. Equivalence is proven by a
+  dedicated Haskell corpus A/B: a synthetic module covering export lists,
+  records, newtype, type families, class methods (including multi-line
+  signatures), pattern synonyms, operator definitions and private
+  underscore names produces a **byte-identical** complete index (16
+  symbols with exact kinds / exported flags / ranges), as do AITester and
+  skillspector; all 1043 tests pass. Complexity burden 876 → 850, max
+  41 → 37, high 140 → 139.
+
 ## [0.349.0] - 2026-12-01
 
 ### Changed

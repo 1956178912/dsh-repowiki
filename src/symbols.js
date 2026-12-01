@@ -3524,103 +3524,120 @@ function haskellModuleHeader(masked) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
  */
-function extractHaskell(lines) {
-  const masked = haskellScan(lines)
-  const header = haskellModuleHeader(masked)
-  /** @type {Array<{name:string, kind:string, index:number, moduleDecl?:boolean, parent?:string}>} */
-  const decls = []
-  for (let i = 0; i < masked.length; i++) {
-    const rawLine = masked[i]
-    const line = rawLine.trim()
-    if (line === '') continue
-    if (rawLine !== rawLine.trimStart()) continue
+/** Haskell 定义排除关键字：`type`/`data` 等保留字后跟 `=` 不算函数定义。 */
+const HASKELL_DEF_KEYWORDS = new Set([
+  'type', 'data', 'newtype', 'class', 'module', 'import', 'instance', 'deriving',
+])
 
-    const moduleMatch = /^module\s+([A-Z][\w.']*)/.exec(line)
-    if (moduleMatch) {
-      decls.push({ name: moduleMatch[1], kind: 'class', index: i, moduleDecl: true })
+/**
+ * 类方法签名：class 缩进块内、与方法体同层（第一层缩进）的签名行
+ * （含多行签名：名称单独一行、下一非空行以 `::` 开头）。
+ * @param {Array<string>} masked - 屏蔽视图。
+ * @param {number} classStart - class 声明行下标。
+ * @param {string} className - 类名（方法的 parent）。
+ * @returns {Array<{name:string, kind:string, index:number, parent:string}>} 方法声明。
+ */
+function haskellClassMembers(masked, classStart, className) {
+  const blockEnd = haskellBlockEnd(masked, classStart, 0)
+  let memberIndent = null
+  const members = []
+  for (let j = classStart + 1; j < blockEnd; j++) {
+    if (masked[j].trim() === '') continue
+    if (memberIndent === null) memberIndent = haskellIndentOf(masked[j])
+    if (haskellIndentOf(masked[j]) !== memberIndent) continue
+    const memberCode = masked[j].trim()
+    const sig = /^([a-z_][\w']*)\s*::/.exec(memberCode)
+    const opSig = /^\(([!#$%&*+./<=>?@\\^|~:-]+)\)\s*::/.exec(memberCode)
+    if (sig || opSig) {
+      members.push({ name: sig ? sig[1] : opSig[1], kind: 'method', index: j, parent: className })
       continue
     }
-    // data/newtype（含 GADT 与 data family；instance 是具体实例，跳过）
-    const dataMatch = /^(?:data|newtype)\s+(?:\([^)]*\)\s*=>\s*)?(?:(family)\s+)?(?:(instance)\s+)?([A-Z][\w']*)/.exec(line)
-    if (dataMatch && !dataMatch[2]) {
-      decls.push({ name: dataMatch[3], kind: 'class', index: i })
-      continue
-    }
-    // type family / type role / type instance
-    const typeMatch = /^type\s+(?:(family|role|instance)\s+)?([A-Z][\w']*)/.exec(line)
-    if (typeMatch && typeMatch[1] !== 'role' && typeMatch[1] !== 'instance') {
-      decls.push({ name: typeMatch[2], kind: 'class', index: i })
-      continue
-    }
-    const classMatch = /^class\s+(?:\([^)]*\)\s*=>\s*)?([A-Z][\w']*)/.exec(line)
-    if (classMatch) {
-      decls.push({ name: classMatch[1], kind: 'class', index: i })
-      // 类方法签名：class 缩进块内、与方法体同层（第一层缩进）的签名行
-      const blockEnd = haskellBlockEnd(masked, i, 0)
-      let memberIndent = null
-      for (let j = i + 1; j < blockEnd; j++) {
-        if (masked[j].trim() === '') continue
-        if (memberIndent === null) memberIndent = haskellIndentOf(masked[j])
-        if (haskellIndentOf(masked[j]) !== memberIndent) continue
-        const memberCode = masked[j].trim()
-        const sig = /^([a-z_][\w']*)\s*::/.exec(memberCode)
-        const opSig = /^\(([!#$%&*+./<=>?@\\^|~:-]+)\)\s*::/.exec(memberCode)
-        if (sig || opSig) {
-          decls.push({ name: sig ? sig[1] : opSig[1], kind: 'method', index: j, parent: classMatch[1] })
-          continue
-        }
-        // 多行签名：名称单独一行，下一非空行以 `::` 开头
-        const bare = /^([a-z_][\w']*)$/.exec(memberCode)
-        if (bare) {
-          const next = nextNonEmptyLine(masked, j + 1)
-          if (next >= 0 && next < blockEnd && /^\s*::/.test(masked[next])) {
-            decls.push({ name: bare[1], kind: 'method', index: j, parent: classMatch[1] })
-          }
-        }
-      }
-      continue
-    }
-    const patternMatch = /^pattern\s+([A-Z][\w']*)\s*(?:::|[^=]*=)/.exec(line)
-    if (patternMatch) {
-      decls.push({ name: patternMatch[1], kind: 'type', index: i })
-      continue
-    }
-    // 操作符签名/定义：(<+>) :: … 或 (<+>) a b = …
-    const opMatch = /^\(([!#$%&*+./<=>?@\\^|~:-]+)\)\s*(?:::|[^=]*=(?!=))/.exec(line)
-    if (opMatch) {
-      decls.push({ name: opMatch[1], kind: 'function', index: i })
-      continue
-    }
-    // 值签名优先于定义（类型里的 `=>` 不能被误判为定义）
-    const sigMatch = /^([a-z_][\w']*)\s*::/.exec(line)
-    if (sigMatch) {
-      decls.push({ name: sigMatch[1], kind: 'function', index: i })
-      continue
-    }
-    // 多行签名：`foo` 单独一行，下一非空行以 `::` 开头
-    const bareMatch = /^([a-z_][\w']*)$/.exec(line)
-    if (bareMatch) {
-      const next = nextNonEmptyLine(masked, i + 1)
-      if (next >= 0 && /^\s*::/.test(masked[next])) {
-        decls.push({ name: bareMatch[1], kind: 'function', index: i })
-      }
-      continue
-    }
-    const defMatch = /^([a-z_][\w']*)\s*([^=]*)=(?!=)/.exec(line)
-    if (defMatch) {
-      const name = defMatch[1]
-      // `a <+> b = …` 是中缀操作符定义：登记操作符名，而不是首操作数
-      const op = /^\(?([!#$%&*+./<=>?@\\^|~:-]+)\)?\s/.exec(defMatch[2].trim())
-      if (op) {
-        decls.push({ name: op[1], kind: 'function', index: i })
-        continue
-      }
-      if (name !== 'type' && name !== 'data' && name !== 'newtype' && name !== 'class'
-        && name !== 'module' && name !== 'import' && name !== 'instance' && name !== 'deriving') {
-        decls.push({ name, kind: 'function', index: i })
+    // 多行签名：名称单独一行，下一非空行以 `::` 开头
+    const bare = /^([a-z_][\w']*)$/.exec(memberCode)
+    if (bare) {
+      const next = nextNonEmptyLine(masked, j + 1)
+      if (next >= 0 && next < blockEnd && /^\s*::/.test(masked[next])) {
+        members.push({ name: bare[1], kind: 'method', index: j, parent: className })
       }
     }
   }
+  return members
+}
+
+/**
+ * 类型级声明：module / data / newtype / type family / pattern / class
+ * （class 附带类方法签名扫描）。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图。
+ * @param {number} i - 当前行下标。
+ * @returns {Array<object>|null} 声明数组（class 为类+方法）；未命中返回 null。
+ */
+function haskellTypeLevelDecls(line, masked, i) {
+  const moduleMatch = /^module\s+([A-Z][\w.']*)/.exec(line)
+  if (moduleMatch) return [{ name: moduleMatch[1], kind: 'class', index: i, moduleDecl: true }]
+  // data/newtype（含 GADT 与 data family；instance 是具体实例，跳过）
+  const dataMatch = /^(?:data|newtype)\s+(?:\([^)]*\)\s*=>\s*)?(?:(family)\s+)?(?:(instance)\s+)?([A-Z][\w']*)/.exec(line)
+  if (dataMatch && !dataMatch[2]) return [{ name: dataMatch[3], kind: 'class', index: i }]
+  // type family / type role / type instance
+  const typeMatch = /^type\s+(?:(family|role|instance)\s+)?([A-Z][\w']*)/.exec(line)
+  if (typeMatch && typeMatch[1] !== 'role' && typeMatch[1] !== 'instance') {
+    return [{ name: typeMatch[2], kind: 'class', index: i }]
+  }
+  const classMatch = /^class\s+(?:\([^)]*\)\s*=>\s*)?([A-Z][\w']*)/.exec(line)
+  if (classMatch) {
+    return [{ name: classMatch[1], kind: 'class', index: i },
+      ...haskellClassMembers(masked, i, classMatch[1])]
+  }
+  const patternMatch = /^pattern\s+([A-Z][\w']*)\s*(?:::|[^=]*=)/.exec(line)
+  if (patternMatch) return [{ name: patternMatch[1], kind: 'type', index: i }]
+  return null
+}
+
+/**
+ * 值级声明：操作符签名/定义、值签名、多行签名、函数定义
+ * （`a <+> b = …` 登记操作符名；保留字后跟 `=` 排除）。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图。
+ * @param {number} i - 当前行下标。
+ * @returns {Array<object>|null} 声明数组（可含 0 项表示命中但无登记）；未命中返回 null。
+ */
+function haskellValueLevelDecls(line, masked, i) {
+  // 操作符签名/定义：(<+>) :: … 或 (<+>) a b = …
+  const opMatch = /^\(([!#$%&*+./<=>?@\\^|~:-]+)\)\s*(?:::|[^=]*=(?!=))/.exec(line)
+  if (opMatch) return [{ name: opMatch[1], kind: 'function', index: i }]
+  // 值签名优先于定义（类型里的 `=>` 不能被误判为定义）
+  const sigMatch = /^([a-z_][\w']*)\s*::/.exec(line)
+  if (sigMatch) return [{ name: sigMatch[1], kind: 'function', index: i }]
+  // 多行签名：`foo` 单独一行，下一非空行以 `::` 开头（裸名命中后不再尝试定义）
+  const bareMatch = /^([a-z_][\w']*)$/.exec(line)
+  if (bareMatch) {
+    const next = nextNonEmptyLine(masked, i + 1)
+    if (next >= 0 && /^\s*::/.test(masked[next])) {
+      return [{ name: bareMatch[1], kind: 'function', index: i }]
+    }
+    return []
+  }
+  const defMatch = /^([a-z_][\w']*)\s*([^=]*)=(?!=)/.exec(line)
+  if (defMatch) {
+    const name = defMatch[1]
+    // `a <+> b = …` 是中缀操作符定义：登记操作符名，而不是首操作数
+    const op = /^\(?([!#$%&*+./<=>?@\\^|~:-]+)\)?\s/.exec(defMatch[2].trim())
+    if (op) return [{ name: op[1], kind: 'function', index: i }]
+    if (!HASKELL_DEF_KEYWORDS.has(name)) return [{ name, kind: 'function', index: i }]
+    return []
+  }
+  return null
+}
+
+/**
+ * 声明合并：签名 + 定义按作用域+名称合并、范围取并集；导出判定按
+ * 模块导出清单（无清单时按首下划线私有规则）。
+ * @param {Array<object>} decls - 声明数组。
+ * @param {Array<string>} masked - 屏蔽视图。
+ * @param {object} header - haskellModuleHeader 结果。
+ * @returns {Array<object>} 合并后的符号数组。
+ */
+function mergeHaskellDecls(decls, masked, header) {
   // 先按声明计算范围，再按作用域+名称合并（签名 + 定义，范围取并集）
   const lastNonEmpty = masked.length === 0 ? 0 : masked.reduce((last, row, index) => (
     row.trim() === '' ? last : index), 0)
@@ -3654,6 +3671,23 @@ function extractHaskell(lines) {
     }
   }
   return [...byKey.values()]
+}
+
+function extractHaskell(lines) {
+  const masked = haskellScan(lines)
+  const header = haskellModuleHeader(masked)
+  /** @type {Array<{name:string, kind:string, index:number, moduleDecl?:boolean, parent?:string}>} */
+  const decls = []
+  for (let i = 0; i < masked.length; i++) {
+    const rawLine = masked[i]
+    const line = rawLine.trim()
+    if (line === '') continue
+    if (rawLine !== rawLine.trimStart()) continue
+    const found = haskellTypeLevelDecls(line, masked, i)
+      ?? haskellValueLevelDecls(line, masked, i)
+    if (found) for (const decl of found) decls.push(decl)
+  }
+  return mergeHaskellDecls(decls, masked, header)
 }
 
 /**
