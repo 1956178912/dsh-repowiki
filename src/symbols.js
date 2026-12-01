@@ -740,6 +740,76 @@ function pythonAllNames(lines) {
 }
 
 /**
+ * 计算第 idx 行的缩进宽度。
+ * @param {string[]} lines - 代码行。
+ * @param {number} idx - 行索引。
+ * @returns {number} 缩进字符数（前导空格数，Tab 按 4 计）。
+ */
+function pythonIndentOf(lines, idx) {
+  const l = lines[idx]
+  let n = 0
+  for (const ch of l) {
+    if (ch === ' ') n++
+    else if (ch === '\t') n += 4
+    else break
+  }
+  return n
+}
+
+/**
+ * 计算"块结束行"：下一个缩进 <= 起始缩进的可执行行之前；否则文件尾。
+ * @param {string[]} lines - 代码行。
+ * @param {number} startIdx - 块声明的行索引（header 结束行）。
+ * @param {number} indent - 声明行的缩进。
+ * @returns {number} 块结束行（1-based）。
+ */
+function pythonBlockEnd(lines, startIdx, indent) {
+  for (let j = startIdx + 1; j < lines.length; j++) {
+    const t = lines[j].trim()
+    if (t === '' || t.startsWith('#')) continue
+    if (pythonIndentOf(lines, j) <= indent) return j // 下一个同级或更浅的语句之前
+  }
+  return lines.length
+}
+
+/**
+ * 计算"定义头"结束行索引：跨行参数列表 / 基类列表 / 返回注解由括号配平决定。
+ * 单行签名时返回定义行本身（与旧行为一致）；异常未闭合时最多看 40 行。
+ * @param {string[]} lines - 代码行。
+ * @param {number} startIdx - 定义声明的行索引。
+ * @returns {number} 定义头最后一行的索引（0-based）。
+ */
+function pythonHeaderEnd(lines, startIdx) {
+  let depth = 0
+  for (let j = startIdx; j < lines.length && j < startIdx + 40; j++) {
+    const text = lines[j]
+    for (const ch of text) {
+      if (ch === '(' || ch === '[' || ch === '{') depth += 1
+      else if (ch === ')' || ch === ']' || ch === '}') depth -= 1
+    }
+    if (depth <= 0) return j
+  }
+  return startIdx
+}
+
+/**
+ * 星号导入可见性：有 `__all__` 时以声明为准，否则排除下划线开头的名字。
+ * 方法（类成员）不参与星号导出判定。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {Set<string>|null} allNames - `__all__` 名字集合（无声明为 null）。
+ * @returns {void}
+ */
+function pythonApplyStarExported(symbols, allNames) {
+  for (const symbol of symbols) {
+    if (symbol.kind === 'method' || typeof symbol.name !== 'string' || !symbol.name) continue
+    const starExported = allNames === null
+      ? !symbol.name.startsWith('_')
+      : allNames.has(symbol.name)
+    if (!starExported) symbol.starExported = false
+  }
+}
+
+/**
  * 提取 Python 符号（def / async def / class，含装饰器归属与缩进块范围）。
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
@@ -748,70 +818,17 @@ function extractPython(lines) {
   const symbols = []
   /** @type {{name:string, line:number, endLine:number, indent:number}|null} */
   let currentClass = null
-
-  /**
-   * 计算第 idx 行的缩进宽度。
-   * @param {number} idx - 行索引。
-   * @returns {number} 缩进字符数（前导空格数，Tab 按 4 计）。
-   */
-  const indentOf = (idx) => {
-    const l = lines[idx]
-    let n = 0
-    for (const ch of l) {
-      if (ch === ' ') n++
-      else if (ch === '\t') n += 4
-      else break
-    }
-    return n
-  }
-
-  // 计算"块结束行"：下一个缩进 <= 起始缩进的可执行行之前；否则文件尾
-  /**
-   * @param {number} startIdx - 块声明的行索引。
-   * @param {number} indent - 声明行的缩进。
-   * @returns {number} 块结束行（1-based）。
-   */
-  const blockEnd = (startIdx, indent) => {
-    for (let j = startIdx + 1; j < lines.length; j++) {
-      const t = lines[j].trim()
-      if (t === '' || t.startsWith('#')) continue
-      if (indentOf(j) <= indent) return j // 下一个同级或更浅的语句之前
-    }
-    return lines.length
-  }
-
-  // 计算"定义头"结束行索引：跨行参数列表 / 基类列表 / 返回注解由括号配平决定。
-  // 单行签名时返回定义行本身（与旧行为一致）；异常未闭合时最多看 40 行。
-  /**
-   * @param {number} startIdx - 定义声明的行索引。
-   * @returns {number} 定义头最后一行的索引（0-based）。
-   */
-  const headerEnd = (startIdx) => {
-    let depth = 0
-    for (let j = startIdx; j < lines.length && j < startIdx + 40; j++) {
-      const text = lines[j]
-      for (const ch of text) {
-        if (ch === '(' || ch === '[' || ch === '{') depth += 1
-        else if (ch === ')' || ch === ']' || ch === '}') depth -= 1
-      }
-      if (depth <= 0) return j
-    }
-    return startIdx
-  }
-
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const trimmed = line.trim()
     if (trimmed === '' || trimmed.startsWith('#')) continue
 
-    if (trimmed.startsWith('#')) continue
-
-    const indent = indentOf(i)
+    const indent = pythonIndentOf(lines, i)
 
     // class Name(Base): 或 class Name:
     const cm = /^class\s+(?<name>[A-Za-z_][\w]*)/.exec(trimmed)
     if (cm) {
-      const endLine = blockEnd(headerEnd(i), indent)
+      const endLine = pythonBlockEnd(lines, pythonHeaderEnd(lines, i), indent)
       currentClass = { name: cm.groups.name, line: i + 1, endLine, indent }
       symbols.push({
         name: cm.groups.name,
@@ -832,22 +849,14 @@ function extractPython(lines) {
         name: dm.groups.name,
         kind: inClass ? 'method' : 'function',
         line: i + 1,
-        endLine: blockEnd(headerEnd(i), indent),
+        endLine: pythonBlockEnd(lines, pythonHeaderEnd(lines, i), indent),
         exported: false,
         parent: inClass ? currentClass.name : undefined,
       })
       continue
     }
   }
-  // 星号导入可见性：有 __all__ 时以声明为准，否则排除下划线开头的名字
-  const allNames = pythonAllNames(lines)
-  for (const symbol of symbols) {
-    if (symbol.kind === 'method' || typeof symbol.name !== 'string' || !symbol.name) continue
-    const starExported = allNames === null
-      ? !symbol.name.startsWith('_')
-      : allNames.has(symbol.name)
-    if (!starExported) symbol.starExported = false
-  }
+  pythonApplyStarExported(symbols, pythonAllNames(lines))
   return symbols
 }
 
