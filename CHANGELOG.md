@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.329.0] - 2026-12-01
+
+### Changed
+
+- **repowikiStatusTool decomposition (pure refactor)**: the status tool's
+  `execute` (79 estimated complexity) is regrouped around extracted helpers —
+  `pushIndexWarnings` (index compatibility/version warnings),
+  `countCardStaleness`, `shapeLastExtract` (knowledge snapshot shaping),
+  `analyzeWikiIntegrity` (duplicate slugs, orphaned/stale/missing/invalid
+  pages, failed pages, graph/memory digest drift, with warnings in the
+  original push order), `analyzeWikiCitations` (citation existence/range/
+  drift/coverage with its own warning channel, preserving the health-score
+  filtering contract), `countMemoryStatus`, `readStatusFacts` (bounded source
+  read → duplicates + complexity) and `compareBaselineForStatus`. The
+  remaining `execute` is locale/asset setup, small derived reports and the
+  output assembly. Equivalence is proven by full A/B differential: on
+  AITester (998 files) the complete status output is **field-for-field
+  identical** to the previous implementation (only the index `generatedAt`
+  timestamp differs, a probe artefact); all 1043 tests pass. Complexity burden
+  1768 → 1660, max complexity 87 → 86.
+
 ## [0.328.0] - 2026-12-01
 
 ### Changed

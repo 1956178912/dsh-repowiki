@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.329.0] - 2026-12-01
+
+- **repowikiStatusTool 分解（纯重构）**：状态工具 execute（79）重组为提取
+  helper——`pushIndexWarnings`（索引兼容/版本告警）、`countCardStaleness`、
+  `shapeLastExtract`（抽取快照整形）、`analyzeWikiIntegrity`（重复 slug、
+  孤儿/陈旧/缺失/非法路径页、失败页、图与记忆指纹漂移，告警保持原顺序）、
+  `analyzeWikiCitations`（引用存在性/越界/漂移/覆盖率，告警独立通道，
+  保留健康分去重过滤契约）、`countMemoryStatus`、`readStatusFacts`
+  （有界源码读取→重复块+复杂度）、`compareBaselineForStatus`；execute 只剩
+  locale/资产初始化、小型派生报告与输出装配。等价性经全量 A/B：AITester
+  （998 文件）完整 status 输出**逐字段一致**（仅索引 generatedAt 时间戳为
+  探针噪声），1043 测试全绿。负担 1768→1660、max 87→86。
+
 ## [0.328.0] - 2026-12-01
 
 - **buildIndex 分解（纯重构）**：索引编排器（估计复杂度 97）重组为提取
