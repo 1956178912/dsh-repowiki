@@ -99,8 +99,24 @@ test('nextMinor：小版本推进（§5 版本序列）', () => {
   assert.throws(() => nextMinor('x'), /无法解析版本号/)
 })
 
+/** 治理分支在当前检出中是否可解析（CI 单分支浅检出时不可解析 → 跳过 e2e，
+ *  分支结构由 dual-branch CI job（显式 fetch 全治理分支）验证）。 */
+function governanceRefsAvailable() {
+  for (const branch of ['stable', 'develop', 'upstream-mirror']) {
+    for (const ref of [branch, `origin/${branch}`]) {
+      try {
+        execFileSync('git', ['rev-parse', '--verify', ref], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] })
+      } catch {
+        return false
+      }
+    }
+  }
+  return true
+}
+
 test('verify-branches：三分支环境下退出码 0（告警不阻塞）', () => {
   if (!existsSync(path.join(ROOT, 'DSH-BASELINE.md'))) return // 非 stable/develop 检出
+  if (!governanceRefsAvailable()) return // 单分支浅检出（CI test job）；分支结构由 dual-branch CI job 验证
   try {
     execFileSync('node', ['scripts/verify-branches.mjs'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   } catch (err) {
