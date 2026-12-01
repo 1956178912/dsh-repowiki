@@ -5,6 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.348.0] - 2026-12-01
+
+### Changed
+
+- **fenceLang lookup table (pure refactor)**: the Markdown fence language
+  switch (48 estimated complexity, ~50 cases) is replaced by a
+  `FENCE_LANG_ALIASES` map (`shell` → bash, `objc` → objectivec) plus a
+  `FENCE_LANG_IDS` set covering every supported language, with the exported
+  function reduced to `aliases[lang] ?? (ids.has(lang) ? lang : '')`.
+  Equivalence is proven by an exhaustive direct differential: 59 inputs
+  (every supported language, unknown strings, empty/whitespace, non-string
+  values, wrong casing) produce **byte-identical** mappings between HEAD
+  and the refactor; the docs-consistency test (every documented language
+  must yield a non-empty fence) passes; all 1043 tests pass. Complexity
+  burden 932 → 899, max 48 → 41, high 141 → 140.
+
 ## [0.347.0] - 2026-12-01
 
 ### Changed

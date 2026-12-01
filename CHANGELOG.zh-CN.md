@@ -3,6 +3,17 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.348.0] - 2026-12-01
+
+- **fenceLang 查表重构（纯重构）**：Markdown 围栏语言 switch（复杂度
+  48，~50 个 case）改为 `FENCE_LANG_ALIASES` 别名表（shell→bash、
+  objc→objectivec）+ `FENCE_LANG_IDS` 全语言集合，函数体化为
+  `aliases[lang] ?? (ids.has(lang) ? lang : '')`。等价性经穷尽直调
+  差分：59 个输入（全部支持语言、未知串、空/空白、非字符串值、错误
+  大小写）两侧**逐字节一致**；docs-consistency 测试（文档化语言必须
+  有非空围栏标签）通过；1043 测试全绿。负担 932→899、max 48→41、
+  high 141→140。
+
 ## [0.347.0] - 2026-12-01
 
 - **usageImporters 分解（纯重构）**：导入方查找（复杂度 35）重组为模块

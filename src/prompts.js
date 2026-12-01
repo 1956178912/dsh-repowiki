@@ -145,55 +145,26 @@ export function generatePrompt(cards, stack, locale, memories = [], moduleRelati
  * @param {string} lang - 语言标识。
  * @returns {string} 围栏语言。
  */
+/** Markdown 围栏语言别名：绝大多数语言与 id 同名，仅少数有约定俗成的标签。 */
+const FENCE_LANG_ALIASES = { shell: 'bash', objc: 'objectivec' }
+
+/** 支持围栏标签的语言 id（与 compatibility.md 的语言清单同源）。 */
+const FENCE_LANG_IDS = new Set([
+  'javascript', 'typescript', 'vue', 'svelte', 'astro', 'gdscript', 'python',
+  'go', 'rust', 'java', 'csharp', 'kotlin', 'php', 'ruby', 'swift', 'scala',
+  'dart', 'elixir', 'lua', 'zig', 'gleam', 'r', 'julia', 'nim', 'ocaml',
+  'haskell', 'erlang', 'solidity', 'clojure', 'hcl', 'groovy', 'powershell',
+  'fortran', 'perl', 'pascal', 'nix', 'vbnet', 'tcl', 'fsharp', 'ada',
+  'verilog', 'systemverilog', 'matlab', 'c', 'cpp',
+])
+
+/**
+ * 语言 id → Markdown 围栏语言标签（``` 标记）。未登记的语言返回空串，
+ * 由调用方决定回退（多数为 plain text）。
+ * @param {string} lang - 语言 id。
+ * @returns {string} 围栏标签；未知语言为 ''。
+ */
 export function fenceLang(lang) {
-  switch (lang) {
-    case 'javascript': return 'javascript'
-    case 'typescript': return 'typescript'
-    case 'vue': return 'vue'
-    case 'svelte': return 'svelte'
-    case 'astro': return 'astro'
-    case 'gdscript': return 'gdscript'
-    case 'python': return 'python'
-    case 'go': return 'go'
-    case 'rust': return 'rust'
-    case 'java': return 'java'
-    case 'csharp': return 'csharp'
-    case 'kotlin': return 'kotlin'
-    case 'php': return 'php'
-    case 'ruby': return 'ruby'
-    case 'swift': return 'swift'
-    case 'scala': return 'scala'
-    case 'dart': return 'dart'
-    case 'elixir': return 'elixir'
-    case 'lua': return 'lua'
-    case 'zig': return 'zig'
-    case 'gleam': return 'gleam'
-    case 'shell': return 'bash'
-    case 'r': return 'r'
-    case 'julia': return 'julia'
-    case 'nim': return 'nim'
-    case 'ocaml': return 'ocaml'
-    case 'haskell': return 'haskell'
-    case 'erlang': return 'erlang'
-    case 'solidity': return 'solidity'
-    case 'clojure': return 'clojure'
-    case 'hcl': return 'hcl'
-    case 'groovy': return 'groovy'
-    case 'powershell': return 'powershell'
-    case 'fortran': return 'fortran'
-    case 'perl': return 'perl'
-    case 'pascal': return 'pascal'
-    case 'nix': return 'nix'
-    case 'vbnet': return 'vbnet'
-    case 'tcl': return 'tcl'
-    case 'fsharp': return 'fsharp'
-    case 'ada': return 'ada'
-    case 'verilog': return 'verilog'
-    case 'systemverilog': return 'systemverilog'
-    case 'objc': return 'objectivec'
-    case 'matlab': return 'matlab'
-    case 'c': return 'c'
-    case 'cpp': return 'cpp'
-    default: return ''
-  }
+  if (typeof lang !== 'string') return ''
+  return FENCE_LANG_ALIASES[lang] ?? (FENCE_LANG_IDS.has(lang) ? lang : '')
 }
