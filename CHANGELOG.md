@@ -5,6 +5,24 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.347.0] - 2026-12-01
+
+### Changed
+
+- **usageImporters decomposition (pure refactor)**: the importer lookup
+  (35 estimated complexity) is regrouped around module-scope helpers —
+  `isUsageImporterEdge` (per-edge filter cascade: named/wildcard hit, Python
+  `__all__` narrowing, Dart `hide` exclusion, Rust/Go wildcard visibility),
+  `usageEdgeAliases` (local alias extraction; reexport edges' aliases are
+  export-name mappings, not importer bindings), `addUsageImporter`
+  (per-path line/alias registration) and `summarizeUsageImporters` (sorted
+  output). Equivalence is proven by three result-level A/B differentials:
+  `repowiki-cards usages=true` plus a deterministic direct target set on
+  AITester and skillspector, and the `repowiki-context` symbol-anchor with
+  usages combination — all **byte-identical** between HEAD and the refactor;
+  all 1043 tests pass. Complexity burden 953 → 932, max 48 and high 141
+  unchanged.
+
 ## [0.346.0] - 2026-12-01
 
 ### Changed

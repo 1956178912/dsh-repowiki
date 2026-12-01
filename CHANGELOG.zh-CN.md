@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.347.0] - 2026-12-01
+
+- **usageImporters 分解（纯重构）**：导入方查找（复杂度 35）重组为模块
+  作用域 helper——`isUsageImporterEdge`（逐边过滤级联：具名/星号命中、
+  Python `__all__` 收窄、Dart `hide` 排除、Rust/Go 通配可见性）、
+  `usageEdgeAliases`（本地别名提取；再导出边的 aliases 是导出名映射
+  而非导入方绑定名）、`addUsageImporter`（逐文件行号/别名登记）、
+  `summarizeUsageImporters`（排序汇总）。等价性经三路结果级 A/B：
+  AITester 与 skillspector 的 `repowiki-cards usages=true` + 确定性
+  直调目标集、以及 `repowiki-context` 符号锚点+usages 组合——全部与
+  HEAD **逐字节一致**；1043 测试全绿。负担 953→932、max 48、
+  high 141 不变。
+
 ## [0.346.0] - 2026-12-01
 
 - **WikiPanel 分解（纯重构）**：Wiki 面板（复杂度 39）重组为工厂作用域

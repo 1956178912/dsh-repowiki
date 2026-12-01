@@ -188,6 +188,75 @@ export function findSymbolUsages(source, symbolName, options = {}) {
  * @returns {Array<{path:string, importLines:number[], names?:string[]}>}
  *   按路径排序的依赖方；别名导入时 `names` 为导入方实际使用的名字。
  */
+/** 边是否是符号的潜在导入方：具名/星号命中之后过 Python `__all__` 收窄、
+ * Dart `hide` 排除与 Rust/Go 通配可见性三道过滤。
+ * @param {{from:string, to:string, symbols?:string[], hidden?:string[]}} edge - 索引边。
+ * @param {{path:string, name:string}} symbol - 目标符号。
+ * @param {{pythonFiles:Set<string>, pythonStarVisibility:Map<string, Set<string>>,
+ *   wildcardImports:Map<string, Set<string>>}} ctx - 语言特定过滤数据。
+ * @returns {boolean} 通过过滤返回 true。
+ */
+function isUsageImporterEdge(edge, symbol, { pythonFiles, pythonStarVisibility, wildcardImports }) {
+  const names = Array.isArray(edge.symbols) ? edge.symbols : []
+  // `*`（命名空间导入/`export *`）可能引用任意符号：作为潜在导入方参与
+  // 词法扫描，是否真的使用由扫描结果决定
+  if (!names.includes(symbol.name) && !names.includes('*')) return false
+  // Python 星号导入按 __all__/下划线收窄：排除名不算潜在导入方
+  if (names.includes('*') && pythonFiles.has(edge.from) && pythonStarVisibility.has(edge.to)
+    && !pythonStarVisibility.get(edge.to).has(symbol.name)) return false
+  // Dart `hide`：星号导入的排除名不算潜在导入方
+  if (names.includes('*') && Array.isArray(edge.hidden) && edge.hidden.includes(symbol.name)) return false
+  // Rust/Go 通配导入不触达私有项与方法：显式具名边不受影响
+  const wildcardVisible = wildcardImports.get(edge.to)
+  if (wildcardVisible && !names.includes(symbol.name) && !wildcardVisible.has(symbol.name)) return false
+  return true
+}
+
+/** 提取边的别名导入名（与定义名不同的本地绑定名）；再导出边的 aliases
+ * 是导出名映射，不是导入方本地绑定名。
+ * @param {{kind?:string, aliases?:Array<{from:string, to:string}>}} edge - 索引边。
+ * @param {{name:string}} symbol - 目标符号。
+ * @returns {string[]} 本地别名数组。
+ */
+function usageEdgeAliases(edge, symbol) {
+  const reexportEdge = edge.kind === 'export-from' || edge.kind === 'reexport'
+  if (reexportEdge) return []
+  return (Array.isArray(edge.aliases) ? edge.aliases : [])
+    .filter(alias => alias && alias.from === symbol.name && typeof alias.to === 'string')
+    .map(alias => alias.to)
+}
+
+/** 登记一个依赖方、import 行号与别名（导入方实际使用的名字）。
+ * @param {Map<string, {lines:Set<number>, names:Set<string>}>} byPath - 导入方表（写入侧）。
+ * @param {{name:string}} symbol - 目标符号（别名排除定义名自身）。
+ * @param {string} path - 依赖方文件。
+ * @param {number|undefined} line - import 行号。
+ * @param {string[]} [names] - 别名导入名。
+ * @returns {void}
+ */
+function addUsageImporter(byPath, symbol, path, line, names = []) {
+  let entry = byPath.get(path)
+  if (!entry) {
+    entry = { lines: new Set(), names: new Set() }
+    byPath.set(path, entry)
+  }
+  if (Number.isInteger(line) && line > 0) entry.lines.add(line)
+  for (const name of names) {
+    if (typeof name === 'string' && name && name !== symbol.name) entry.names.add(name)
+  }
+}
+
+/** 导入方表 → 排序结果（行号升序、别名字典序、按路径排序）。 */
+function summarizeUsageImporters(byPath) {
+  return [...byPath.entries()]
+    .map(([path, entry]) => ({
+      path,
+      importLines: [...entry.lines].sort((a, b) => a - b),
+      ...(entry.names.size > 0 ? { names: [...entry.names].sort() } : {}),
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path))
+}
+
 export function usageImporters(edges = [], symbol, files = []) {
   if (!symbol || typeof symbol.path !== 'string' || typeof symbol.name !== 'string') return []
   const pythonFiles = new Set(
@@ -198,60 +267,18 @@ export function usageImporters(edges = [], symbol, files = []) {
   const wildcardImports = wildcardImportedNamesByFile(files)
   /** @type {Map<string, {lines:Set<number>, names:Set<string>}>} */
   const byPath = new Map()
-  /**
-   * 登记一个依赖方、import 行号与别名（导入方实际使用的名字）。
-   * @param {string} path - 依赖方文件。
-   * @param {number|undefined} line - import 行号。
-   * @param {string[]} [names] - 别名导入名（与定义名不同）。
-   * @returns {void}
-   */
-  const addImporter = (path, line, names = []) => {
-    let entry = byPath.get(path)
-    if (!entry) {
-      entry = { lines: new Set(), names: new Set() }
-      byPath.set(path, entry)
-    }
-    if (Number.isInteger(line) && line > 0) entry.lines.add(line)
-    for (const name of names) {
-      if (typeof name === 'string' && name && name !== symbol.name) entry.names.add(name)
-    }
-  }
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.to !== symbol.path || edge.from === symbol.path) continue
-    const names = Array.isArray(edge.symbols) ? edge.symbols : []
-    // `*`（命名空间导入/`export *`）可能引用任意符号：作为潜在导入方参与
-    // 词法扫描，是否真的使用由扫描结果决定
-    if (!names.includes(symbol.name) && !names.includes('*')) continue
-    // Python 星号导入按 __all__/下划线收窄：排除名不算潜在导入方
-    if (names.includes('*') && pythonFiles.has(edge.from) && pythonStarVisibility.has(edge.to)
-      && !pythonStarVisibility.get(edge.to).has(symbol.name)) continue
-    // Dart `hide`：星号导入的排除名不算潜在导入方
-    if (names.includes('*') && Array.isArray(edge.hidden) && edge.hidden.includes(symbol.name)) continue
-    // Rust/Go 通配导入不触达私有项与方法：显式具名边不受影响
-    const wildcardVisible = wildcardImports.get(edge.to)
-    if (wildcardVisible && !names.includes(symbol.name) && !wildcardVisible.has(symbol.name)) continue
-    // 再导出边上的 aliases 是导出名映射，不是导入方本地绑定名
-    const reexportEdge = edge.kind === 'export-from' || edge.kind === 'reexport'
-    const aliases = reexportEdge
-      ? []
-      : (Array.isArray(edge.aliases) ? edge.aliases : [])
-        .filter(alias => alias && alias.from === symbol.name && typeof alias.to === 'string')
-        .map(alias => alias.to)
-    addImporter(edge.from, edge.line, aliases)
+    if (!isUsageImporterEdge(edge, symbol, { pythonFiles, pythonStarVisibility, wildcardImports })) continue
+    addUsageImporter(byPath, symbol, edge.from, edge.line, usageEdgeAliases(edge, symbol))
   }
   if (files.length > 0) {
     for (const site of reexportImportSites(edges, files, symbol.path, symbol.name)) {
-      addImporter(site.path, site.line, site.names)
+      addUsageImporter(byPath, symbol, site.path, site.line, site.names)
     }
   }
-  return [...byPath.entries()]
-    .map(([path, entry]) => ({
-      path,
-      importLines: [...entry.lines].sort((a, b) => a - b),
-      ...(entry.names.size > 0 ? { names: [...entry.names].sort() } : {}),
-    }))
-    .sort((a, b) => a.path.localeCompare(b.path))
+  return summarizeUsageImporters(byPath)
 }
 
 /**
