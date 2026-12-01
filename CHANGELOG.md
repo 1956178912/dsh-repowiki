@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.344.0] - 2026-12-01
+
+### Changed
+
+- **computeSymbolImpact decomposition (pure refactor)**: the symbol-scope
+  impact computation (45 estimated complexity) is regrouped along its five
+  data-flow stages — `impactDepthLimit` (depth/result clamping),
+  `selectedSymbolsByPath` (changed symbols grouped by defining file),
+  `collectImportImpact` (by-index build, wildcard vs named import matching
+  against selected symbols), `addReexportImpact` (barrel reexport sites
+  count as directly impacted), `collectCallImpact` (deduplicated call-site
+  evidence with its own cap) and `expandImpactBfs` (breadth-first expansion
+  with result truncation and untruncated test entries). The two previously
+  duplicated three-line insertions (direct-symbol set and reference-site
+  merge) now share `addDirectSymbol` / `addReferenceSite`. Equivalence is
+  proven by a result-level A/B differential on AITester: `repowiki-impact`
+  file scope (472 impacted) and symbol scope (60 impacted, callBlast) plus
+  rendered text are **byte-identical** between HEAD and the refactor; all
+  1043 tests pass. Complexity burden 1067 → 1036, high 145 → 144, max 48
+  unchanged.
+
 ## [0.343.0] - 2026-12-01
 
 ### Changed

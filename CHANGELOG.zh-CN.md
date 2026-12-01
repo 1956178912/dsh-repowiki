@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.344.0] - 2026-12-01
+
+- **computeSymbolImpact 分解（纯重构）**：符号级影响面计算（复杂度 45）
+  按五段数据流重组——`impactDepthLimit`（深度/结果上限钳制）、
+  `selectedSymbolsByPath`（变更符号按定义文件分组）、
+  `collectImportImpact`（byTo 边索引 + 通配/具名导入匹配选中符号）、
+  `addReexportImpact`（barrel 再导出站点算直接影响）、
+  `collectCallImpact`（去重调用站点证据与独立上限）、
+  `expandImpactBfs`（广度优先展开与结果截断、testEntries 不截断）；
+  原两处重复的三行插入（direct 集合与引用站点合并）合并为
+  `addDirectSymbol`/`addReferenceSite`。等价性经结果级 A/B：AITester
+  上 `repowiki-impact` 文件级（472 impacted）与符号级（60 impacted，
+  callBlast）及渲染文本与 HEAD **逐字节一致**；1043 测试全绿。
+  负担 1067→1036、high 145→144、max 48 不变。
+
 ## [0.343.0] - 2026-12-01
 
 - **maskSources 状态机分解（纯重构）**：注释/字符串遮蔽状态机（复杂度

@@ -359,9 +359,15 @@ export function resolveSymbolChanges(index, changed = [], inputs = [], root = ''
  *   tests:Array<{path:string, depth:number}>, testsTruncated:boolean}}
  *   精确直接影响与保守传递影响、受影响测试。
  */
-export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit = MAX_IMPACT_DOCS, files = [], calls = []) {
+/** 钳制深度与结果上限（非法值回退默认）。 */
+function impactDepthLimit(depth, limit) {
   const maxDepth = Number.isInteger(depth) ? Math.min(MAX_IMPACT_DEPTH, Math.max(1, depth)) : 2
   const maxResults = Number.isInteger(limit) ? Math.min(MAX_IMPACT_ENTRIES, Math.max(1, limit)) : MAX_IMPACT_DOCS
+  return { maxDepth, maxResults }
+}
+
+/** 变更符号按定义文件分组（path → 符号名集合）。 */
+function selectedSymbolsByPath(resolved) {
   /** @type {Map<string, Set<string>>} */
   const selected = new Map()
   for (const symbol of resolved) {
@@ -372,12 +378,42 @@ export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit 
     }
     names.add(symbol.name)
   }
+  return selected
+}
+
+/** 往“文件 → 直接受影响符号”集合登记一个符号（不存在则建集合）。 */
+function addDirectSymbol(directSymbolsByPath, path, name) {
+  let direct = directSymbolsByPath.get(path)
+  if (!direct) {
+    direct = new Set()
+    directSymbolsByPath.set(path, direct)
+  }
+  direct.add(name)
+}
+
+/** 登记一处 import 引用位置（同文件同行合并，符号并入 site.symbols）。 */
+function addReferenceSite(referenceSites, path, line, name) {
+  const key = `${path}\u0000${line}`
+  let site = referenceSites.get(key)
+  if (!site) {
+    site = { path, line, symbols: new Set() }
+    referenceSites.set(key, site)
+  }
+  site.symbols.add(name)
+}
+
+/**
+ * 直属 import 证据：按 to 建边索引（BFS 复用），选中符号的直接导入方
+ * 记入 directSymbolsByPath 与 referenceSites。
+ *  命名空间导入/`export *` 通配符：目标文件里被选中的符号都可能受影响；
+ * Rust/Go 通配只触达公开模块级项，私有项/方法不进入影响面。
+ * @returns {{directSymbolsByPath:Map, referenceSites:Map, byTo:Map<string, IndexEdge[]>}}。
+ */
+function collectImportImpact(edges, selected, wildcardImports) {
   /** @type {Map<string, Set<string>>} */
   const directSymbolsByPath = new Map()
   /** @type {Map<string, {path:string, line:number, symbols:Set<string>}>} */
   const referenceSites = new Map()
-  // Rust/Go 通配导入只触达公开模块级项：私有项/方法不算受影响的导入
-  const wildcardImports = wildcardImportedNamesByFile(files)
   /** @type {Map<string, IndexEdge[]>} */
   const byTo = new Map()
   for (const edge of edges) {
@@ -389,53 +425,39 @@ export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit 
     if (!names) continue
     const edgeSymbols = (Array.isArray(edge.symbols) ? edge.symbols : [])
       .filter(name => typeof name === 'string')
-    // 命名空间导入/`export *` 通配符：目标文件里被选中的符号都可能受影响；
-    // Rust/Go 通配只触达公开模块级项，私有项/方法不进入影响面
     const wildcardVisible = wildcardImports.get(edge.to)
     const imported = edgeSymbols.includes('*')
       ? [...names].filter(name => !wildcardVisible || edgeSymbols.includes(name) || wildcardVisible.has(name))
       : edgeSymbols.filter(name => names.has(name))
     if (imported.length === 0) continue
-    let direct = directSymbolsByPath.get(edge.from)
-    if (!direct) {
-      direct = new Set()
-      directSymbolsByPath.set(edge.from, direct)
-    }
-    for (const name of imported) direct.add(name)
+    for (const name of imported) addDirectSymbol(directSymbolsByPath, edge.from, name)
     const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : 0
-    const key = `${edge.from}\u0000${line}`
-    let site = referenceSites.get(key)
-    if (!site) {
-      site = { path: edge.from, line, symbols: new Set() }
-      referenceSites.set(key, site)
-    }
-    for (const name of imported) site.symbols.add(name)
+    for (const name of imported) addReferenceSite(referenceSites, edge.from, line, name)
   }
-  // 再导出链：经 barrel 导入的文件与中间 barrel 也算直接受影响
-  if (files.length > 0) {
-    for (const [targetPath, names] of selected) {
-      for (const name of names) {
-        for (const site of reexportImportSites(edges, files, targetPath, name, { includeReexports: true })) {
-          let direct = directSymbolsByPath.get(site.path)
-          if (!direct) {
-            direct = new Set()
-            directSymbolsByPath.set(site.path, direct)
-          }
-          direct.add(name)
-          const line = site.line ?? 0
-          const key = `${site.path}\u0000${line}`
-          let refSite = referenceSites.get(key)
-          if (!refSite) {
-            refSite = { path: site.path, line, symbols: new Set() }
-            referenceSites.set(key, refSite)
-          }
-          refSite.symbols.add(name)
-        }
+  return { directSymbolsByPath, referenceSites, byTo }
+}
+
+/**
+ * 再导出链：经 barrel 导入的文件与中间 barrel 也算直接受影响。
+ */
+function addReexportImpact(edges, files, selected, directSymbolsByPath, referenceSites) {
+  if (files.length === 0) return
+  for (const [targetPath, names] of selected) {
+    for (const name of names) {
+      for (const site of reexportImportSites(edges, files, targetPath, name, { includeReexports: true })) {
+        addDirectSymbol(directSymbolsByPath, site.path, name)
+        addReferenceSite(referenceSites, site.path, site.line ?? 0, name)
       }
     }
   }
-  // 函数级调用边：调用变更符号的函数所在文件也是直接影响方。调用证据与
-  // import 证据分开报告，便于区分"导入了符号"与"真的调用了它"。
+}
+
+/**
+ * 函数级调用边：调用变更符号的函数所在文件也是直接影响方。调用证据与
+ * import 证据分开报告，便于区分"导入了符号"与"真的调用了它"。
+ * @returns {{callImpact:Array, callImpactTruncated:boolean}}。
+ */
+function collectCallImpact(calls, selected, directSymbolsByPath) {
   /** @type {Array<{path:string, line:number, symbol:string, caller:string, target:string}>} */
   const callImpact = []
   /** @type {Set<string>} */
@@ -462,17 +484,17 @@ export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit 
         callImpactTruncated = true
       }
     }
-    let direct = directSymbolsByPath.get(call.from)
-    if (!direct) {
-      direct = new Set()
-      directSymbolsByPath.set(call.from, direct)
-    }
-    direct.add(call.toSymbol)
+    addDirectSymbol(directSymbolsByPath, call.from, call.toSymbol)
   }
-  const references = [...referenceSites.values()]
-    .map(site => ({ path: site.path, line: site.line, symbols: [...site.symbols].sort() }))
-    .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
-  callImpact.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.symbol.localeCompare(b.symbol))
+  return { callImpact, callImpactTruncated }
+}
+
+/**
+ * 影响面 BFS 展开：直接影响方起深度 1，沿 byTo 反向逐层展开到 maxDepth；
+ * maxResults 截断 impacted，testEntries 不截断（判定测试归属用）。
+ * @returns {{impacted:Array, testEntries:Array, total:number, direct:number}}。
+ */
+function expandImpactBfs(byTo, selected, directSymbolsByPath, maxDepth, maxResults) {
   const seen = new Set(selected.keys())
   /** @type {Array<{path:string, depth:number}>} */
   const queue = []
@@ -505,6 +527,23 @@ export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit 
     }
   }
   impacted.sort((a, b) => a.depth - b.depth || a.path.localeCompare(b.path))
+  return { impacted, testEntries, total, direct }
+}
+
+export function computeSymbolImpact(edges = [], resolved = [], depth = 2, limit = MAX_IMPACT_DOCS, files = [], calls = []) {
+  const { maxDepth, maxResults } = impactDepthLimit(depth, limit)
+  const selected = selectedSymbolsByPath(resolved)
+  // Rust/Go 通配导入只触达公开模块级项：私有项/方法不算受影响的导入
+  const wildcardImports = wildcardImportedNamesByFile(files)
+  const { directSymbolsByPath, referenceSites, byTo } = collectImportImpact(edges, selected, wildcardImports)
+  addReexportImpact(edges, files, selected, directSymbolsByPath, referenceSites)
+  const { callImpact, callImpactTruncated } = collectCallImpact(calls, selected, directSymbolsByPath)
+  const references = [...referenceSites.values()]
+    .map(site => ({ path: site.path, line: site.line, symbols: [...site.symbols].sort() }))
+    .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
+  callImpact.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.symbol.localeCompare(b.symbol))
+  const { impacted, testEntries, total, direct } =
+    expandImpactBfs(byTo, selected, directSymbolsByPath, maxDepth, maxResults)
   const tests = collectAffectedTests(testEntries)
   return {
     impacted, references, callImpact, callImpactTruncated,
