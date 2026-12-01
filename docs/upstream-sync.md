@@ -53,6 +53,19 @@ node scripts/upstream-diff.mjs --from dsh-v0.2.1-rc.5 --to upstream/master
 > 检测是**契约级近似**：本项目零构建期依赖（`src/types.d.ts` 手模最小 seam），因此检测关注包导出与 seam 文档，而非完整类型图。
 > 导出签名比较只覆盖入口文件中函数声明的参数文本（结构性近似），类型级差异需人工审读 seam 文档（见 UB-010 类条目）。
 
+**第三杠杆：`!` 提交的文档级裁决**。上游每个 `!:` 破坏性提交多半配一份
+`docs/upgrade-guide/<版本>/<主题>/guide.md`（迁移清单式）；对零依赖插件，先逐条
+比对迁移清单与本项目实际 API 用法，常无一项适用即可判"已解决（文档级验证）"，
+无需安装新宿主：
+- UB-001（tool-registry-roots 指南八项迁移清单 ↔ 本插件仅用无选项 `register`）
+- UB-002（ui-renderer README：渲染根为渲染器内部设施，"components need no wrapper
+  or extra props"）
+- UB-003（bundle-row-package-selection 指南：profile 自身 patch 行 + 未声明依赖
+  的行 unchanged）
+
+文档级裁决与源码级（`verify-host-tokens --git-ref`）、架构免疫（零构建依赖）合称
+**三重免机验证**——只有三者都不能覆盖的条目才需要宿主实机。
+
 ## 5. commit 规范
 
 - 本地修改（适配层、基线升级、治理文件）以独立 commit 提交，统一 **`local:` 前缀**；适配 commit 的 message 引用 UPSTREAM-BREAKING.md 条目编号，例如：
