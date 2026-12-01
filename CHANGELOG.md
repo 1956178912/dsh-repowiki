@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.334.0] - 2026-12-01
+
+### Changed
+
+- **renderMermaidDiagram decomposition (pure refactor)**: the wiki mermaid
+  renderer (58 estimated complexity) is regrouped around three extracted
+  helpers — `parseMermaidNode` (shape/label extraction with quoted-label and
+  paren/threshold handling), `parseMermaidGraph` (line scan: header/direction
+  detection, four arrow kinds, subgraph membership, directive lines skipped,
+  returns `{nodes, edges, groups, ids, dir}` or null for unsupported diagram
+  types) and `layoutMermaidNodes` (iterative longest-path layering with a
+  bounded relaxation loop, CJK-aware width estimation, LR column / TD row
+  placement returning `{positions, width, height}`). `renderMermaidDiagram`
+  keeps only SVG element assembly. Equivalence is proven by a UI-level A/B
+  differential: a wiki page with a 7-diagram battery (TD/LR, rounded/rect/
+  circle/cylinder/decision shapes, edge labels, subgraphs, quoted labels,
+  classDef/style directives, unsupported `sequenceDiagram`, empty graph) is
+  mounted through the client smoke harness and all rendered SVG subtrees are
+  **byte-identical** between HEAD and the refactor; all 1043 tests pass.
+  Complexity burden 1390 → 1361.
+
 ## [0.333.0] - 2026-12-01
 
 ### Changed

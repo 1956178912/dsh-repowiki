@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.334.0] - 2026-12-01
+
+- **renderMermaidDiagram 分解（纯重构）**：Wiki 的 mermaid 渲染器（58）
+  重组为三个提取 helper——`parseMermaidNode`（形状/标签抽取，引号标签
+  与括号阈值处理）、`parseMermaidGraph`（逐行扫描：表头方向识别、四种
+  箭头、subgraph 成员归属、directive 行跳过，返回
+  `{nodes, edges, groups, ids, dir}`，不支持的图类型返回 null）、
+  `layoutMermaidNodes`（最长路径分层 + 有界松弛循环、中文感知宽度估算、
+  LR 纵列 / TD 横排布置，返回 `{positions, width, height}`）；
+  `renderMermaidDiagram` 只保留 SVG 元素组装。等价性经 UI 级 A/B：含 7 个
+  图的电池（TD/LR、圆角/矩形/圆/柱/判断形状、边标签、subgraph、引号
+  标签、classDef/style 指令、不支持的 sequenceDiagram、空图）经客户端
+  冒烟桩挂载，全部渲染出的 SVG 子树**逐字节一致**；1043 测试全绿。
+  负担 1390→1361。
+
 ## [0.333.0] - 2026-12-01
 
 - **extractReceiverOrigins 分解（纯重构）**：receiver 来源提取器（55）

@@ -3760,20 +3760,47 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 极简 mermaid flowchart 渲染（零依赖，纯 SVG）。
-     * 只支持生成 prompt 约定出的常见子集：`flowchart|graph TD|TB|LR`、
-     * 节点 `id[label]` / `id(label)` / `id{label}` / `id((label))`（含
-     * `[[..]]`、`{{..}}`）、边 `-->` / `---` / `==>` / `-.->`（可带
-     * `|label|`），以及 `subgraph 名称` … `end` 分组（渲染为虚线框 +
-     * 组名）。`%%` 注释与 classDef/style 等指令行跳过；其他图类型
-     * （sequenceDiagram 等）返回 null，由调用方降级为代码块。
-     * 布局为确定性分层：TD 按最长路径分层、层内按出现顺序排列；LR 交换
-     * 轴。环回边反向连接，环不会无限展开（迭代上限 12 层）。
-     * @param {string} source - mermaid 源码（围栏内文本）。
-     * @param {number} key - React key。
-     * @returns {object|null} SVG 元素；无法识别时 null。
+     * 解析一个 mermaid 节点引用（id + 可选形状/标签）。
+     * @param {string} raw - 原文片段。
+     * @returns {{id:string, label:string, shape:string}|null} 节点；无法识别时 null。
      */
-    function renderMermaidDiagram(source, key) {
+    function parseMermaidNode(raw) {
+      const text = String(raw ?? '').trim()
+      const m = /^([A-Za-z0-9_]+)\s*(.*)$/.exec(text)
+      if (!m) return null
+      const id = m[1]
+      const rest = (m[2] ?? '').trim()
+      let shape = 'rect'
+      let label = id
+      /**
+       * 尝试剥离一层形状括号。
+       * @param {string} open - 起始标记。
+       * @param {string} close - 结束标记。
+       * @param {string} name - 形状名。
+       * @returns {boolean} 是否匹配。
+       */
+      const wrap = (open, close, name) => {
+        if (!rest.startsWith(open) || !rest.endsWith(close) || rest.length <= open.length + close.length - 1) return false
+        shape = name
+        label = rest.slice(open.length, rest.length - close.length).trim()
+        return true
+      }
+      wrap('((', '))', 'circle') || wrap('[(', ')]', 'round') || wrap('[[', ']]', 'rect')
+        || wrap('{{', '}}', 'diamond') || wrap('[', ']', 'rect')
+        || wrap('(', ')', 'round') || wrap('{', '}', 'diamond')
+      label = label.replace(/^["']+|["']+$/g, '')
+      return { id, label: label || id, shape }
+    }
+
+    /**
+     * 解析 mermaid flowchart 源码为节点/边/分组（纯字符串处理，无渲染依赖）。
+     * `%%` 注释与 classDef/style 等指令行跳过；非 flowchart/graph 或无节点时 null。
+     * @param {string} source - mermaid 源码。
+     * @returns {{nodes:Map<string, {label:string, shape:string}>,
+     *   edges:Array<{from:string, to:string, label:string}>,
+     *   groups:Map<string, string[]>, ids:string[], dir:string}|null} 解析结果。
+     */
+    function parseMermaidGraph(source) {
       const ARROWS = ['-.->', '==>', '-->', '---']
       const lines = String(source ?? '').split('\n').map(line => line.trim())
         .filter(line => line.length > 0 && !line.startsWith('%%'))
@@ -3783,38 +3810,6 @@ window.__ModuleLoader__.load({
       const DIRECTIVE = /^(?:subgraph|end\b|classDef\b|class\s|style\s|linkStyle\b|click\s|direction\s)/
       /** @type {Map<string, {label:string, shape:string}>} */
       const nodes = new Map()
-      /**
-       * 解析一个节点引用（id + 可选形状/标签）。
-       * @param {string} raw - 原文片段。
-       * @returns {{id:string, label:string, shape:string}|null} 节点；无法识别时 null。
-       */
-      const parseNode = (raw) => {
-        const text = String(raw ?? '').trim()
-        const m = /^([A-Za-z0-9_]+)\s*(.*)$/.exec(text)
-        if (!m) return null
-        const id = m[1]
-        const rest = (m[2] ?? '').trim()
-        let shape = 'rect'
-        let label = id
-        /**
-         * 尝试剥离一层形状括号。
-         * @param {string} open - 起始标记。
-         * @param {string} close - 结束标记。
-         * @param {string} name - 形状名。
-         * @returns {boolean} 是否匹配。
-         */
-        const wrap = (open, close, name) => {
-          if (!rest.startsWith(open) || !rest.endsWith(close) || rest.length <= open.length + close.length - 1) return false
-          shape = name
-          label = rest.slice(open.length, rest.length - close.length).trim()
-          return true
-        }
-        wrap('((', '))', 'circle') || wrap('[(', ')]', 'round') || wrap('[[', ']]', 'rect')
-          || wrap('{{', '}}', 'diamond') || wrap('[', ']', 'rect')
-          || wrap('(', ')', 'round') || wrap('{', '}', 'diamond')
-        label = label.replace(/^["']+|["']+$/g, '')
-        return { id, label: label || id, shape }
-      }
       /** @type {Array<{from:string, to:string, label:string}>} */
       const edges = []
       /** @type {Map<string, string[]>} subgraph 组名 → 成员节点（按出现顺序）。 */
@@ -3856,7 +3851,7 @@ window.__ModuleLoader__.load({
           }
         }
         if (arrowAt < 0) {
-          const node = parseNode(line)
+          const node = parseMermaidNode(line)
           if (node) {
             const known = nodes.has(node.id)
             if (!known) nodes.set(node.id, { label: node.label, shape: node.shape })
@@ -3864,7 +3859,7 @@ window.__ModuleLoader__.load({
           }
           continue
         }
-        const left = parseNode(line.slice(0, arrowAt))
+        const left = parseMermaidNode(line.slice(0, arrowAt))
         let rightText = line.slice(arrowAt + arrow.length).trim()
         let edgeLabel = ''
         if (rightText.startsWith('|')) {
@@ -3874,7 +3869,7 @@ window.__ModuleLoader__.load({
             rightText = rightText.slice(close + 1).trim()
           }
         }
-        const right = parseNode(rightText)
+        const right = parseMermaidNode(rightText)
         if (!left || !right) continue
         for (const node of [left, right]) {
           const known = nodes.get(node.id)
@@ -3885,8 +3880,19 @@ window.__ModuleLoader__.load({
         edges.push({ from: left.id, to: right.id, label: edgeLabel })
       }
       if (nodes.size === 0) return null
+      return { nodes, edges, groups, ids: [...nodes.keys()], dir }
+    }
 
-      // 分层：迭代松弛求最长路径（环在 12 次内收敛/截断）
+    /**
+     * 确定性分层布局：迭代松弛求最长路径（环在 12 次内收敛/截断），
+     * TD 按层横向排布、LR 交换轴（列内纵向）。
+     * @param {{nodes:Map<string, {label:string}>, edges:Array, dir:string}} graph -
+     *   parseMermaidGraph 结果。
+     * @returns {{positions:Map<string, {x:number, y:number, w:number, h:number}>,
+     *   width:number, height:number}} 坐标与画布尺寸。
+     */
+    function layoutMermaidNodes({ nodes, edges, dir }) {
+      const NODE_H = 30
       const ids = [...nodes.keys()]
       const layer = new Map(ids.map(id => [id, 0]))
       const maxIter = Math.min(ids.length + 1, 12)
@@ -3901,8 +3907,6 @@ window.__ModuleLoader__.load({
         }
         if (!changed) break
       }
-
-      const NODE_H = 30
       /**
        * 估算节点宽度（中文按 12px、其余按 7px 计）。
        * @param {string} label - 节点标签。
@@ -3949,6 +3953,28 @@ window.__ModuleLoader__.load({
           x += colW + 56
         }
       }
+      return { positions, width, height }
+    }
+
+    /**
+     * 极简 mermaid flowchart 渲染（零依赖，纯 SVG）。
+     * 只支持生成 prompt 约定出的常见子集：`flowchart|graph TD|TB|LR`、
+     * 节点 `id[label]` / `id(label)` / `id{label}` / `id((label))`（含
+     * `[[..]]`、`{{..}}`）、边 `-->` / `---` / `==>` / `-.->`（可带
+     * `|label|`），以及 `subgraph 名称` … `end` 分组（渲染为虚线框 +
+     * 组名）。`%%` 注释与 classDef/style 等指令行跳过；其他图类型
+     * （sequenceDiagram 等）返回 null，由调用方降级为代码块。
+     * 布局为确定性分层：TD 按最长路径分层、层内按出现顺序排列；LR 交换
+     * 轴。环回边反向连接，环不会无限展开（迭代上限 12 层）。
+     * @param {string} source - mermaid 源码（围栏内文本）。
+     * @param {number} key - React key。
+     * @returns {object|null} SVG 元素；无法识别时 null。
+     */
+    function renderMermaidDiagram(source, key) {
+      const graph = parseMermaidGraph(source)
+      if (!graph) return null
+      const { nodes, edges, groups, ids, dir } = graph
+      const { positions, width, height } = layoutMermaidNodes({ nodes, edges, dir })
 
       const EDGE_COLOR = 'var(--dsw-alias-border-l2, #9ca3af)'
       const TEXT_COLOR = 'var(--dsw-alias-label-primary, #111827)'
