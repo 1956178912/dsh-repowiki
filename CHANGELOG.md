@@ -5,6 +5,23 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.351.0] - 2026-12-01
+
+### Changed
+
+- **buildExternalImports decomposition (pure refactor)**: the external-import
+  provenance builder (36 estimated complexity) is regrouped around
+  module-scope helpers — `externalImportEdgeLines` (resolved-edge line
+  index), `externalImportSpecifier` (the judgement chain: non-relative,
+  JS/TS `node:`-only, no resolved edge, top-level name not a repo module),
+  `addExternalImportNames` (named/alias local names) and
+  `addExternalBoundModules` (`import x`, `import x as y`, `import * as ns`
+  module-object bindings). Equivalence is proven by full index-document
+  A/B on AITester (998 files, 20000 calls, unresolved 386) and skillspector
+  (181 / 4601 / 182) — **byte-identical** (external-import tables feed the
+  unresolved-call diagnostics, so identical unresolved counts cover the
+  path); all 1043 tests pass. Complexity burden 850 → 828, high 139 → 138.
+
 ## [0.350.0] - 2026-12-01
 
 ### Changed

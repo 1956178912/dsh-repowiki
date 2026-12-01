@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.351.0] - 2026-12-01
+
+- **buildExternalImports 分解（纯重构）**：外部导入来源构建器（复杂度
+  36）重组为模块作用域 helper——`externalImportEdgeLines`（已解析边行
+  索引）、`externalImportSpecifier`（判定链：非相对、JS/TS 仅 node:
+  内置、无解析边、顶层名非仓库模块）、`addExternalImportNames`（具名/
+  别名本地名）、`addExternalBoundModules`（`import x`/`import x as y`/
+  `import * as ns` 的模块对象绑定）。等价性经完整索引文档级 A/B：
+  AITester（998 文件/20000 调用/unresolved 386）与 skillspector
+  （181/4601/182）**逐字节一致**（外部导入表喂给 unresolved 调用诊断，
+  unresolved 计数一致即覆盖该路径）；1043 测试全绿。负担 850→828、
+  high 139→138。
+
 ## [0.350.0] - 2026-12-01
 
 - **extractHaskell 分解（纯重构）**：Haskell 符号提取器（复杂度 40）

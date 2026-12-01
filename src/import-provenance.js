@@ -68,15 +68,77 @@ export function repoTopModuleNames(files) {
  * @param {Array<{from?:string, line?:number}>} [edges] - 文件级依赖边（导入行也有 line）。
  * @returns {Map<string, ExternalImportInfo>} 文件 → 外部导入绑定。
  */
-export function buildExternalImports(files, edges = []) {
-  const list = Array.isArray(files) ? files : []
-  const topNames = repoTopModuleNames(list)
+/** 已解析依赖边的行索引（from + 行号），用于排除指向仓库内的导入。 */
+function externalImportEdgeLines(edges) {
   /** @type {Set<string>} */
   const edgeLines = new Set()
   for (const edge of Array.isArray(edges) ? edges : []) {
     if (typeof edge?.from !== 'string') continue
     edgeLines.add(`${edge.from}\u0000${Number.isInteger(edge.line) ? edge.line : 0}`)
   }
+  return edgeLines
+}
+
+/**
+ * 判定一条导入是外部导入并提取 specifier：相对导入与星号跳过；JS/TS
+ * 只认 node: 内置模块协议（其余 bare specifier 不越界）；已解析出依赖边
+ * （指向仓库内文件）的行不算外部；顶层名命中仓库模块的跳过。
+ * @param {{relative?:boolean, specifier?:string, line?:number}} imp - 导入记录。
+ * @param {{isJs:boolean, topNames:Set<string>, edgeLines:Set<string>, filePath:string}} ctx - 判定上下文。
+ * @returns {string|null} 外部 specifier；非外部返回 null。
+ */
+function externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath }) {
+  if (imp?.relative) return null
+  const specifier = typeof imp?.specifier === 'string' ? imp.specifier.trim() : ''
+  if (!specifier || specifier.startsWith('.') || specifier.startsWith('*')) return null
+  // JS/TS 只认 node: 内置模块协议；其余 bare specifier 不越界
+  if (isJs && !specifier.startsWith('node:')) return null
+  // 索引自己解析出了依赖边 → 指向仓库内文件，不能算外部
+  if (edgeLines.has(`${filePath}\u0000${Number.isInteger(imp.line) ? imp.line : 0}`)) return null
+  const top = specifier.split('.')[0]
+  if (!top || topNames.has(top)) return null
+  return specifier
+}
+
+/** 导入的具名符号与别名收集为外部名（`*` 不绑定具体名）。 */
+function addExternalImportNames(info, importedNames, aliases) {
+  for (const name of importedNames) {
+    if (typeof name === 'string' && name && name !== '*') info.names.add(name)
+  }
+  for (const alias of aliases) {
+    if (alias && typeof alias.to === 'string' && alias.to) info.names.add(alias.to)
+  }
+}
+
+/**
+ * `import x` / `import x as y` / `import * as ns` 把模块对象绑定到本地名，
+ * 其成员调用可由本表直接证明来自索引之外（`from x import y` 不绑定模块名，
+ * 不走这条）。
+ * @param {ExternalImportInfo} info - 绑定表（写入侧）。
+ * @param {{kind?:string, namespace?:string}} imp - 导入记录。
+ * @param {string} specifier - 外部 specifier。
+ * @param {string} top - specifier 顶层段。
+ * @param {Array} importedNames - 具名导入列表。
+ * @param {Array} aliases - 别名列表。
+ * @returns {void}
+ */
+function addExternalBoundModules(info, imp, specifier, top, importedNames, aliases) {
+  if (imp.kind === 'import' && importedNames.length === 0) {
+    // 无别名时绑定名同模块名，有别名时取别名
+    if (aliases.length === 0 && specifier === top) info.boundModules.add(specifier)
+    else if (aliases.length === 1 && typeof aliases[0].to === 'string' && aliases[0].to) info.boundModules.add(aliases[0].to)
+  }
+  // `import * as ns`：ns 同样绑定整个模块对象（如 `import * as path
+  // from 'node:path'` 后的 path.join），记入 boundModules
+  if (imp.kind === 'import' && typeof imp.namespace === 'string' && imp.namespace) {
+    info.boundModules.add(imp.namespace)
+  }
+}
+
+export function buildExternalImports(files, edges = []) {
+  const list = Array.isArray(files) ? files : []
+  const topNames = repoTopModuleNames(list)
+  const edgeLines = externalImportEdgeLines(edges)
   /** @type {Map<string, ExternalImportInfo>} */
   const out = new Map()
   for (const file of list) {
@@ -85,37 +147,15 @@ export function buildExternalImports(files, edges = []) {
     /** @type {ExternalImportInfo} */
     const info = { names: new Set(), modules: new Set(), boundModules: new Set() }
     for (const imp of Array.isArray(file.imports) ? file.imports : []) {
-      if (imp?.relative) continue
-      const specifier = typeof imp?.specifier === 'string' ? imp.specifier.trim() : ''
-      if (!specifier || specifier.startsWith('.') || specifier.startsWith('*')) continue
-      // JS/TS 只认 node: 内置模块协议；其余 bare specifier 不越界
-      if (isJs && !specifier.startsWith('node:')) continue
-      // 索引自己解析出了依赖边 → 指向仓库内文件，不能算外部
-      if (edgeLines.has(`${file.path}\u0000${Number.isInteger(imp.line) ? imp.line : 0}`)) continue
+      const specifier = externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath: file.path })
+      if (!specifier) continue
       const top = specifier.split('.')[0]
-      if (!top || topNames.has(top)) continue
       info.modules.add(specifier)
       info.modules.add(top)
       const importedNames = Array.isArray(imp.imported) ? imp.imported : []
       const aliases = Array.isArray(imp.aliases) ? imp.aliases : []
-      for (const name of importedNames) {
-        if (typeof name === 'string' && name && name !== '*') info.names.add(name)
-      }
-      for (const alias of aliases) {
-        if (alias && typeof alias.to === 'string' && alias.to) info.names.add(alias.to)
-      }
-      // `import x` / `import x as y` 把模块对象绑定到本地名（无别名时同名，
-      // 有别名时取别名）；其成员调用可由本表直接证明来自索引之外。
-      // `from x import y` 不绑定模块名，不走这条。
-      if (imp.kind === 'import' && importedNames.length === 0) {
-        if (aliases.length === 0 && specifier === top) info.boundModules.add(specifier)
-        else if (aliases.length === 1 && typeof aliases[0].to === 'string' && aliases[0].to) info.boundModules.add(aliases[0].to)
-      }
-      // `import * as ns`：ns 同样绑定整个模块对象（如 `import * as path
-      // from 'node:path'` 后的 path.join），记入 boundModules
-      if (imp.kind === 'import' && typeof imp.namespace === 'string' && imp.namespace) {
-        info.boundModules.add(imp.namespace)
-      }
+      addExternalImportNames(info, importedNames, aliases)
+      addExternalBoundModules(info, imp, specifier, top, importedNames, aliases)
     }
     if (info.names.size > 0 || info.modules.size > 0) out.set(file.path, info)
   }
