@@ -4287,20 +4287,61 @@ window.__ModuleLoader__.load({
      * @param {number} key - React key。
      * @returns {object|null} SVG 元素；无法识别时 null。
      */
-    function renderMermaidDiagram(source, key) {
-      const graph = parseMermaidGraph(source)
-      if (!graph) return null
-      const { nodes, edges, groups, ids, dir } = graph
-      const { positions, width, height } = layoutMermaidNodes({ nodes, edges, dir })
+    /** mermaid 渲染配色（主题令牌 + 字面量回退）。 */
+    const MERMAID_COLORS = {
+      edge: 'var(--dsw-alias-border-l2, #9ca3af)',
+      text: 'var(--dsw-alias-label-primary, #111827)',
+      muted: 'var(--dsw-alias-label-secondary, #6b7280)',
+      border: 'var(--dsw-alias-border-l2, #d1d5db)',
+      bg: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+      bg2: 'var(--dsw-alias-bg-layer-2, #f9fafb)',
+    }
 
-      const EDGE_COLOR = 'var(--dsw-alias-border-l2, #9ca3af)'
-      const TEXT_COLOR = 'var(--dsw-alias-label-primary, #111827)'
-      const MUTED = 'var(--dsw-alias-label-secondary, #6b7280)'
-      const BORDER = 'var(--dsw-alias-border-l2, #d1d5db)'
-      const BG = 'var(--dsw-alias-bg-layer-1, #ffffff)'
-      const BG2 = 'var(--dsw-alias-bg-layer-2, #f9fafb)'
-      // subgraph 分组框：包围组内节点（虚线底框 + 组名），先于边/节点绘制
-      const groupElements = [...groups.entries()]
+    /**
+     * mermaid 边的端点几何：TD 走纵向、LR 走横向；目标在源上游（环回）时
+     * 改连对边，避免线穿过节点。v0.355 自 renderMermaidDiagram 拆出。
+     * @param {{x:number,y:number,w:number,h:number}} from - 源节点位置。
+     * @param {{x:number,y:number,w:number,h:number}} to - 目标节点位置。
+     * @param {'TD'|'LR'} dir - 布局方向。
+     * @returns {{x1:number,y1:number,x2:number,y2:number}} 端点坐标。
+     */
+    function mermaidEdgeGeometry(from, to, dir) {
+      let x1
+      let y1
+      let x2
+      let y2
+      if (dir === 'TD') {
+        x1 = from.x + from.w / 2
+        y1 = from.y + from.h
+        x2 = to.x + to.w / 2
+        y2 = to.y
+        // 目标在源上方（环回）：改从顶边连到底边，避免线穿过节点
+        if (y2 < y1) {
+          y1 = from.y
+          y2 = to.y + to.h
+        }
+      } else {
+        x1 = from.x + from.w
+        y1 = from.y + from.h / 2
+        x2 = to.x
+        y2 = to.y + to.h / 2
+        if (x2 < x1) {
+          x1 = from.x
+          x2 = to.x + to.w
+        }
+      }
+      return { x1, y1, x2, y2 }
+    }
+
+    /**
+     * mermaid 分组框（subgraph）元素：包围组内节点（虚线底框 + 组名），
+     * 先于边/节点绘制。v0.355 自 renderMermaidDiagram 拆出。
+     * @param {Map<string, string[]>} groups - 组名 → 成员节点。
+     * @param {Map<string, object>} positions - 布局位置。
+     * @returns {Array} g 元素数组。
+     */
+    function mermaidGroupElements(groups, positions) {
+      return [...groups.entries()]
         .filter(([, members]) => members.some(id => positions.has(id)))
         .map(([name, members], index) => {
           const rects = members.map(id => positions.get(id)).filter(Boolean)
@@ -4311,55 +4352,55 @@ window.__ModuleLoader__.load({
           return h('g', { key: `g${index}` },
             h('rect', {
               x: minX, y: minY, width: maxX - minX, height: maxY - minY,
-              rx: 8, fill: BG2, stroke: BORDER, strokeWidth: 1, strokeDasharray: '4 3',
+              rx: 8, fill: MERMAID_COLORS.bg2, stroke: MERMAID_COLORS.border, strokeWidth: 1, strokeDasharray: '4 3',
             }),
             h('text', {
-              x: minX + 8, y: minY + 14, fontSize: 10, fill: MUTED,
+              x: minX + 8, y: minY + 14, fontSize: 10, fill: MERMAID_COLORS.muted,
             }, name))
         })
-      const edgeElements = edges.map((edge, index) => {
+    }
+
+    /**
+     * mermaid 边元素：线（箭头经 defs marker）+ 可选标签。v0.355 自
+     * renderMermaidDiagram 拆出。
+     * @param {Array<{from:string,to:string,label:string}>} edges - 边。
+     * @param {Map<string, object>} positions - 布局位置。
+     * @param {'TD'|'LR'} dir - 布局方向。
+     * @returns {Array} g 元素数组（位置缺失的边被滤除）。
+     */
+    function mermaidEdgeElements(edges, positions, dir) {
+      return edges.map((edge, index) => {
         const from = positions.get(edge.from)
         const to = positions.get(edge.to)
         if (!from || !to) return null
-        let x1
-        let y1
-        let x2
-        let y2
-        if (dir === 'TD') {
-          x1 = from.x + from.w / 2
-          y1 = from.y + from.h
-          x2 = to.x + to.w / 2
-          y2 = to.y
-          // 目标在源上方（环回）：改从顶边连到底边，避免线穿过节点
-          if (y2 < y1) {
-            y1 = from.y
-            y2 = to.y + to.h
-          }
-        } else {
-          x1 = from.x + from.w
-          y1 = from.y + from.h / 2
-          x2 = to.x
-          y2 = to.y + to.h / 2
-          if (x2 < x1) {
-            x1 = from.x
-            x2 = to.x + to.w
-          }
-        }
+        const { x1, y1, x2, y2 } = mermaidEdgeGeometry(from, to, dir)
         const children = [h('line', {
           key: 'l', x1, y1, x2, y2,
-          stroke: EDGE_COLOR, strokeWidth: 1.2,
+          stroke: MERMAID_COLORS.edge, strokeWidth: 1.2,
           markerEnd: 'url(#repowiki-mermaid-arrow)',
         })]
         if (edge.label) {
           children.push(h('text', {
             key: 't',
             x: (x1 + x2) / 2 + 4, y: (y1 + y2) / 2 - 4,
-            fontSize: 10, fill: MUTED, textAnchor: 'middle',
+            fontSize: 10, fill: MERMAID_COLORS.muted, textAnchor: 'middle',
           }, edge.label))
         }
         return h('g', { key: `e${index}` }, ...children)
       }).filter(Boolean)
-      const nodeElements = ids.map((id) => {
+    }
+
+    /**
+     * mermaid 节点元素：按 shape 分发（菱形 polygon / 圆形 ellipse /
+     * 矩形 rect，round 为胶囊圆角）+ 居中文字。v0.355 自
+     * renderMermaidDiagram 拆出。
+     * @param {string[]} ids - 节点 id 序。
+     * @param {Map<string, object>} positions - 布局位置。
+     * @param {Map<string, {label:string,shape:string}>} nodes - 节点声明。
+     * @returns {Array} g 元素数组。
+     */
+    function mermaidNodeElements(ids, positions, nodes) {
+      return ids.map((id) => {
         const pos = positions.get(id)
         const node = nodes.get(id)
         const cx = pos.x + pos.w / 2
@@ -4368,24 +4409,39 @@ window.__ModuleLoader__.load({
         if (node.shape === 'diamond') {
           shape = h('polygon', {
             points: `${cx},${pos.y} ${pos.x + pos.w},${cy} ${cx},${pos.y + pos.h} ${pos.x},${cy}`,
-            fill: BG, stroke: BORDER, strokeWidth: 1.2,
+            fill: MERMAID_COLORS.bg, stroke: MERMAID_COLORS.border, strokeWidth: 1.2,
           })
         } else if (node.shape === 'circle') {
           shape = h('ellipse', {
             cx, cy, rx: pos.w / 2, ry: pos.h / 2,
-            fill: BG, stroke: BORDER, strokeWidth: 1.2,
+            fill: MERMAID_COLORS.bg, stroke: MERMAID_COLORS.border, strokeWidth: 1.2,
           })
         } else {
           shape = h('rect', {
             x: pos.x, y: pos.y, width: pos.w, height: pos.h,
             rx: node.shape === 'round' ? pos.h / 2 : 6,
-            fill: BG, stroke: BORDER, strokeWidth: 1.2,
+            fill: MERMAID_COLORS.bg, stroke: MERMAID_COLORS.border, strokeWidth: 1.2,
           })
         }
         return h('g', { key: `n${id}` }, shape, h('text', {
-          x: cx, y: cy + 4, fontSize: 12, fill: TEXT_COLOR, textAnchor: 'middle',
+          x: cx, y: cy + 4, fontSize: 12, fill: MERMAID_COLORS.text, textAnchor: 'middle',
         }, node.label))
       })
+    }
+
+    /**
+     * 极简 mermaid flowchart SVG 渲染（零依赖，纯字符串解析）。
+     * 编排 parseMermaidGraph → layoutMermaidNodes → 三组元素装配；
+     * 各元素构建器 v0.355 拆出为同名单元。
+     * @param {string} source - 围栏内文本。
+     * @param {number} key - React key。
+     * @returns {object|null} SVG 元素；无法识别时 null。
+     */
+    function renderMermaidDiagram(source, key) {
+      const graph = parseMermaidGraph(source)
+      if (!graph) return null
+      const { nodes, edges, groups, ids, dir } = graph
+      const { positions, width, height } = layoutMermaidNodes({ nodes, edges, dir })
       return h('svg', {
         key,
         viewBox: `0 0 ${Math.round(width)} ${Math.round(height)}`,
@@ -4398,10 +4454,10 @@ window.__ModuleLoader__.load({
           id: 'repowiki-mermaid-arrow',
           viewBox: '0 0 10 10', refX: 9, refY: 5,
           markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
-        }, h('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: EDGE_COLOR }))),
-        ...groupElements,
-        ...edgeElements,
-        ...nodeElements,
+        }, h('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: MERMAID_COLORS.edge }))),
+        ...mermaidGroupElements(groups, positions),
+        ...mermaidEdgeElements(edges, positions, dir),
+        ...mermaidNodeElements(ids, positions, nodes),
       )
     }
 
