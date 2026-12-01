@@ -313,6 +313,9 @@ jobs:
           git fetch origin stable develop || true
           git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
           git fetch upstream --tags || true
+          # 建立本地 upstream-mirror 引用（令牌校验的 --git-ref 目标）：
+          # 只读语义保持——该 ref 只在 CI 临时检出内存在，不推回 origin
+          git fetch upstream master:refs/heads/upstream-mirror || true
       - name: "Host tokens vs 上游镜像与锁定基线（UB-002/008 自动化）"
         # 对上游镜像与锁定基线版本的主题 CSS 做 client.js 令牌校验：
         # 镜像侧失败 → 驱动适配；基线侧失败 → client.js 相对锁定版本漂移

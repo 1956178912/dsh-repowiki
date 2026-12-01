@@ -127,8 +127,8 @@ function main() {
   // 令牌定义来源：--git-ref <ref>（上游 git 引用，无需安装宿主）或本机 app.asar
   let allDefs = new Map()
   let darkSeen = false
-  let source = ''
-  let cssFiles = 0
+  let source
+  let cssFiles
   if (gitRef) {
     const got = collectGitTokenDefs(gitRef)
     if (!got) {
