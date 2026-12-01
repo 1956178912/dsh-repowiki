@@ -8,8 +8,8 @@ follow the phase plan in the README roadmap.
 ## [0.354.0-dev] - 2026-12-01
 
 开发版（develop）追踪上游 dsh 破坏性改动：见 [UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md)
-（UB-001..UB-012，5 条未解决、7 条已解决/架构免疫）。该条目为预发布标记，
-由 stable 发版流程在发版时改写为正式版本号与完整变更记录。
+（UB-001..UB-012，12 条全部已解决：4 条源码/文档/审计级裁决，8 条架构免疫）。
+该条目为预发布标记，由 stable 发版流程在发版时改写为正式版本号与完整变更记录。
 
 ## [0.353.0] - 2026-12-01
 
