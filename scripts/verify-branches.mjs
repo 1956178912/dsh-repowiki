@@ -137,9 +137,10 @@ if (!baselineText) {
 }
 
 // 4/5. 开发版版本关系与基线
-const developPkgText = existsSync(path.join(import.meta.dirname, '..', 'package.json'))
+// 在 develop 上读工作树版本；否则经分支引用读取（stable 检出时工作树是 stable 的版本号）
+const developPkgText = currentBranch() === 'develop' && existsSync(path.join(import.meta.dirname, '..', 'package.json'))
   ? readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')
-  : null
+  : (branchRefs.develop ? gitFile(branchRefs.develop, 'package.json') : null)
 const stablePkgForVersion = branchRefs.stable ? gitFile(branchRefs.stable, 'package.json') : null
 if (developPkgText && stablePkgForVersion) {
   const developVersion = JSON.parse(developPkgText).version
