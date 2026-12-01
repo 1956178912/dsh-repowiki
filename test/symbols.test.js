@@ -2636,6 +2636,23 @@ test('Verilog：注释/字符串/宏续行不产生假符号，未闭合模块�
   assert.deepEqual([byName.get('g').line, byName.get('g').endLine], [17, 18])
 })
 
+test('Verilog：macromodule 容器声明与 endmodule 收尾', () => {
+  const code = [
+    'macromodule mux2 (output y, input a, b);',
+    '  assign y = a & b;',
+    'endmodule',
+    '',
+    'module plain;',
+    'endmodule',
+  ].join('\n')
+  const symbols = extractSymbols(code, 'verilog')
+  const byName = new Map(symbols.map(s => [s.name, s]))
+  assert.equal(byName.get('mux2').kind, 'class', 'macromodule 按 module 容器登记')
+  assert.deepEqual([byName.get('mux2').line, byName.get('mux2').endLine], [1, 3])
+  assert.equal(byName.get('mux2').parent, undefined, '顶层容器不带 parent')
+  assert.deepEqual([byName.get('plain').line, byName.get('plain').endLine], [5, 6])
+})
+
 test('Objective-C：@interface/@protocol/@implementation、方法选择器与属性', () => {
   const code = [
     '// @interface Fake : NSObject @end',
