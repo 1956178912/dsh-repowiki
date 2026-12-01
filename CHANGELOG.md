@@ -5,6 +5,24 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.349.0] - 2026-12-01
+
+### Changed
+
+- **buildReexportMaps decomposition (pure refactor)**: the barrel/reexport
+  map builder (40 estimated complexity) is regrouped around module-scope
+  helpers — `reexportDefinitions` (default-export names plus the Python
+  file set), `addStarTarget` (star re-export target dedup — the previously
+  duplicated part/star insertion), `addNamedTarget`, `addReexportAlias`
+  (same-target/same-name dedup) and `aliasMapOf` (edge alias parsing), with
+  `collectReexportEdges` keeping the part / explicit-reexport / Python
+  barrel gate and the star/named/alias registration loop. Equivalence is
+  proven by full index-document A/B on AITester (998 files, 20000 calls)
+  and skillspector (Python, 181 files, 4601 calls) — **byte-identical** —
+  plus the downstream references output (`repowiki-cards references=true`)
+  on both corpora byte-identical; all 1043 tests pass. Complexity burden
+  899 → 876, max 41 unchanged.
+
 ## [0.348.0] - 2026-12-01
 
 ### Changed

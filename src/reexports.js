@@ -129,33 +129,8 @@ export function wildcardImportedNamesByFile(files = []) {
  *   {目标文件, 目标原名}；文件 → 具名默认导出符号；Python 文件 →
  *   星号可见名。
  */
-export function buildReexportMaps(edges = [], files = []) {
-  /** @type {Map<string, string[]>} */
-  const stars = new Map()
-  /** @type {Map<string, Map<string, Set<string>>>} */
-  const named = new Map()
-  /** @type {Map<string, Map<string, Array<{target:string, local:string}>>>} */
-  const aliases = new Map()
-  /**
-   * 登记别名导出（同目标同原名只保留一项）。
-   * @param {string} barrel - 再导出方。
-   * @param {string} exported - 导出名。
-   * @param {string} target - 目标文件。
-   * @param {string} local - 目标原名。
-   * @returns {void}
-   */
-  const addAlias = (barrel, exported, target, local) => {
-    let byName = aliases.get(barrel)
-    if (!byName) {
-      byName = new Map()
-      aliases.set(barrel, byName)
-    }
-    const list = byName.get(exported) ?? []
-    if (!list.some(item => item.target === target && item.local === local)) {
-      list.push({ target, local })
-      byName.set(exported, list)
-    }
-  }
+/** 文件默认导出名表与 Python 文件集合（Python 包 barrel 判定用）。 */
+function reexportDefinitions(files) {
   /** @type {Map<string, string>} */
   const defaults = new Map()
   const pythonFiles = new Set()
@@ -166,16 +141,96 @@ export function buildReexportMaps(edges = [], files = []) {
       .find(symbol => symbol && symbol.default === true && typeof symbol.name === 'string' && symbol.name)
     if (def) defaults.set(file.path, def.name)
   }
+  return { defaults, pythonFiles }
+}
+
+/**
+ * 登记星号再导出目标（按 from 去重追加）。
+ * @param {Map<string, string[]>} stars - from → 目标列表（写入侧）。
+ * @param {string} from - 再导出方。
+ * @param {string} to - 目标文件。
+ * @returns {void}
+ */
+function addStarTarget(stars, from, to) {
+  const targets = stars.get(from)
+  if (targets) {
+    if (!targets.includes(to)) targets.push(to)
+  } else stars.set(from, [to])
+}
+
+/**
+ * 登记具名再导出目标（from → 导出名 → 目标集合）。
+ * @param {Map<string, Map<string, Set<string>>>} named - 具名再导出表（写入侧）。
+ * @param {string} from - 再导出方。
+ * @param {string} name - 导出名。
+ * @param {string} target - 目标文件。
+ * @returns {void}
+ */
+function addNamedTarget(named, from, name, target) {
+  let byName = named.get(from)
+  if (!byName) {
+    byName = new Map()
+    named.set(from, byName)
+  }
+  let targets = byName.get(name)
+  if (!targets) {
+    targets = new Set()
+    byName.set(name, targets)
+  }
+  targets.add(target)
+}
+
+/**
+ * 登记别名导出（同目标同原名只保留一项）。
+ * @param {Map<string, Map<string, Array<{target:string, local:string}>>>} aliases - 别名表（写入侧）。
+ * @param {string} barrel - 再导出方。
+ * @param {string} exported - 导出名。
+ * @param {string} target - 目标文件。
+ * @param {string} local - 目标原名。
+ * @returns {void}
+ */
+function addReexportAlias(aliases, barrel, exported, target, local) {
+  let byName = aliases.get(barrel)
+  if (!byName) {
+    byName = new Map()
+    aliases.set(barrel, byName)
+  }
+  const list = byName.get(exported) ?? []
+  if (!list.some(item => item.target === target && item.local === local)) {
+    list.push({ target, local })
+    byName.set(exported, list)
+  }
+}
+
+/** 边的别名映射（原名 → 本地导出名；无效条目跳过）。 */
+function aliasMapOf(edgeAliases) {
+  const aliasByLocal = new Map()
+  for (const alias of Array.isArray(edgeAliases) ? edgeAliases : []) {
+    if (!alias || typeof alias.from !== 'string' || typeof alias.to !== 'string') continue
+    if (!alias.from || !alias.to) continue
+    aliasByLocal.set(alias.from, alias.to)
+  }
+  return aliasByLocal
+}
+
+/**
+ * 边扫描：Dart `part` 与星号再导出入 stars，具名/别名再导出入 named/aliases。
+ * Python 包具名导入（非显式 export-from/reexport）也按 barrel 再导出处理。
+ * @param {Array<{from:string, to:string, kind?:string, symbols?:string[],
+ *   aliases?:Array<{from:string, to:string}>}>} edges - 索引边。
+ * @param {{stars:Map<string, string[]>, named:Map<string, Map<string, Set<string>>>,
+ *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>,
+ *   pythonFiles:Set<string>}} maps - 再导出表（写入侧）。
+ * @returns {void}
+ */
+function collectReexportEdges(edges, { stars, named, aliases, pythonFiles }) {
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.from === edge.to) continue
     // Dart `part 'x.dart'`：主库文件持有 part 文件的全部声明，等价星号
     // 再导出（part 边不声称符号引用，因此不看 symbols）。
     if (edge.kind === 'part') {
-      const targets = stars.get(edge.from)
-      if (targets) {
-        if (!targets.includes(edge.to)) targets.push(edge.to)
-      } else stars.set(edge.from, [edge.to])
+      addStarTarget(stars, edge.from, edge.to)
       continue
     }
     // 显式再导出：JS `export-from` 与 Rust `pub use`（kind reexport）
@@ -186,38 +241,31 @@ export function buildReexportMaps(edges = [], files = []) {
       .filter(name => typeof name === 'string' && name.length > 0)
     if (names.length === 0) continue
     if (names.includes('*')) {
-      const targets = stars.get(edge.from)
-      if (targets) {
-        if (!targets.includes(edge.to)) targets.push(edge.to)
-      } else stars.set(edge.from, [edge.to])
+      addStarTarget(stars, edge.from, edge.to)
       continue
     }
-    const aliasByLocal = new Map()
-    for (const alias of Array.isArray(edge.aliases) ? edge.aliases : []) {
-      if (!alias || typeof alias.from !== 'string' || typeof alias.to !== 'string') continue
-      if (!alias.from || !alias.to) continue
-      aliasByLocal.set(alias.from, alias.to)
-    }
+    const aliasByLocal = aliasMapOf(edge.aliases)
     for (const name of names) {
       if (name === '*') continue
       const exported = aliasByLocal.get(name)
       if (exported && exported !== name) {
-        addAlias(edge.from, exported, edge.to, name)
+        addReexportAlias(aliases, edge.from, exported, edge.to, name)
         continue
       }
-      let byName = named.get(edge.from)
-      if (!byName) {
-        byName = new Map()
-        named.set(edge.from, byName)
-      }
-      let targets = byName.get(name)
-      if (!targets) {
-        targets = new Set()
-        byName.set(name, targets)
-      }
-      targets.add(edge.to)
+      addNamedTarget(named, edge.from, name, edge.to)
     }
   }
+}
+
+export function buildReexportMaps(edges = [], files = []) {
+  /** @type {Map<string, string[]>} */
+  const stars = new Map()
+  /** @type {Map<string, Map<string, Set<string>>>} */
+  const named = new Map()
+  /** @type {Map<string, Map<string, Array<{target:string, local:string}>>>} */
+  const aliases = new Map()
+  const { defaults, pythonFiles } = reexportDefinitions(files)
+  collectReexportEdges(edges, { stars, named, aliases, pythonFiles })
   return {
     stars,
     named,

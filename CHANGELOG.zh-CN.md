@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.349.0] - 2026-12-01
+
+- **buildReexportMaps 分解（纯重构）**：barrel/再导出映射构建器（复杂度
+  40）重组为模块作用域 helper——`reexportDefinitions`（默认导出名表 +
+  Python 文件集合）、`addStarTarget`（星号再导出目标去重——原 part 与
+  star 两处重复的插入逻辑合并）、`addNamedTarget`、`addReexportAlias`
+  （同目标同原名去重）、`aliasMapOf`（边别名解析），
+  `collectReexportEdges` 保留 part/显式再导出/Python 包 barrel 门控与
+  star/named/alias 登记循环。等价性经完整索引文档级 A/B：AITester
+  （998 文件/20000 调用）与 skillspector（Python，181/4601）**逐字节
+  一致**；下游 references 输出（`repowiki-cards references=true`）双语
+  料亦字节一致；1043 测试全绿。负担 899→876，max 41 不变。
+
 ## [0.348.0] - 2026-12-01
 
 - **fenceLang 查表重构（纯重构）**：Markdown 围栏语言 switch（复杂度
