@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, stable, develop, upstream-mirror]
   pull_request:
 
 permissions:
@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   test:
+    if: github.ref != 'refs/heads/upstream-mirror'
     name: node ${{ matrix.node }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -53,6 +54,7 @@ jobs:
         run: npm test
 
   coverage:
+    if: github.ref != 'refs/heads/upstream-mirror'
     name: coverage gate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -66,6 +68,7 @@ jobs:
       - run: npm run coverage:check
 
   performance:
+    if: github.ref != 'refs/heads/upstream-mirror'
     name: performance budget gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -78,6 +81,7 @@ jobs:
         run: npm run verify:bench
 
   verify-wiki:
+    if: github.ref != 'refs/heads/upstream-mirror'
     name: wiki freshness gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -157,6 +161,7 @@ jobs:
           test "$code" -eq 1
 
   verify-arch:
+    if: github.ref != 'refs/heads/upstream-mirror'
     name: architecture baseline gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -240,6 +245,7 @@ jobs:
           grep -q "new import cycle group" arch-failure.txt
 
   audit:
+    if: github.ref != 'refs/heads/upstream-mirror'
     name: dependency audit + SBOM
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -261,3 +267,57 @@ jobs:
           name: sbom
           path: sbom.json
           if-no-files-found: ignore
+
+  mirror-build:
+    # upstream-mirror 只做"可构建"校验：该分支树是 dsh 单仓（pnpm），
+    # 插件 CI 步骤不适用；仅验证仓库结构完整（§3 表）。
+    if: github.ref == 'refs/heads/upstream-mirror'
+    name: upstream-mirror buildability check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Repo structure validates (monorepo manifest + lockfile)
+        run: |
+          node --input-type=module -e "
+            import { readFileSync } from 'node:fs'
+            const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
+            const lock = readFileSync('pnpm-lock.yaml', 'utf8')
+            if (!pkg.name || !lock.includes('lockfileVersion')) process.exit(1)
+            console.log('mirror ok:', pkg.name, pkg.version)
+          "
+
+  dual-branch:
+    # 双分支治理门禁：stable 上查基线一致性，develop 上查同步门禁（--strict）。
+    if: github.ref == 'refs/heads/stable' || github.ref == 'refs/heads/develop'
+    name: dual-branch governance gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch governance branches (stable/develop/upstream refs)
+        run: |
+          git fetch origin stable develop || true
+          git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
+          git fetch upstream --tags || true
+      - name: Branch consistency (warn-mode, 非尚未解决的告警不阻断)
+        run: node scripts/verify-branches.mjs
+      - name: Sync gate on develop (strict: 未解决条目阻断, §6)
+        # 仅在基线/破坏性登记本轮有变更时跑同步门禁（基线升级 PR 的验收）；
+        # 日常 develop 推送的核心构建由 test/coverage 任务保证（§3）。
+        if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
+        run: |
+          changed=$(git diff --name-only ${{ github.event.before }} ${{ github.sha }} || true)
+          echo "$changed"
+          case "$changed" in
+            *DSH-BASELINE.md*|*UPSTREAM-BREAKING.md*) node scripts/verify-branches.mjs --strict;;
+            *) echo 'no baseline/breaking changes: skip strict gate';;
+          esac

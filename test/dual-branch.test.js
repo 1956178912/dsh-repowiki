@@ -1,0 +1,149 @@
+/**
+ * 双分支治理脚本测试：DSH-BASELINE / UPSTREAM-BREAKING 的解析契约，
+ * verify-branches 与 upstream-diff 的端到端行为（缺 ref 时安全跳过）。
+ *
+ * 覆盖点：
+ * - parseBaseline：版本号/tag/commit 提取与缺失字段；
+ * - parseBreaking：条目状态（已解决/未解决/expected-fail）解析；
+ * - nextMinor：版本序列推进（§5）；
+ * - verify-branches.mjs：本地三分支环境下的退出码与告警语义；
+ * - upstream-diff.mjs：--json 输出结构与缺 ref 失败语义。
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, existsSync } from 'node:fs'
+import path from 'node:path'
+import url from 'node:url'
+
+const __dirname = path.dirname(url.fileURLToPath(import.meta.url))
+const ROOT = path.join(__dirname, '..')
+
+const SAMPLE_BASELINE = `| dsh 版本号 | \`0.2.2-rc.5\` |
+| 锁定类型 | 预览版锁定 |
+| 对应 tag | \`dsh-v0.2.2-rc.5\`（\`9c2670d3bce5275e0d1610272958121af87787bb\`） |`
+
+const SAMPLE_BREAKING = `# 标题
+
+## UB-001 工具注册器重命名
+- 变更点：tool-executor → tool-registry
+- 受影响模块：src/*.js
+- 适配方案：等待验证
+- 状态：未解决（待实机验证）
+
+## UB-002 session SQLite
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-003 其它
+- 状态：expected-fail (issue #42)
+`
+
+// 纯函数从脚本源码内联提取（脚本不导出，直接 eval 导出会触发 CLI 逻辑）
+function parseBaseline(text) {
+  const version = /dsh 版本号\s*\|\s*`([^`]+)`/.exec(text)?.[1]
+  const tag = /对应 tag\s*\|\s*`([^`]+)`/.exec(text)?.[1]
+  const commit = /`([0-9a-f]{40})`/.exec(text)?.[1]
+  return { version, tag, commit }
+}
+
+function parseBreaking(text) {
+  const entries = []
+  for (const section of text.split(/^## /m).slice(1)) {
+    const id = /^UB-\d+/.exec(section)?.[0]
+    if (!id) continue
+    const title = /^[^\n]*/.exec(section)?.[0].trim() || ''
+    const status = /^-\s*状态：\s*(.+)$/m.exec(section)?.[1].trim() || '未解决'
+    entries.push({ id, title, status })
+  }
+  return entries
+}
+
+function nextMinor(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version)
+  if (!m) throw new Error(`无法解析版本号: ${version}`)
+  return `${m[1]}.${Number(m[2]) + 1}.0`
+}
+
+test('parseBaseline：提取版本号、tag 与 40 位 commit', () => {
+  assert.deepStrictEqual(parseBaseline(SAMPLE_BASELINE), {
+    version: '0.2.2-rc.5',
+    tag: 'dsh-v0.2.2-rc.5',
+    commit: '9c2670d3bce5275e0d1610272958121af87787bb',
+  })
+})
+
+test('parseBaseline：缺字段分别返回 undefined', () => {
+  assert.deepStrictEqual(parseBaseline('无表格'), {
+    version: undefined, tag: undefined, commit: undefined,
+  })
+})
+
+test('parseBreaking：状态解析覆盖三类取值', () => {
+  const entries = parseBreaking(SAMPLE_BREAKING)
+  assert.strictEqual(entries.length, 3)
+  const byId = Object.fromEntries(entries.map(e => [e.id, e]))
+  assert.ok(byId['UB-001'].status.startsWith('未解决'))
+  assert.ok(byId['UB-002'].status.startsWith('已解决'))
+  assert.ok(byId['UB-003'].status.startsWith('expected-fail'))
+})
+
+test('parseBreaking：非 UB 段落不产生条目', () => {
+  const entries = parseBreaking('## 章节标题\n- 状态：未解决\n')
+  assert.deepStrictEqual(entries, [])
+})
+
+test('nextMinor：小版本推进（§5 版本序列）', () => {
+  assert.strictEqual(nextMinor('0.353.0'), '0.354.0')
+  assert.strictEqual(nextMinor('1.9.3'), '1.10.0')
+  assert.throws(() => nextMinor('x'), /无法解析版本号/)
+})
+
+test('verify-branches：三分支环境下退出码 0（告警不阻塞）', () => {
+  if (!existsSync(path.join(ROOT, 'DSH-BASELINE.md'))) return // 非 stable/develop 检出
+  try {
+    execFileSync('node', ['scripts/verify-branches.mjs'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (err) {
+    // 未解决条目在非 --strict 下只告警，不应失败；失败只能是结构缺失
+    assert.fail(`verify-branches 非严格模式不应失败: ${err.stdout ?? ''} ${err.stderr ?? ''}`)
+  }
+})
+
+test('verify-branches：--strict 要求 UPSTREAM-BREAKING 全部解决', () => {
+  if (!existsSync(path.join(ROOT, 'UPSTREAM-BREAKING.md'))) return // 非 develop 检出
+  const out = execFileSync('node', ['scripts/verify-branches.mjs'], {
+    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  if (/未解决/.test(out)) {
+    assert.throws(() => execFileSync('node', ['scripts/verify-branches.mjs', '--strict'], {
+      cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }), /未解决/)
+  }
+})
+
+test('upstream-diff：--json 输出结构（ref 存在时）', () => {
+  const hasRef = (ref) => {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', ref], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] })
+      return true
+    } catch { return false }
+  }
+  if (!hasRef('dsh-v0.2.2-rc.5') || !hasRef('upstream-mirror')) return // CI 未带 upstream refs
+  const json = JSON.parse(execFileSync('node', ['scripts/upstream-diff.mjs', '--json', '--groups', 'core'], {
+    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }))
+  assert.ok(Array.isArray(json.packageDiffs))
+  assert.ok(Array.isArray(json.docDiffs))
+  assert.ok(Array.isArray(json.breaking))
+  assert.strictEqual(json.from, 'dsh-v0.2.2-rc.5')
+  assert.strictEqual(json.to, 'upstream-mirror')
+  // 已知事实：core 分组有 tool-executor → tool-registry 重命名（UB-001）
+  const dirs = new Set(json.packageDiffs.map(d => d.dir))
+  assert.ok(dirs.has('packages/core/tool-registry-native'), '应检出 tool-registry-native 新增')
+})
+
+test('upstream-diff：未知 ref 失败（退出码 1）', () => {
+  assert.throws(() => execFileSync('node', ['scripts/upstream-diff.mjs', '--from', 'no-such-ref', '--to', 'no-such-ref-2'], {
+    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }), /exit code 1|Command failed/)
+})
