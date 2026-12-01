@@ -1,0 +1,100 @@
+# upstream 破坏性变更登记（开发版追踪）
+
+> **角色**：记录 `upstream-mirror`（dsh `master`）相对 `DSH-BASELINE.md` 锁定版本（`dsh-v0.2.2-rc.5`）的破坏性改动，
+> 逐条给出：变更点 → 受影响的本项目模块 → 适配方案 → 状态。
+>
+> 状态取值（§6）：
+> - `未解决`：尚未适配或尚未验证，阻塞 develop 同步门禁；
+> - `已解决`：适配完成（适配 commit 以 `local:` 前缀提交并在 message 中引用本文件条目编号）；
+> - `expected-fail`：短期不适配且带有跟踪 issue，记为 `expected-fail <issue>`。
+>
+> 检测工具：`node scripts/upstream-diff.mjs`（默认锁定版本 → upstream-mirror）。本文件由其输出 + 人工分析维护。
+> 工作流定义见 [docs/upstream-sync.md](docs/upstream-sync.md)。
+
+## UB-001 组合式工具注册器：`schemas()` → `projectToolSchema()` 与 `guidance` 字段
+
+- 变更点：`packages/core` 的 `tool-executor-*` 重命名为 `tool-registry-*`（PR #8882 scoped-tool-registries）；工具注册表文档由"单一 schemas() 白名单"改为"每作用域可组合注册表 + projectToolSchema()"，`ctx.tools.register()` 新增可选 `guidance`（系统提示片段，仅旧工具迁移用、新工具不鼓励加）。
+- 受影响模块：`src/*.js`（11 个工具经 `ctx.tools.register` 注册）；`src/types.d.ts`（ToolDefinitionLike 手模类型）。
+- 适配方案：`ctx.tools.register` 签名向后兼容（guidance 可选）；插件工具不用 guidance（描述全部已在 schema 内）。待验证项：作用域化后插件工具在 agent 子作用域中的可见性语义。
+- 状态：未解决（待 0.2.3 宿主实机验证工具可见性）
+
+## UB-002 ui-renderer 渲染根变更（×3 条 `!` 提交）
+
+- 变更点：`feat(ui-renderer)!` 三条：每个渲染列表项暴露 DOM 根、渲染 Factory 与局部替换根、HOC children 出口。
+- 受影响模块：`client.js`（Web 面板挂载进宿主 DOM；使用 `--dsw-alias-*` 官方 CSS 令牌）、`scripts/verify-host-tokens.mjs`（令牌校验）。
+- 适配方案：渲染根语义变化不改变本插件挂载方式（面板由宿主 client 容器装载）；需在新宿主复跑 `verify-host-tokens` 与 client 冒烟（客户端事件效应/页面级渲染）。
+- 状态：未解决（待新宿主 token 与渲染验证）
+
+## UB-003 bundle 插件装载行修正
+
+- 变更点：`fix(app-boot)!`：bundle 插件行改为从其 bundle 所选 packages 装载（PR #9038）。
+- 受影响模块：`package.json`（`dsh.bundle.patch` 字段）、`cordis.patch.yml`（config 整行替换的装载声明）。
+- 适配方案：bundle patch 声明形态不变；需在新宿主验证插件仍被正确装载且 config 语义未变。
+- 状态：未解决（待新宿主装载验证）
+
+## UB-004 session 持久化切换 SQLite（×3 条 `!` 提交）
+
+- 变更点：`refactor(session)!` 锁定数据库全平台上报；`feat(session)!` SQLite 事件行 + 派生表；`feat(session)!` 打开时 SQLite 并导入旧 JSONL。
+- 受影响模块：无直接。本插件记忆/知识全部写入项目目录文件（方案评审 §2 第 9 条依 practices.md 规则 21 刻意不消费 session append）。
+- 适配方案：无需代码适配；保持"只读会话日志 + 项目目录文件"的既有架构决策。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-005 environment handle 传入 runner 调用
+
+- 变更点：`refactor(environment)!`：每次 runner 调用传入 environment handle。
+- 受影响模块：无。插件工具 `execute` 在宿主进程执行，不经 runner/environment（方案评审 §2 第 8 条）。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-006 worktree API 合并
+
+- 变更点：`feat(worktree)!`：`create_worktree` 并入 `enter_worktree`。
+- 受影响模块：无。插件不消费宿主 worktree API（本仓库自身的 A/B 测试 worktree 由 git CLI 直接管理）。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-007 Python PTC 支持移除
+
+- 变更点：`refactor(ptc)!`：移除全部 Python PTC 支持。
+- 受影响模块：无。插件为纯 JS（零构建期依赖、运行时注入 ctx），无 Python 侧。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-008 shared-texture 接口与传输（desktop）
+
+- 变更点：`feat(desktop)` 引入 `packages/shared-texture`（接口 + transport），并新增 `packages/account`、`packages/connector`、`packages/host/authentication-*`。
+- 受影响模块：`client.js`（若 shared texture 改变官方 CSS 令牌体系，`--dsw-alias-*` 引用可能失效）。
+- 适配方案：复跑 `verify-host-tokens`（脚本以退出码 3 表示本机无 app.asar 时跳过）；若令牌缺失则同步 client.js。
+- 状态：未解决（待新宿主 token 校验）
+
+## UB-009 会话 fork/锁相关导出移除
+
+- 变更点：`packages/core/session` 移除导出 `SessionForkError` / `SessionForkErrorCode`；`packages/llm` 移除导出 `assertUsableApiKey`（`upstream-diff` 检出）。
+- 受影响模块：无。插件不 import 任何 dsh 包（`src/types.d.ts` 手模最小 seam 类型）。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-010 seam 契约文档大规模修订（104 文件）
+
+- 变更点：`docs/capability-seams.md`（+169/−修订）与 `docs/subsystems/*`（含 tools 子系统 370 行级重写）大幅更新。
+- 受影响模块：开发侧依据（`src/types.d.ts` 手模 seam 结构、插件文档对 seam 的引用）。
+- 适配方案：人工审读 `docs/capability-seams.md` 与 `docs/subsystems/tools*.md`、`sandbox*.md`、`subagent*.md`、`storage*.md`、`system-prompt*.md` 的 diff，确认插件消费的五个 seam（fs/tools.register/subagents.startActivation/workingDirectory/storage 写入约束）契约未变；变更项回写本文件并各自开条。
+- 状态：未解决（人工审读 pending；定量差异见 `node scripts/upstream-diff.mjs`）
+
+## UB-011 新增导出（webserver/system-prompt）
+
+- 变更点：`packages/host/webserver` 新增 `WebEntryUrl`/`WebAuthPolicy`/`WebAuthRequest`/`WebAuthenticationRule`/`WebAdmission`/`WebFallback`；`packages/core/system-prompt` 新增 `SystemUpdate`。
+- 受影响模块：无。插件不消费这些导出。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-012 cua_run_code 默认工具变更
+
+- 变更点：`feat(cua)!`：无预设的 Agents 获得 `cua_run_code` 工具。
+- 受影响模块：无（不改变插件工具注册）。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+---
+
+<!-- 本文件由人工 + scripts/upstream-diff.mjs 维护；条目编号 UB-NNN 连续分配，不复用。 -->
