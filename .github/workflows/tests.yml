@@ -308,9 +308,9 @@ jobs:
           git fetch origin stable develop || true
           git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
           git fetch upstream --tags || true
-      - name: Branch consistency (warn-mode, 非尚未解决的告警不阻断)
+      - name: "Branch consistency (warn-mode, 非尚未解决的告警不阻断)"
         run: node scripts/verify-branches.mjs
-      - name: Sync gate on develop (strict: 未解决条目阻断, §6)
+      - name: "Sync gate on develop (strict: 未解决条目阻断, §6)"
         # 仅在基线/破坏性登记本轮有变更时跑同步门禁（基线升级 PR 的验收）；
         # 日常 develop 推送的核心构建由 test/coverage 任务保证（§3）。
         if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
