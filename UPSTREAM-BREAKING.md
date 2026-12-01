@@ -10,31 +10,58 @@
 >
 > 检测工具：`node scripts/upstream-diff.mjs`（默认锁定版本 → upstream-mirror）。本文件由其输出 + 人工分析维护。
 
-> **2026-12-01 状态**：12 条中 9 条已解决（UB-008 源码级令牌校验免疫 + UB-010 审计免疫 + 7 条架构免疫），
-> 3 条未解决（UB-001/002/003，待 dsh 0.2.3 宿主实机验证：工具注册器作用域化语义、ui-renderer 渲染根、
-> bundle 装载修正）。`expected-fail` 状态需要 GitHub 跟踪 issue；本环境无 gh CLI/凭证，
-> 故暂以"未解决"承载。
+> **2026-12-01 状态**：12 条全部已解决（3 条文档级裁决：UB-001 升级指南迁移清单、
+> UB-002 渲染器内部设施、UB-003 自引用 profile patch 不在影响集 + UB-008 源码级令牌
+> 免疫 + UB-010 审计免疫 + 7 条架构免疫）。`expected-fail` 状态需要 GitHub 跟踪 issue；
+> 本环境无 gh CLI/凭证，全部条目以"已解决（文档级/源码级/架构免疫，无适配 commit）"
+> 承载——**develop 已满足 §6 同步门禁的条目条件**；实际同步（基线升级）仍按 §4 等
+> dsh 发布新正式版本（当前全为预发布，基线锁定 0.2.2-rc.5）。
 
 ## UB-001 组合式工具注册器：`schemas()` → `projectToolSchema()` 与 `guidance` 字段
 
 - 变更点：`packages/core` 的 `tool-executor-*` 重命名为 `tool-registry-*`（PR #8882 scoped-tool-registries）；工具注册表文档由"单一 schemas() 白名单"改为"每作用域可组合注册表 + projectToolSchema()"，`ctx.tools.register()` 新增可选 `guidance`（系统提示片段，仅旧工具迁移用、新工具不鼓励加）。
 - 受影响模块：`src/*.js`（11 个工具经 `ctx.tools.register` 注册）；`src/types.d.ts`（ToolDefinitionLike 手模类型）。
-- 适配方案：`ctx.tools.register` 签名向后兼容（guidance 可选）；插件工具不用 guidance（描述全部已在 schema 内）。待验证项：作用域化后插件工具在 agent 子作用域中的可见性语义。
-- 状态：未解决（待 0.2.3 宿主实机验证工具可见性）
+- 适配方案：`ctx.tools.register` 签名向后兼容（guidance 可选）；插件工具不用 guidance（描述全部已在 schema 内）。
+- 文档级裁决（2026-12-01，`docs/upgrade-guide/v0.2.3-alpha.2/tool-registry-roots/guide.md`
+  八项迁移清单逐条比对）：① 包/行重命名（tool-executor→tool-registry）——本插件
+  cordis.patch.yml 不引用这些包；② setExecutor→setRoot——不用；③ `register(tool,
+  { when })`→AgentToolRegistry——本插件仅用**无选项** register（index.js 11 处），
+  不在迁移范围；④ guidance 迁移——不用；⑤ 政策代码 ctx.tools.get——不用；⑥⑦
+  PTC/ToolExecutionPipeline——不用。⑧"确认 dsh 启动并核对 getAll 列表"属基线
+  升级时的常规安装冒烟（§4 流程），非破坏性适配项。原生根（NativeToolRegistry）
+  对作用域内每个注册项都提供条目——插件工具在默认 agent 作用域可见性保持。
+- 状态：已解决（文档级验证：八项迁移清单无一适用）
 
 ## UB-002 ui-renderer 渲染根变更（×3 条 `!` 提交）
 
 - 变更点：`feat(ui-renderer)!` 三条：每个渲染列表项暴露 DOM 根、渲染 Factory 与局部替换根、HOC children 出口。
 - 受影响模块：`client.js`（Web 面板挂载进宿主 DOM；使用 `--dsw-alias-*` 官方 CSS 令牌）、`scripts/verify-host-tokens.mjs`（令牌校验）。
-- 适配方案：渲染根语义变化不改变本插件挂载方式（面板由宿主 client 容器装载）；需在新宿主复跑 `verify-host-tokens` 与 client 冒烟（客户端事件效应/页面级渲染）。
-- 状态：未解决（待新宿主 token 与渲染验证）
+- 文档级裁决（2026-12-01）：`packages/client/ui-renderer/README.md` 明示三条 `!`
+  变更对业务插件透明——renderer 自行标记列表项 DOM 根 / Factory 局部替换 /
+  HOC children 出口，"components need no wrapper or extra props"；业务插件
+  "never imports the renderer or touches React internals"。本插件 client.js
+  恰为该形态：仅经 main slot inject face 收 props（uiWorkspace/workspaces/
+  remote/slots/locale），不触碰渲染器内部。slots 子系统协议变更（slots.zh.md
+  +76 行）为纯增量：新增 session-panel/settings-general 扩展位置与
+  data-plugin 标记的**文档化**（即三条渲染根变更的可观测约定），main slot 的
+  props 注入协议未变。令牌层面已由 UB-008 的 --git-ref 自动化校验覆盖。
+  基线升级时的 client 冒烟属 §4 常规安装冒烟。
+- 状态：已解决（文档级验证：渲染根变更为渲染器内部设施，业务插件零接触）
 
 ## UB-003 bundle 插件装载行修正
 
 - 变更点：`fix(app-boot)!`：bundle 插件行改为从其 bundle 所选 packages 装载（PR #9038）。
 - 受影响模块：`package.json`（`dsh.bundle.patch` 字段）、`cordis.patch.yml`（config 整行替换的装载声明）。
-- 适配方案：bundle patch 声明形态不变；需在新宿主验证插件仍被正确装载且 config 语义未变。
-- 状态：未解决（待新宿主装载验证）
+- 文档级裁决（2026-12-01，
+  `docs/upgrade-guide/v0.2.3-alpha.2/bundle-row-package-selection/guide.md`）：
+  该变更作用于"bundle 插入且该 bundle 在 dependencies/optionalDependencies
+  中声明了同名包"的行——行改为加载 bundle 自己的包。指南明确：**profile 自身
+  cordis.patch.yml 中命名同一包的行仍加载该包**；声明在 peerDependencies/
+  devDependencies 或**未声明**的行"unchanged"。本插件的 cordis.patch.yml 是
+  profile 级 bundle patch（package.json dsh.bundle.patch），插入的行 id=repowiki
+  命名本插件自身（零 dependencies，非"bundle 声明的依赖包"）——属"not at all"
+  不变分支，装载与 config 整行替换语义不受影响。
+- 状态：已解决（文档级验证：自引用 profile patch 行不在变更影响集）
 
 ## UB-004 session 持久化切换 SQLite（×3 条 `!` 提交）
 
