@@ -12,10 +12,11 @@
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { fileURLToPath } from 'node:url'
 import { makeCorpusWf } from './corpus-fixture.mjs'
 
-const CLIENT_PATH = fileURLToPath(new URL('../../client.js', import.meta.url))
+// 动态 import 需 file:// URL：Windows 下传原生路径会以
+// ERR_UNSUPPORTED_ESM_URL_SCHEME 失败（'d:' 被当协议解析）
+const CLIENT_URL = new URL('../../client.js', import.meta.url).href
 
 let captured = null
 let dom = null
@@ -32,7 +33,7 @@ export async function loadClient() {
   globalThis.document = dom.window.document
   // React act() 环境声明（消除 testing environment 警告）
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  await import(CLIENT_PATH)
+  await import(CLIENT_URL)
 
   const mod = captured.factory((name) => {
     if (name !== 'react') throw new Error(`意外 require: ${name}`)
