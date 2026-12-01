@@ -203,6 +203,322 @@ function untrackedCitationNote(coverage) {
 }
 
 /**
+ * 增量短路判定：卡片/记忆/结构指纹都与清单一致、且清单页面仍在磁盘上时，
+ * 主题合成没有新输入，跳过模型调用（模块页是确定性聚合，不在短路范围）。
+ * 卡片/记忆未变时再核对引用内容指纹：被引用代码已变或无法验证时不短路。
+ * @param {object} opts - { fs, root, locale, force, granularity, inputDigest,
+ *   memoryDigest, graphDigest, cardsRead, memoriesRead, cardsTruncated, memoriesTruncated }。
+ * @returns {Promise<object>} { skipped, citationDriftCount, citationDriftUnchecked,
+ *   citationCoverage, freshnessHint }（skipped 非 null 时直接作为该 locale 结果返回）。
+ */
+async function checkWikiFreshness({
+  fs, root, locale, force, granularity, inputDigest, memoryDigest, graphDigest,
+  cardsRead, memoriesRead, cardsTruncated, memoriesTruncated,
+}) {
+  let citationDriftCount = 0
+  let citationDriftUnchecked = 0
+  let citationCoverage = null
+  let freshnessHint = ''
+  let skipped = null
+  if (!force && granularity === 'theme') {
+    const [manifest, existingPages] = await Promise.all([
+      readWikiManifest(fs, root, locale),
+      listWikiPages(fs, root, locale),
+    ])
+    const manifestSlugs = Array.isArray(manifest?.pages)
+      ? manifest.pages.map(page => (typeof page?.slug === 'string' ? page.slug : '')).filter(Boolean)
+      : []
+    const existingSlugs = new Set(existingPages.map(page => page.slug))
+    const manifestSlugSet = new Set(manifestSlugs)
+    if (manifest && manifest.inputDigest === inputDigest
+      && manifest.memoryDigest === memoryDigest
+      // 结构指纹缺失（旧清单）不短路：重新生成一次并记录，避免
+      // 配置驱动的边变化在下一次生成前被静默忽略。
+      && manifest.graphDigest === graphDigest
+      && manifestSlugs.length > 0
+      // 升级后补写确定性架构页：缺页时不能短路，否则永远不会生成
+      && manifestSlugs.includes(ARCHITECTURE_SLUG)
+      && manifestSlugs.every(slug => existingSlugs.has(slug))) {
+      // 卡片/记忆未变时再核对引用内容指纹：被引用代码已变或无法验证时
+      // 不短路，避免 Wiki 在代码漂移后继续显示为最新。
+      const drift = await checkCitationDrift(manifest, async (rel) => {
+        try {
+          return await fs.readText(await fs.resolve(rel, { cwd: root }))
+        } catch {
+          return null
+        }
+      }, { maxReads: MAX_CITATION_SOURCE_READS })
+      citationDriftCount = drift?.total ?? 0
+      citationDriftUnchecked = drift?.unchecked ?? 0
+      citationCoverage = summarizeCitationCoverage(manifest)
+      if (citationDriftCount === 0 && citationDriftUnchecked === 0) {
+        const citationState = citationCoverage && citationCoverage.total > 0
+          ? citationCoverage.untracked > 0
+            ? `${citationCoverage.tracked}/${citationCoverage.total} cited source(s) verified; ${citationCoverage.untracked} have no content digest`
+            : 'all cited sources verified'
+          : 'the manifest has no citation digests'
+        skipped = {
+          locale,
+          wikiDir: `${root}/.dsh-repowiki/wiki/${locale}`,
+          pages: manifestSlugs,
+          cardsRead,
+          memoriesRead,
+          cardsTruncated,
+          memoriesTruncated,
+          failed: [],
+          // 与正常生成一致：磁盘上不在清单里的页面只报告不删除
+          orphaned: existingPages.filter(page => !manifestSlugSet.has(page.slug)).map(page => page.slug),
+          renamed: [],
+          attempts: 0,
+          retried: 0,
+          skippedFresh: true,
+          ...(drift ? { citationDrift: 0 } : {}),
+          ...(citationCoverage && citationCoverage.total > 0 ? { citationCoverage } : {}),
+          hint: `Wiki is up to date (cards and accepted memory unchanged; ${citationState}); pass force=true to re-synthesize.`,
+        }
+      }
+    }
+    if (citationDriftCount > 0) {
+      freshnessHint = `Re-synthesized because ${citationDriftCount} cited source(s) changed since the last wiki.`
+    } else if (citationDriftUnchecked > 0) {
+      freshnessHint = `Re-synthesized because citation freshness could not be verified (${citationDriftUnchecked} citation(s)).`
+    }
+  }
+  return { skipped, citationDriftCount, citationDriftUnchecked, citationCoverage, freshnessHint }
+}
+
+/**
+ * 主题页合成（LLM 凝练；module 模式跳过）：抛错/空输出按指数退避重试。
+ * @param {object} opts - { ctx, exec, cards, stack, locale, memorySummaries,
+ *   moduleRelations, cycles, hubs, attempts }。
+ * @returns {Promise<{themePages:Array, themeHint:string, attemptsUsed:number, retried:number}>} 合成结果。
+ */
+async function synthesizeThemePages({ ctx, exec, cards, stack, locale, memorySummaries, moduleRelations, cycles, hubs, attempts }) {
+  let themePages = []
+  let themeHint = ''
+  let attemptsUsed = 0
+  let retried = 0
+  const prompt = generatePrompt(cards, stack, locale, memorySummaries, moduleRelations, cycles, hubs)
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (exec.signal?.aborted) {
+      themeHint = 'Cancelled before wiki synthesis.'
+      break
+    }
+    attemptsUsed = attempt
+    try {
+      const result = await runSubagent(ctx, {
+        prompt,
+        outputSchema: wikiOutputSchema(),
+        agent: exec.agent,
+        signal: exec.signal,
+        label: 'repowiki-generate',
+        name: `rw-generate-${locale}`,
+      })
+      const pages = result?.structured?.pages
+      if (Array.isArray(pages) && pages.length > 0) {
+        themePages = pages
+        themeHint = ''
+        break
+      }
+      themeHint = result?.diagnostic || `Wiki synthesis ended (${result?.stopReason ?? 'unknown'}) without pages.`
+    } catch (err) {
+      themeHint = `Wiki synthesis failed: ${err?.message ?? 'unknown error'}`
+    }
+    if (attempt < attempts && !exec.signal?.aborted) {
+      retried++
+      await delayWithSignal(Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1)), exec.signal)
+    }
+  }
+  return { themePages, themeHint, attemptsUsed, retried }
+}
+
+/**
+ * 引用内容指纹收集：按与写入相同的白名单净化后，在锁外读取被引用文件，
+ * 避免把文件 IO 拖进写临界区。每个 source（含行号）缓存一个指纹；
+ * 读取失败/越界/超上限的引用记录原因（unreadable/range/cap/unknown），
+ * 供清单 v3 如实披露。
+ * @param {object} opts - { fs, root, pages, themeKnownPaths, allKnownPaths, allIndexedPaths }。
+ * @returns {Promise<{sourceDigestCache:Map<string,string>, citationMissReasons:Map<string,string>}>} 指纹与缺失原因。
+ */
+async function collectCitationDigests({ fs, root, pages, themeKnownPaths, allKnownPaths, allIndexedPaths }) {
+  /** @type {Map<string, string>} */
+  const sourceDigestCache = new Map()
+  /** @type {Map<string, string|null>} */
+  const citationTexts = new Map()
+  /** @type {Map<string, 'unreadable'|'range'|'cap'|'unknown'>} */
+  const citationMissReasons = new Map()
+  let citationReads = 0
+  for (const page of pages) {
+    const knownPaths = page?.deterministic === true
+      ? allIndexedPaths
+      : page?.module !== undefined ? allKnownPaths : themeKnownPaths
+    for (const section of Array.isArray(page?.sections) ? page.sections : []) {
+      for (const source of sanitizeSources(section?.sources, knownPaths)) {
+        if (sourceDigestCache.has(source)) continue
+        const parsed = parseWikiSource(source)
+        if (!parsed.path) {
+          citationMissReasons.set(source, 'unknown')
+          continue
+        }
+        let text = citationTexts.get(parsed.path)
+        if (text === undefined) {
+          if (citationReads >= MAX_CITATION_SOURCE_READS) {
+            citationMissReasons.set(source, 'cap')
+            continue
+          }
+          citationReads++
+          try {
+            text = await fs.readText(await fs.resolve(parsed.path, { cwd: root }))
+          } catch {
+            text = null
+          }
+          citationTexts.set(parsed.path, text)
+        }
+        if (text === null) {
+          citationMissReasons.set(source, 'unreadable')
+          continue
+        }
+        const digest = citationDigest(text, parsed.start, parsed.end)
+        if (digest) {
+          sourceDigestCache.set(source, digest)
+          citationMissReasons.delete(source)
+        } else {
+          citationMissReasons.set(source, 'range')
+        }
+      }
+    }
+  }
+  return { sourceDigestCache, citationMissReasons }
+}
+
+/**
+ * 写页面与清单（锁内临界区）：slug 去重、逐页失败隔离、引用净化、
+ * 清单 v3 指纹与失败页持久化、孤儿页只报告不删除、协作式取消。
+ * @param {object} opts - { fs, root, locale, pages, generatedAt, inputDigest,
+ *   memoryDigest, graphDigest, themeKnownPaths, allKnownPaths, allIndexedPaths,
+ *   sourceDigestCache, citationMissReasons, signal }。
+ * @returns {Promise<object>} { written, failed, renamed, orphaned, manifest,
+ *   citationCoverage, aborted }。
+ */
+async function writeWikiPages({
+  fs, root, locale, pages, generatedAt, inputDigest, memoryDigest, graphDigest,
+  themeKnownPaths, allKnownPaths, allIndexedPaths, sourceDigestCache, citationMissReasons, signal,
+}) {
+  const written = []
+  const failed = []
+  const renamed = []
+  let orphaned = []
+  let aborted = false
+  let manifest = ''
+  let citationCoverage = null
+  await withLock(root, async () => {
+    const existingPages = await listWikiPages(fs, root, locale)
+    const intended = new Set()
+    const used = new Set()
+    const manifestPages = []
+    for (const page of pages) {
+      // 协作式取消：超时/用户取消后停止写盘，已写页面仍保留并可读
+      if (signal?.aborted) { aborted = true; break }
+      if (typeof page.slug !== 'string' || !page.slug.trim()) continue
+      const baseSlug = wikiSlugPath(page.slug)
+      let unique = baseSlug
+      let n = 2
+      while (used.has(unique)) {
+        unique = `${baseSlug}-${n}`
+        n++
+      }
+      if (unique !== baseSlug) renamed.push({ from: baseSlug, to: unique })
+      used.add(unique)
+      intended.add(unique)
+      // 引用只保留白名单内的相对路径（可带 #Lx-Ly），杜绝 LLM 输出
+      // 拼出资产目录外的路径或把任意文本注入 Markdown
+      const knownPaths = page.deterministic === true
+        ? allIndexedPaths
+        : page.module !== undefined ? allKnownPaths : themeKnownPaths
+      const safePage = {
+        ...page,
+        slug: unique,
+        sections: (Array.isArray(page.sections) ? page.sections : []).map(section => ({
+          ...section,
+          sources: sanitizeSources(section?.sources, knownPaths),
+        })),
+      }
+      // 清单 v3：记录每个引用（含行号）的内容指纹，供状态工具检测漂移；
+      // 未记录指纹的引用同时记录原因，便于 status/面板区分不可读/越界/上限
+      /** @type {Record<string, string>} */
+      const citationDigests = {}
+      /** @type {Record<string, string>} */
+      const citationMisses = {}
+      for (const section of safePage.sections) {
+        for (const source of Array.isArray(section.sources) ? section.sources : []) {
+          const digest = sourceDigestCache.get(source)
+          if (digest) citationDigests[source] = digest
+          else if (citationMissReasons.has(source)) {
+            citationMisses[source] = citationMissReasons.get(source)
+          }
+        }
+      }
+      try {
+        const md = renderWikiMarkdown(safePage, { locale, generatedAt, inputDigest })
+        await writeWikiPage(fs, root, unique, locale, md)
+        written.push(unique)
+        manifestPages.push({
+          slug: unique,
+          path: `wiki/${locale}/${unique}.md`,
+          title: safePage.title,
+          module: page.module ?? '',
+          order: manifestPages.length,
+          sources: [...new Set(safePage.sections.flatMap(section => section.sources ?? []))],
+          // v2：章节级引用，供「文件被哪些 Wiki 章节引用」反查
+          sections: safePage.sections
+            .filter(section => typeof section.heading === 'string' && section.heading)
+            .map(section => ({
+              heading: section.heading,
+              sources: [...new Set(Array.isArray(section.sources) ? section.sources : [])],
+            })),
+          // v3：引用内容指纹（source 字符串 → sha256-12）
+          citationDigests,
+          // v3 附加：未记录指纹的引用及原因（unreadable/range/cap/unknown）；
+          // 全部覆盖时不写空对象，保持清单简洁
+          ...(Object.keys(citationMisses).length > 0 ? { citationMisses } : {}),
+          generatedAt,
+        })
+      } catch (err) {
+        failed.push({ slug: unique, reason: err?.message ?? 'write failed' })
+      }
+    }
+    // 孤儿页：磁盘存在但本轮未产出的页面（只报告不删除）；取消时不做推断
+    if (!aborted) {
+      orphaned = existingPages
+        .filter(p => !intended.has(p.slug))
+        .map(p => p.slug)
+    }
+    // 指纹覆盖率：本页写出的引用中有多少记录了内容指纹。读取失败的
+    // 引用不写指纹，必须如实报告，避免后续把未覆盖当成已验证。
+    citationCoverage = summarizeCitationCoverage({ pages: manifestPages })
+    try {
+      manifest = await writeWikiManifest(fs, root, locale, {
+        schemaVersion: WIKI_MANIFEST_SCHEMA_VERSION,
+        generatedAt,
+        inputDigest,
+        // 记忆指纹：面板/状态只读卡片指纹判陈旧，生成侧用它做增量短路
+        memoryDigest,
+        // 结构指纹：文件集合 + 依赖边（配置驱动边变化也能判定 Wiki 过期）
+        graphDigest,
+        // 生成失败页持久化：写页面失败后清单仍会更新输入指纹，
+        // 不记录就会让 verify 把一次不完整的生成当成新鲜 Wiki。
+        failed: failed.slice(0, MAX_MANIFEST_FAILED),
+        failedTotal: failed.length,
+        pages: manifestPages,
+      })
+    } catch (err) {
+      failed.push({ slug: '_index.json', reason: err?.message ?? 'manifest write failed' })
+    }
+  })
+  return { written, failed, renamed, orphaned, manifest, citationCoverage, aborted }
+}
+
+/**
  * 构造 repowiki-generate 工具定义。
  * @param {PluginContext} ctx - 插件上下文。
  * @returns {object} ToolDefinition。
@@ -409,76 +725,13 @@ export function repowikiGenerateTool(ctx) {
         16,
       )
 
-      // 增量短路：卡片与记忆指纹都与清单一致、且清单页面仍在磁盘上时，
-      // 主题合成没有新输入，跳过模型调用（模块页是确定性聚合，不在短路范围）
-      let citationDriftCount = 0
-      let citationDriftUnchecked = 0
-      let citationCoverage = null
-      let freshnessHint = ''
-      if (!force && granularity === 'theme') {
-        const [manifest, existingPages] = await Promise.all([
-          readWikiManifest(fs, root, locale),
-          listWikiPages(fs, root, locale),
-        ])
-        const manifestSlugs = Array.isArray(manifest?.pages)
-          ? manifest.pages.map(page => (typeof page?.slug === 'string' ? page.slug : '')).filter(Boolean)
-          : []
-        const existingSlugs = new Set(existingPages.map(page => page.slug))
-        const manifestSlugSet = new Set(manifestSlugs)
-        if (manifest && manifest.inputDigest === inputDigest
-          && manifest.memoryDigest === memoryDigest
-          // 结构指纹缺失（旧清单）不短路：重新生成一次并记录，避免
-          // 配置驱动的边变化在下一次生成前被静默忽略。
-          && manifest.graphDigest === graphDigest
-          && manifestSlugs.length > 0
-          // 升级后补写确定性架构页：缺页时不能短路，否则永远不会生成
-          && manifestSlugs.includes(ARCHITECTURE_SLUG)
-          && manifestSlugs.every(slug => existingSlugs.has(slug))) {
-          // 卡片/记忆未变时再核对引用内容指纹：被引用代码已变或无法验证时
-          // 不短路，避免 Wiki 在代码漂移后继续显示为最新。
-          const drift = await checkCitationDrift(manifest, async (rel) => {
-            try {
-              return await fs.readText(await fs.resolve(rel, { cwd: root }))
-            } catch {
-              return null
-            }
-          }, { maxReads: MAX_CITATION_SOURCE_READS })
-          citationDriftCount = drift?.total ?? 0
-          citationDriftUnchecked = drift?.unchecked ?? 0
-          citationCoverage = summarizeCitationCoverage(manifest)
-          if (citationDriftCount === 0 && citationDriftUnchecked === 0) {
-            const citationState = citationCoverage && citationCoverage.total > 0
-              ? citationCoverage.untracked > 0
-                ? `${citationCoverage.tracked}/${citationCoverage.total} cited source(s) verified; ${citationCoverage.untracked} have no content digest`
-                : 'all cited sources verified'
-              : 'the manifest has no citation digests'
-            return {
-              locale,
-              wikiDir: `${root}/.dsh-repowiki/wiki/${locale}`,
-              pages: manifestSlugs,
-              cardsRead: cards.length,
-              memoriesRead: memorySummaries.length,
-              cardsTruncated,
-              memoriesTruncated,
-              failed: [],
-              // 与正常生成一致：磁盘上不在清单里的页面只报告不删除
-              orphaned: existingPages.filter(page => !manifestSlugSet.has(page.slug)).map(page => page.slug),
-              renamed: [],
-              attempts: 0,
-              retried: 0,
-              skippedFresh: true,
-              ...(drift ? { citationDrift: 0 } : {}),
-              ...(citationCoverage && citationCoverage.total > 0 ? { citationCoverage } : {}),
-              hint: `Wiki is up to date (cards and accepted memory unchanged; ${citationState}); pass force=true to re-synthesize.`,
-            }
-          }
-        }
-        if (citationDriftCount > 0) {
-          freshnessHint = `Re-synthesized because ${citationDriftCount} cited source(s) changed since the last wiki.`
-        } else if (citationDriftUnchecked > 0) {
-          freshnessHint = `Re-synthesized because citation freshness could not be verified (${citationDriftUnchecked} citation(s)).`
-        }
-      }
+      // 增量短路：指纹一致且页面齐全时跳过模型调用（口径详见提取函数）
+      const freshness = await checkWikiFreshness({
+        fs, root, locale, force, granularity, inputDigest, memoryDigest, graphDigest,
+        cardsRead: cards.length, memoriesRead: memorySummaries.length, cardsTruncated, memoriesTruncated,
+      })
+      if (freshness.skipped) return freshness.skipped
+      const { citationDriftCount, citationCoverage, freshnessHint } = freshness
 
       // 1) 模块页：确定性聚合，无模型调用
       let modulePages = []
@@ -497,44 +750,10 @@ export function repowikiGenerateTool(ctx) {
       }
 
       // 2) 主题页：LLM 凝练（module 模式跳过）；抛错/空输出按退避重试
-      let themePages = []
-      let themeHint = ''
-      let attemptsUsed = 0
-      let retried = 0
       const attempts = normalizeAttempts(args.attempts)
-      if (granularity !== 'module') {
-        const prompt = generatePrompt(cards, stack, locale, memorySummaries, moduleRelations, cycles, hubs)
-        for (let attempt = 1; attempt <= attempts; attempt++) {
-          if (exec.signal?.aborted) {
-            themeHint = 'Cancelled before wiki synthesis.'
-            break
-          }
-          attemptsUsed = attempt
-          try {
-            const result = await runSubagent(ctx, {
-              prompt,
-              outputSchema: wikiOutputSchema(),
-              agent: exec.agent,
-              signal: exec.signal,
-              label: 'repowiki-generate',
-              name: `rw-generate-${locale}`,
-            })
-            const pages = result?.structured?.pages
-            if (Array.isArray(pages) && pages.length > 0) {
-              themePages = pages
-              themeHint = ''
-              break
-            }
-            themeHint = result?.diagnostic || `Wiki synthesis ended (${result?.stopReason ?? 'unknown'}) without pages.`
-          } catch (err) {
-            themeHint = `Wiki synthesis failed: ${err?.message ?? 'unknown error'}`
-          }
-          if (attempt < attempts && !exec.signal?.aborted) {
-            retried++
-            await delayWithSignal(Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1)), exec.signal)
-          }
-        }
-      }
+      const { themePages, themeHint, attemptsUsed, retried } = granularity !== 'module'
+        ? await synthesizeThemePages({ ctx, exec, cards, stack, locale, memorySummaries, moduleRelations, cycles, hubs, attempts })
+        : { themePages: [], themeHint: '', attemptsUsed: 0, retried: 0 }
       const pages = [...modulePages, ...themePages]
       // 3) 架构总览页：确定性生成（无模型），每次生成都按当前事实刷新。
       // 置于最前以占据固定 slug；主题页若也用 `architecture` 会在写入时被去重改名。
@@ -559,188 +778,39 @@ export function repowikiGenerateTool(ctx) {
         }
       }
 
-      const written = []
-      const failed = []
-      const renamed = []
-      let orphaned = []
-      let aborted = false
-      let manifest = ''
       const generatedAt = new Date().toISOString()
-      // 引用内容指纹：按与写入相同的白名单净化后，在锁外读取被引用文件，
-      // 避免把文件 IO 拖进写临界区。每个 source（含行号）缓存一个指纹。
-      /** @type {Map<string, string>} */
-      const sourceDigestCache = new Map()
-      /** @type {Map<string, string|null>} */
-      const citationTexts = new Map()
-      /** @type {Map<string, 'unreadable'|'range'|'cap'|'unknown'>} */
-      const citationMissReasons = new Map()
-      let citationReads = 0
-      for (const page of pages) {
-        const knownPaths = page?.deterministic === true
-          ? allIndexedPaths
-          : page?.module !== undefined ? allKnownPaths : themeKnownPaths
-        for (const section of Array.isArray(page?.sections) ? page.sections : []) {
-          for (const source of sanitizeSources(section?.sources, knownPaths)) {
-            if (sourceDigestCache.has(source)) continue
-            const parsed = parseWikiSource(source)
-            if (!parsed.path) {
-              citationMissReasons.set(source, 'unknown')
-              continue
-            }
-            let text = citationTexts.get(parsed.path)
-            if (text === undefined) {
-              if (citationReads >= MAX_CITATION_SOURCE_READS) {
-                citationMissReasons.set(source, 'cap')
-                continue
-              }
-              citationReads++
-              try {
-                text = await fs.readText(await fs.resolve(parsed.path, { cwd: root }))
-              } catch {
-                text = null
-              }
-              citationTexts.set(parsed.path, text)
-            }
-            if (text === null) {
-              citationMissReasons.set(source, 'unreadable')
-              continue
-            }
-            const digest = citationDigest(text, parsed.start, parsed.end)
-            if (digest) {
-              sourceDigestCache.set(source, digest)
-              citationMissReasons.delete(source)
-            } else {
-              citationMissReasons.set(source, 'range')
-            }
-          }
-        }
-      }
-      // 写页面串行化：slug 去重、逐页失败隔离、清单与落盘在同一临界区
-      await withLock(root, async () => {
-        const existingPages = await listWikiPages(fs, root, locale)
-        const intended = new Set()
-        const used = new Set()
-        const manifestPages = []
-        for (const page of pages) {
-          // 协作式取消：超时/用户取消后停止写盘，已写页面仍保留并可读
-          if (exec.signal?.aborted) { aborted = true; break }
-          if (typeof page.slug !== 'string' || !page.slug.trim()) continue
-          const baseSlug = wikiSlugPath(page.slug)
-          let unique = baseSlug
-          let n = 2
-          while (used.has(unique)) {
-            unique = `${baseSlug}-${n}`
-            n++
-          }
-          if (unique !== baseSlug) renamed.push({ from: baseSlug, to: unique })
-          used.add(unique)
-          intended.add(unique)
-          // 引用只保留白名单内的相对路径（可带 #Lx-Ly），杜绝 LLM 输出
-          // 拼出资产目录外的路径或把任意文本注入 Markdown
-          const knownPaths = page.deterministic === true
-            ? allIndexedPaths
-            : page.module !== undefined ? allKnownPaths : themeKnownPaths
-          const safePage = {
-            ...page,
-            slug: unique,
-            sections: (Array.isArray(page.sections) ? page.sections : []).map(section => ({
-              ...section,
-              sources: sanitizeSources(section?.sources, knownPaths),
-            })),
-          }
-          // 清单 v3：记录每个引用（含行号）的内容指纹，供状态工具检测漂移；
-          // 未记录指纹的引用同时记录原因，便于 status/面板区分不可读/越界/上限
-          /** @type {Record<string, string>} */
-          const citationDigests = {}
-          /** @type {Record<string, string>} */
-          const citationMisses = {}
-          for (const section of safePage.sections) {
-            for (const source of Array.isArray(section.sources) ? section.sources : []) {
-              const digest = sourceDigestCache.get(source)
-              if (digest) citationDigests[source] = digest
-              else if (citationMissReasons.has(source)) {
-                citationMisses[source] = citationMissReasons.get(source)
-              }
-            }
-          }
-          try {
-            const md = renderWikiMarkdown(safePage, { locale, generatedAt, inputDigest })
-            await writeWikiPage(fs, root, unique, locale, md)
-            written.push(unique)
-            manifestPages.push({
-              slug: unique,
-              path: `wiki/${locale}/${unique}.md`,
-              title: safePage.title,
-              module: page.module ?? '',
-              order: manifestPages.length,
-              sources: [...new Set(safePage.sections.flatMap(section => section.sources ?? []))],
-              // v2：章节级引用，供「文件被哪些 Wiki 章节引用」反查
-              sections: safePage.sections
-                .filter(section => typeof section.heading === 'string' && section.heading)
-                .map(section => ({
-                  heading: section.heading,
-                  sources: [...new Set(Array.isArray(section.sources) ? section.sources : [])],
-                })),
-              // v3：引用内容指纹（source 字符串 → sha256-12）
-              citationDigests,
-              // v3 附加：未记录指纹的引用及原因（unreadable/range/cap/unknown）；
-              // 全部覆盖时不写空对象，保持清单简洁
-              ...(Object.keys(citationMisses).length > 0 ? { citationMisses } : {}),
-              generatedAt,
-            })
-          } catch (err) {
-            failed.push({ slug: unique, reason: err?.message ?? 'write failed' })
-          }
-        }
-        // 孤儿页：磁盘存在但本轮未产出的页面（只报告不删除）；取消时不做推断
-        if (!aborted) {
-          orphaned = existingPages
-            .filter(p => !intended.has(p.slug))
-            .map(p => p.slug)
-        }
-        // 指纹覆盖率：本页写出的引用中有多少记录了内容指纹。读取失败的
-        // 引用不写指纹，必须如实报告，避免后续把未覆盖当成已验证。
-        citationCoverage = summarizeCitationCoverage({ pages: manifestPages })
-        try {
-          manifest = await writeWikiManifest(fs, root, locale, {
-            schemaVersion: WIKI_MANIFEST_SCHEMA_VERSION,
-            generatedAt,
-            inputDigest,
-            // 记忆指纹：面板/状态只读卡片指纹判陈旧，生成侧用它做增量短路
-            memoryDigest,
-            // 结构指纹：文件集合 + 依赖边（配置驱动边变化也能判定 Wiki 过期）
-            graphDigest,
-            // 生成失败页持久化：写页面失败后清单仍会更新输入指纹，
-            // 不记录就会让 verify 把一次不完整的生成当成新鲜 Wiki。
-            failed: failed.slice(0, MAX_MANIFEST_FAILED),
-            failedTotal: failed.length,
-            pages: manifestPages,
-          })
-        } catch (err) {
-          failed.push({ slug: '_index.json', reason: err?.message ?? 'manifest write failed' })
-        }
+      // 引用内容指纹在锁外读取（口径详见提取函数）
+      const { sourceDigestCache, citationMissReasons } = await collectCitationDigests({
+        fs, root, pages, themeKnownPaths, allKnownPaths, allIndexedPaths,
       })
-      if (aborted) {
-        abortMessage = `Cancelled during ${locale}: ${pages.length - written.length} page(s) not written.`
+      // 写页面与清单串行化（锁内）：slug 去重、逐页失败隔离、孤儿只报告
+      const write = await writeWikiPages({
+        fs, root, locale, pages, generatedAt, inputDigest, memoryDigest, graphDigest,
+        themeKnownPaths, allKnownPaths, allIndexedPaths, sourceDigestCache, citationMissReasons,
+        signal: exec.signal,
+      })
+      const finalCoverage = write.citationCoverage ?? citationCoverage
+      if (write.aborted) {
+        abortMessage = `Cancelled during ${locale}: ${pages.length - write.written.length} page(s) not written.`
       }
       return {
         locale,
         wikiDir: `${root}/.dsh-repowiki/wiki/${locale}`,
-        ...(manifest ? { manifest } : {}),
-        pages: written,
+        ...(write.manifest ? { manifest: write.manifest } : {}),
+        pages: write.written,
         cardsRead: granularity === 'module' ? allCards.length : cards.length,
         memoriesRead: granularity === 'module' ? 0 : memorySummaries.length,
         cardsTruncated: granularity === 'module' ? 0 : cardsTruncated,
         memoriesTruncated: granularity === 'module' ? 0 : memoriesTruncated,
-        failed,
-        orphaned,
-        renamed,
+        failed: write.failed,
+        orphaned: write.orphaned,
+        renamed: write.renamed,
         attempts: attemptsUsed,
         retried,
         ...(citationDriftCount > 0 ? { citationDrift: citationDriftCount } : {}),
-        ...(citationCoverage && citationCoverage.total > 0 ? { citationCoverage } : {}),
+        ...(finalCoverage && finalCoverage.total > 0 ? { citationCoverage: finalCoverage } : {}),
         ...(noCardsHint || themeHint || freshnessHint ? { hint: noCardsHint || themeHint || freshnessHint } : {}),
-        ...(aborted ? { aborted: true } : {}),
+        ...(write.aborted ? { aborted: true } : {}),
       }
       }
 

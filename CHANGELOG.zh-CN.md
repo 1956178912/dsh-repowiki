@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.332.0] - 2026-12-01
+
+- **repowikiGenerateTool 分解（纯重构）**：生成工具的 runForLocale 闭包
+  （execute 63）重组为四个提取 helper——`checkWikiFreshness`（增量短路：
+  卡片/记忆/结构指纹 + 引用漂移核对，返回跳过记录）、`synthesizeThemePages`
+  （LLM 合成与指数退避重试）、`collectCitationDigests`（锁外有界读取被引用
+  文件并记录缺失原因）、`writeWikiPages`（锁内写阶段：slug 去重、逐页失败
+  隔离、清单 v3 指纹、孤儿只报告、协作式取消）。等价性经全量 A/B：五个
+  场景（theme 首次/短路跳过 skippedFresh/module 粒度/force 重合成/无卡片
+  locale）与三份写盘产物（清单 JSON、overview 页、确定性架构页全文）
+  **逐字段一致**（时间戳与临时目录归一化），1043 测试全绿。负担
+  1505→1423、max 66→64。
+
 ## [0.331.0] - 2026-12-01
 
 - **verifyLocale 分解（纯重构）**：Wiki 门禁的单 locale 校验器（67）重组

@@ -5,6 +5,26 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.332.0] - 2026-12-01
+
+### Changed
+
+- **repowikiGenerateTool decomposition (pure refactor)**: the generate tool's
+  `runForLocale` closure (execute 63 estimated complexity) is regrouped around
+  four extracted helpers — `checkWikiFreshness` (incremental short-circuit:
+  cards/memory/graph digests plus citation drift, returning the skip record),
+  `synthesizeThemePages` (LLM synthesis with exponential-backoff retry),
+  `collectCitationDigests` (bounded pre-read of cited sources outside the
+  write lock with miss reasons) and `writeWikiPages` (locked write phase:
+  slug dedup, per-page failure isolation, manifest v3 digests, orphans
+  reported not deleted, cooperative cancellation). Equivalence is proven by
+  full A/B differential: five scenarios (theme first run, short-circuit
+  re-run skippedFresh, module granularity, force re-synthesis, no-card
+  locale) plus three written artifacts (manifest JSON, overview page,
+  deterministic architecture page) are **field-for-field identical** to the
+  previous implementation (timestamps and temp dirs normalized); all 1043
+  tests pass. Complexity burden 1505 → 1423, max complexity 66 → 64.
+
 ## [0.331.0] - 2026-12-01
 
 ### Changed
