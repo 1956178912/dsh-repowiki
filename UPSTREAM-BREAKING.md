@@ -9,6 +9,10 @@
 > - `expected-fail`：短期不适配且带有跟踪 issue，记为 `expected-fail <issue>`。
 >
 > 检测工具：`node scripts/upstream-diff.mjs`（默认锁定版本 → upstream-mirror）。本文件由其输出 + 人工分析维护。
+
+> **2026-12-01 状态**：12 条中 8 条已解决（UB-010 审计免疫 + 7 条架构免疫），4 条未解决
+> （UB-001/002/003/008，均待 dsh 0.2.3 宿主实机验证）。`expected-fail` 状态需要 GitHub
+> 跟踪 issue；本环境无 gh CLI/凭证，故暂以"未解决"承载，待发版人工补建 issue 后可转 expected-fail。
 > 工作流定义见 [docs/upstream-sync.md](docs/upstream-sync.md)。
 
 ## UB-001 组合式工具注册器：`schemas()` → `projectToolSchema()` 与 `guidance` 字段
@@ -74,12 +78,23 @@
 - 适配方案：无需适配。
 - 状态：已解决（架构免疫，无适配 commit）
 
-## UB-010 seam 契约文档大规模修订（104 文件）
+## UB-010 seam 契约文档审计（104 文件修订已完成）
 
-- 变更点：`docs/capability-seams.md`（+169/−修订）与 `docs/subsystems/*`（含 tools 子系统 370 行级重写）大幅更新。
-- 受影响模块：开发侧依据（`src/types.d.ts` 手模 seam 结构、插件文档对 seam 的引用）。
-- 适配方案：人工审读 `docs/capability-seams.md` 与 `docs/subsystems/tools*.md`、`sandbox*.md`、`subagent*.md`、`storage*.md`、`system-prompt*.md` 的 diff，确认插件消费的五个 seam（fs/tools.register/subagents.startActivation/workingDirectory/storage 写入约束）契约未变；变更项回写本文件并各自开条。
-- 状态：未解决（人工审读 pending；定量差异见 `node scripts/upstream-diff.mjs`）
+- 变更点：`docs/capability-seams.md`（+169/−修订）与 `docs/subsystems/*`（含 tools 子系统 370 行级重写）。
+- 受影响模块：开发侧依据（`src/types.d.ts` 手模 seam 结构）。
+- 审计结论（2026-12-01，rc.5 → upstream-mirror）：
+  1. **服务图**：capability-seams 新增 19 个 ctx.* 服务（cliAccounts/connectors/cuaPrograms/im/sharedTexture 等新特性），
+     **无任何服务移除**；`ctx.tools` 描述由"Scoped tool registry and executor selection"改为"…root selection"
+     （措辞变化，服务保留）；插件消费的四个 seam（`ctx.fs`/`ctx.tools`/`ctx.subagents`/`ctx.workingDirectory`）**两版均在**。
+  2. **tools 子系统**：`register(tool: ToolDefinition): () => void` **签名两版一致**；语义变更（可组合注册表/setRoot/guidance）
+     已另立 UB-001 跟踪。
+  3. **subagent 子系统**：`startActivation(spec: SubagentActivationSpec)` **签名两版一致**（3 处提及两版同数）；
+     新增内容为 selectModel/capacityOf 等**新能力**，非契约破坏。
+  4. **sandbox 子系统**：仅措辞修订（"cwd is its workspace-write boundary" → "working directory is its…"）。
+  5. **storage 子系统**：零差异。
+  6. **workspace 子系统**：变更针对 `ctx.workspaceRegistry`（插件不消费）与新增列表工具。
+- 适配方案：无需适配；语义级变更已分别登记于 UB-001/002/003/008。
+- 状态：已解决（审计免疫——四个消费 seam 契约签名与语义无破坏性变更，无适配 commit）
 
 ## UB-011 新增导出（webserver/system-prompt）
 

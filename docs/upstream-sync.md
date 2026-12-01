@@ -44,8 +44,9 @@ node scripts/upstream-diff.mjs --from dsh-v0.2.1-rc.5 --to upstream/master
 
 检测维度：
 1. **核心包公共导出差异**：`packages/{core,llm,sdk,bundle,host,sandbox,subagent,skill,tools}/<pkg>` 的嵌套包增删、版本变化、入口 `export` 名增删与函数参数文本变化（`--groups` 可配置）；
-2. **Cordis 插件注册与生命周期**：以 seam 契约文档差异承载——`docs/capability-seams*` 与 `docs/subsystems/*`（tools 子系统文档承载 ctx.tools.register 契约，sandbox 承载执行语义）；
-3. **breaking 条目**：`from..to` 之间约定式提交的 `!:` 标记清单。
+2. **seam 服务图差异**：`docs/capability-seams.md` 中 `ctx.*` 服务节点的增删与描述变化（Cordis 插件注册/生命周期等 seam 的契约边界——服务图中的服务增删是 seam 变化的最小可检单元）；
+3. **seam 契约文档差异**：`docs/capability-seams*` 与 `docs/subsystems/*` 的文件级变动清单（tools 子系统文档承载 ctx.tools.register 契约，sandbox 承载执行语义）；
+4. **breaking 条目**：`from..to` 之间约定式提交的 `!:` 标记清单。
 
 结果按"变更点 → 受影响的本项目模块 → 适配方案 → 状态"登记进 [UPSTREAM-BREAKING.md](../UPSTREAM-BREAKING.md)，条目编号 `UB-NNN` 连续分配、不复用。
 
@@ -94,5 +95,6 @@ node scripts/verify-branches.mjs            # 版本关系/基线/残留适配�
 
 - 三分支已建：`stable`（含治理文件）、`develop`（0.354.0-dev + UPSTREAM-BREAKING 首次登记）、`upstream-mirror`（dsh master @ dsh-v0.2.3-alpha.3）；
 - 基线锁定 `0.2.2-rc.5`（预览版锁定）；
-- 首次检测：20 条 `!` 提交、59 个核心包差异、104 个 seam 文档差异 → 12 条 UB 登记（5 条未解决、7 条已解决/架构免疫）；
+- 首次检测：20 条 `!` 提交、59 个核心包差异、19 条服务图差异、104 个 seam 文档差异 → 12 条 UB 登记；
+- 审计进展（2026-12-01）：UB-010 完成人工审计（四个消费 seam——`ctx.fs`/`ctx.tools`/`ctx.subagents`/`ctx.workingDirectory`——契约签名与语义无破坏性变更）→ 8 条已解决（1 审计免疫 + 7 架构免疫），4 条未解决（UB-001/002/003/008，待 dsh 0.2.3 宿主实机验证；`expected-fail` 转换需 GitHub 跟踪 issue，本环境无 gh 凭证，暂以未解决承载）；
 - 初始化例外：首个 develop 直接自 stable（含治理文件）切出，因为不存在更早的 release 快照；后续 develop 一律以 `release/vX.Y` + 适配层为准。
