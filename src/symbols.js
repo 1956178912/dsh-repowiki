@@ -3420,6 +3420,109 @@ function ocamlEndLine(masked, startIdx) {
 }
 
 /**
+ * OCaml `let` 声明（含 `let%ppx`、属性、`let rec`）：黑名单名字
+ * （_/module/open/exception/include/class/external）不登记。
+ * @param {string} line - 掩码行（已 trim）。
+ * @returns {{name:string, kind:string, opensBlock:boolean}|null} 声明或 null。
+ */
+function ocamlLetDecl(line) {
+  const letMatch = /^let(?:\[@[^\]]*\])?(?:%[a-z_]\w*)?(?:\s+rec)?\s+([a-z_][\w']*)\b/.exec(line)
+  if (!letMatch) return null
+  const name = letMatch[1]
+  if (name === '_' || name === 'module' || name === 'open' || name === 'exception'
+    || name === 'include' || name === 'class' || name === 'external') return null
+  return { name, kind: 'function', opensBlock: false }
+}
+
+/**
+ * `type [params] name =` 头部：取 `=` 左侧最后一个标识符（跳过类型变量/参数）。
+ * @param {string} line - 掩码行（已 trim）。
+ * @returns {string|null} 类型名（小写开头）或 null。
+ */
+function ocamlTypeHead(line) {
+  const eq = line.indexOf('=')
+  if (eq <= 0) return null
+  const head = line.slice(0, eq).replace(/\+$/, '').trim()
+  const tokens = head.split(/\s+/)
+  const name = tokens[tokens.length - 1]
+  return /^[a-z_][\w']*$/.test(name) ? name : null
+}
+
+/**
+ * `and` 续接定义：`let rec f … and g …`（函数）或 `type a = … and b = …`（类型）。
+ * @param {string} line - 掩码行（已 trim）。
+ * @param {'let'|'type'|null} lastDeclKind - 上一个声明族。
+ * @returns {{name:string, kind:string, opensBlock:boolean}|null} 声明或 null。
+ */
+function ocamlAndDecl(line, lastDeclKind) {
+  if (lastDeclKind === 'let') {
+    const andFn = /^and\s+([a-z_][\w']*)\b/.exec(line)
+    if (andFn) return { name: andFn[1], kind: 'function', opensBlock: false }
+  }
+  if (lastDeclKind === 'type' && line.startsWith('and ')) {
+    const head = ocamlTypeHead(line)
+    if (head) return { name: head, kind: 'class', opensBlock: false }
+  }
+  return null
+}
+
+/**
+ * module/class/exception/val/external 关键字声明。
+ * @param {string} line - 掩码行（已 trim）。
+ * @returns {{name:string, kind:string, opensBlock:boolean}|null} 声明或 null。
+ */
+function ocamlKeywordDecl(line) {
+  const moduleMatch = /^module(?:\s+type)?\s+([A-Z][\w']*)\b/.exec(line)
+  if (moduleMatch) return { name: moduleMatch[1], kind: 'class', opensBlock: true }
+  const classMatch = /^class(?:\s+type)?\s+(?:virtual\s+)?(?:\[[^\]]*\]\s*)?([a-z_][\w']*)\b/.exec(line)
+  if (classMatch) return { name: classMatch[1], kind: 'class', opensBlock: true }
+  const exceptionMatch = /^exception\s+([A-Z][\w']*)\b/.exec(line)
+  if (exceptionMatch) return { name: exceptionMatch[1], kind: 'type', opensBlock: false }
+  const valMatch = /^(?:val|external)\s+(?:\([^)]*\)\s*)?([a-z_][\w']*)\s*:/.exec(line)
+  if (valMatch) return { name: valMatch[1], kind: 'function', opensBlock: false }
+  return null
+}
+
+/**
+ * 单行声明分派：按 let → and 续接 → 关键字 → type 头的顺序匹配，
+ * 返回声明与下一个声明族（`and` 续接链的状态机）。
+ * @param {string} line - 掩码行（已 trim）。
+ * @param {'let'|'type'|null} lastDeclKind - 上一个声明族。
+ * @returns {{decl:{name:string, kind:string, opensBlock:boolean}|null,
+ *   nextKind:'let'|'type'|null}} 声明与续接族。
+ */
+function ocamlLineDecl(line, lastDeclKind) {
+  const letDecl = ocamlLetDecl(line)
+  if (letDecl) return { decl: letDecl, nextKind: 'let' }
+  const andDecl = ocamlAndDecl(line, lastDeclKind)
+  if (andDecl) return { decl: andDecl, nextKind: lastDeclKind }
+  const keywordDecl = ocamlKeywordDecl(line)
+  if (keywordDecl) return { decl: keywordDecl, nextKind: null }
+  if (line.startsWith('type ')) {
+    const head = ocamlTypeHead(line)
+    if (head) return { decl: { name: head, kind: 'class', opensBlock: false }, nextKind: 'type' }
+  }
+  return { decl: null, nextKind: null }
+}
+
+/**
+ * OCaml 声明的结束行：下一个声明前一非空行；`module`/`class` 等
+ * 块声明优先取括号配平的闭合行（若更靠前）。
+ * @param {string[]} masked - 掩码行。
+ * @param {{index:number, opensBlock:boolean}} decl - 声明条目。
+ * @param {number} nextIndex - 下一个声明的行下标（文件尾兜底）。
+ * @returns {number} 结束行（1-based）。
+ */
+function ocamlDeclEndLine(masked, decl, nextIndex) {
+  let last = nextIndex - 1
+  while (last > decl.index && masked[last].trim() === '') last--
+  let endLine = last + 1
+  const balanced = decl.opensBlock ? ocamlEndLine(masked, decl.index) : null
+  if (balanced !== null && balanced < endLine) endLine = balanced
+  return endLine
+}
+
+/**
  * 提取 OCaml 符号：顶层 `let`/`let rec`（含 `let%ppx`、属性）、`type`、
  * `module`/`module type`、`class`/`class type`、`exception`、
  * `val`/`external`。只识别缩进 0 的声明，函数/模块/类体内部的嵌套定义
@@ -3439,89 +3542,19 @@ function extractOcaml(lines) {
     const line = rawLine.trim()
     if (line === '') continue
     if (rawLine !== rawLine.trimStart()) continue // 只识别缩进 0 的顶层声明
-    const letMatch = /^let(?:\[@[^\]]*\])?(?:%[a-z_]\w*)?(?:\s+rec)?\s+([a-z_][\w']*)\b/.exec(line)
-    if (letMatch) {
-      const name = letMatch[1]
-      if (name === '_' || name === 'module' || name === 'open' || name === 'exception'
-        || name === 'include' || name === 'class' || name === 'external') continue
-      decls.push({ name, kind: 'function', index: i, opensBlock: false })
-      lastDeclKind = 'let'
-      continue
-    }
-    // `and` 续接：`let rec f … and g …`（函数）或 `type a = … and b = …`（类型）
-    if (lastDeclKind === 'let') {
-      const andFn = /^and\s+([a-z_][\w']*)\b/.exec(line)
-      if (andFn) {
-        decls.push({ name: andFn[1], kind: 'function', index: i, opensBlock: false })
-        continue
-      }
-    }
-    if (lastDeclKind === 'type' && line.startsWith('and ')) {
-      const eq = line.indexOf('=')
-      if (eq > 0) {
-        const head = line.slice(0, eq).replace(/\+$/, '').trim()
-        const tokens = head.split(/\s+/)
-        const name = tokens[tokens.length - 1]
-        if (/^[a-z_][\w']*$/.test(name)) {
-          decls.push({ name, kind: 'class', index: i, opensBlock: false })
-          continue
-        }
-      }
-    }
-    const moduleMatch = /^module(?:\s+type)?\s+([A-Z][\w']*)\b/.exec(line)
-    if (moduleMatch) {
-      decls.push({ name: moduleMatch[1], kind: 'class', index: i, opensBlock: true })
-      lastDeclKind = null
-      continue
-    }
-    const classMatch = /^class(?:\s+type)?\s+(?:virtual\s+)?(?:\[[^\]]*\]\s*)?([a-z_][\w']*)\b/.exec(line)
-    if (classMatch) {
-      decls.push({ name: classMatch[1], kind: 'class', index: i, opensBlock: true })
-      lastDeclKind = null
-      continue
-    }
-    const exceptionMatch = /^exception\s+([A-Z][\w']*)\b/.exec(line)
-    if (exceptionMatch) {
-      decls.push({ name: exceptionMatch[1], kind: 'type', index: i, opensBlock: false })
-      lastDeclKind = null
-      continue
-    }
-    const valMatch = /^(?:val|external)\s+(?:\([^)]*\)\s*)?([a-z_][\w']*)\s*:/.exec(line)
-    if (valMatch) {
-      decls.push({ name: valMatch[1], kind: 'function', index: i, opensBlock: false })
-      lastDeclKind = null
-      continue
-    }
-    // `type [params] name =`：取 `=` 左侧最后一个标识符（跳过类型变量/参数）
-    if (line.startsWith('type ')) {
-      const eq = line.indexOf('=')
-      if (eq > 0) {
-        const head = line.slice(0, eq).replace(/\+$/, '').trim()
-        const tokens = head.split(/\s+/)
-        const name = tokens[tokens.length - 1]
-        if (/^[a-z_][\w']*$/.test(name)) {
-          decls.push({ name, kind: 'class', index: i, opensBlock: false })
-          lastDeclKind = 'type'
-          continue
-        }
-      }
-    }
-    lastDeclKind = null
+    const found = ocamlLineDecl(line, lastDeclKind)
+    if (found.decl) decls.push({ ...found.decl, index: i })
+    lastDeclKind = found.nextKind
   }
   const symbols = []
   for (let k = 0; k < decls.length; k++) {
     const decl = decls[k]
     const nextIndex = decls[k + 1]?.index ?? masked.length
-    let last = nextIndex - 1
-    while (last > decl.index && masked[last].trim() === '') last--
-    let endLine = last + 1
-    const balanced = decl.opensBlock ? ocamlEndLine(masked, decl.index) : null
-    if (balanced !== null && balanced < endLine) endLine = balanced
     symbols.push({
       name: decl.name,
       kind: decl.kind,
       line: decl.index + 1,
-      endLine,
+      endLine: ocamlDeclEndLine(masked, decl, nextIndex),
       exported: !decl.name.startsWith('_'),
     })
   }
