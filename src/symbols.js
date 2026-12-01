@@ -1686,6 +1686,66 @@ function scalaExtensionType(recv) {
 }
 
 /**
+ * 判定 `=` 是否为赋值式方法体的等号：排除 `==` / `!=` / `<=` / `>=` / `=>`。
+ * @param {string} line - 当前行。
+ * @param {number} k - 等号位置。
+ * @returns {boolean} 独立赋值等号返回 true。
+ */
+function scalaIsAssignSign(line, k) {
+  const prev = line[k - 1]
+  const next = line[k + 1]
+  return prev !== '=' && prev !== '!' && prev !== '<' && prev !== '>'
+    && next !== '=' && next !== '>'
+}
+
+/**
+ * 单行扫描：跟踪字符串状态与括号深度，返回首个顶层结束符位置
+ * （花括号块 / 赋值等号 / 冒号），状态对象（st）跨行续接。
+ * 只有顶层（参数列表之外）的符号才算结束符。
+ * @param {string} line - 当前行。
+ * @param {{depth:number, inString:boolean, escape:boolean}} st - 扫描状态（引用传递）。
+ * @returns {{brace:number, assign:number, colon:number}} 结束符位置（-1=未命中）。
+ */
+function scalaScanTerminatorLine(line, st) {
+  let brace = -1
+  let assign = -1
+  let colon = -1
+  for (let k = 0; k < line.length; k++) {
+    const ch = line[k]
+    if (st.inString) {
+      if (st.escape) st.escape = false
+      else if (ch === '\\') st.escape = true
+      else if (ch === '"') st.inString = false
+      continue
+    }
+    if (ch === '"') { st.inString = true; continue }
+    if (ch === '/' && line[k + 1] === '/') break
+    if (ch === '(' || ch === '[') st.depth++
+    else if (ch === ')' || ch === ']') st.depth = Math.max(0, st.depth - 1)
+    else if (st.depth === 0) {
+      if (ch === '{') { brace = k; break }
+      if (ch === '=' && scalaIsAssignSign(line, k)) assign = k
+      else if (ch === ':') colon = k
+    }
+  }
+  return { brace, assign, colon }
+}
+
+/**
+ * 声明头续行判定：括号未闭合，或行尾仍是声明延续符号
+ * （`(`/`,`/`:`/`=` 或 `extends`/`with`/`implements`）。
+ * @param {string} line - 当前行。
+ * @param {number} depth - 当前括号深度。
+ * @returns {boolean} 视为续行返回 true。
+ */
+function scalaHeaderContinues(line, depth) {
+  if (depth > 0) return true
+  const trimmed = line.trim()
+  if (trimmed === '') return false
+  return /[（(,:=]$/.test(trimmed) || /\b(?:extends|with|implements)$/.test(trimmed)
+}
+
+/**
  * 在 Scala 声明头中寻找跨行结束符：花括号块 `{`、表达式体 `=` 或
  * Scala 3 冒号模板 `:`。跟踪括号深度与字符串状态；只有顶层（参数列表
  * 之外）的符号才算结束符，默认参数里的 `=` 与类型里的 `:` 不会误判。
@@ -1695,43 +1755,14 @@ function scalaExtensionType(recv) {
  *   结束符位置；声明头在 40 行内未闭合返回 null。
  */
 function scalaHeaderTerminator(lines, startIdx) {
-  let depth = 0
-  let inString = false
-  let escape = false
+  const st = { depth: 0, inString: false, escape: false }
   for (let j = startIdx; j < Math.min(lines.length, startIdx + 40); j++) {
     const line = lines[j]
-    let brace = -1
-    let assign = -1
-    let colon = -1
-    for (let k = 0; k < line.length; k++) {
-      const ch = line[k]
-      if (inString) {
-        if (escape) escape = false
-        else if (ch === '\\') escape = true
-        else if (ch === '"') inString = false
-        continue
-      }
-      if (ch === '"') { inString = true; continue }
-      if (ch === '/' && line[k + 1] === '/') break
-      if (ch === '(' || ch === '[') depth++
-      else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1)
-      else if (depth === 0 && ch === '{') { brace = k; break }
-      else if (depth === 0 && ch === '=') {
-        const prev = line[k - 1]
-        const next = line[k + 1]
-        // 排除 == / != / <= / >= / =>：只认赋值式方法体
-        if (prev !== '=' && prev !== '!' && prev !== '<' && prev !== '>'
-          && next !== '=' && next !== '>') assign = k
-      } else if (depth === 0 && ch === ':') colon = k
-    }
-    if (brace >= 0) return { kind: 'brace', index: j }
-    if (assign >= 0) return { kind: 'assign', index: j, rest: line.slice(assign + 1) }
-    if (colon >= 0 && /:\s*$/.test(line)) return { kind: 'colon', index: j }
-    // 续行判定：括号未闭合，或行尾仍是声明延续符号
-    if (depth > 0) continue
-    const trimmed = line.trim()
-    if (trimmed === '') break
-    if (/[（(,:=]$/.test(trimmed) || /\b(?:extends|with|implements)$/.test(trimmed)) continue
+    const found = scalaScanTerminatorLine(line, st)
+    if (found.brace >= 0) return { kind: 'brace', index: j }
+    if (found.assign >= 0) return { kind: 'assign', index: j, rest: line.slice(found.assign + 1) }
+    if (found.colon >= 0 && /:\s*$/.test(line)) return { kind: 'colon', index: j }
+    if (scalaHeaderContinues(line, st.depth)) continue
     break
   }
   return null
