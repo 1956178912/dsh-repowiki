@@ -17,10 +17,17 @@ import { buildIndex } from '../src/indexer.js'
 import { makeFakeFs } from '../test/fake-fs.mjs'
 
 /** 性能预算（合成仓库 1000 文件，双核以上机器）。 */
+const envBudget = (name) => {
+  const v = process.env[name]
+  return v !== undefined && /^\d+$/.test(v) ? Number(v) : undefined
+}
 export const PERF_BUDGET = Object.freeze({
-  coldMs: 120,
-  warmMs: 60,
-  rssMiB: 140,
+  // 本机校准基准：cold ≈ 56ms / warm ≈ 22ms / RSS ≈ 86MiB。CI 共享运行机明显
+  // 更慢（实测 cold 213ms），可用 VERIFY_BENCH_COLD_MS 等环境变量按部署位校准
+  // （未设置时保持本机严格预算——预算拦真回归 >2x 基准，不拦运行机噪声）。
+  coldMs: envBudget('VERIFY_BENCH_COLD_MS') ?? 120,
+  warmMs: envBudget('VERIFY_BENCH_WARM_MS') ?? 60,
+  rssMiB: envBudget('VERIFY_BENCH_RSS_MIB') ?? 140,
 })
 
 /**

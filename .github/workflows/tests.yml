@@ -78,6 +78,11 @@ jobs:
         with:
           node-version: '22'
       - name: Synthetic benchmark vs budget (cold/warm/RSS)
+        # CI 共享运行机比开发机慢（实测 cold 213ms vs 本机 64ms），预算按部署位
+        # 校准放宽 cold 2.5 倍；真回归（>4.7x 本机基准）仍失败。env 覆盖语义见
+        # scripts/verify-bench.mjs（VERIFY_BENCH_*_MS）。
+        env:
+          VERIFY_BENCH_COLD_MS: '300'
         run: npm run verify:bench
 
   verify-wiki:
