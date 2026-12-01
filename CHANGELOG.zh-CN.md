@@ -3,6 +3,12 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.354.0-dev] - 2026-12-01
+
+- **开发版（develop）**：追踪上游 dsh 破坏性改动（[UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md)
+  UB-001..UB-012：5 条未解决、7 条已解决/架构免疫）。本条目为预发布标记，
+  发版时由 stable 流程改写为正式版本条目。
+
 ## [0.353.0] - 2026-12-01
 
 - **repowiki-cards 工具分解（纯重构）**：cards 工厂 `repowikiCardsTool`
