@@ -362,6 +362,225 @@ function matchObjectMethod(rest) {
 }
 
 /**
+ * 对象字面量上下文开启检测：`const NAME = {`、`const NAME = (args) => ({`、
+ * `const NAME = async (args) => ({`（工具工厂典型形态）或 `return {`
+ * （归属最近外层函数）。
+ * @param {string} raw - 当前行原文。
+ * @param {string[]} lines - 代码行（findBlockEnd 用）。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {{name:string, end:number}|null} lastFunc - 最近外层函数声明。
+ * @returns {{name:string, end:number}|null} 新的对象上下文（未开启返回 null）。
+ */
+function jsOpenObjectContext(raw, lines, i, lastFunc) {
+  const om = /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>\s*\(\s*\{\s*$/.exec(raw)
+    || /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?\{/.exec(raw)
+  if (om) return { name: om.groups.oname, end: findBlockEnd(lines, i) - 1 }
+  if (/^\s*return\s*\{\s*$/.test(raw) && lastFunc) {
+    return { name: lastFunc.name, end: findBlockEnd(lines, i) - 1 }
+  }
+  return null
+}
+
+/**
+ * 对象字面量内的方法：归属开启行的变量名（工具定义的 execute 入口）。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} rest - 声明后的剩余片段（matchDeclare 的 rest 组）。
+ * @param {{name:string, end:number}} objCtx - 对象字面量上下文。
+ * @returns {number} 命中返回新游标（不小于 i），未命中返回 -1。
+ */
+function pushJsObjectMethod(symbols, lines, i, rest, objCtx) {
+  const methName = matchObjectMethod(rest)
+  if (!methName || JS_METHOD_BLACKLIST.has(methName)) return -1
+  const blockEnd = findBlockEnd(lines, i)
+  symbols.push({
+    name: methName,
+    kind: 'method',
+    line: i + 1,
+    endLine: Math.min(blockEnd, objCtx.end + 1),
+    exported: false,
+    parent: objCtx.name,
+  })
+  // 跳过方法体，避免体内局部对象字面量的方法被误归属到外层名；
+  // 仅块体（行内有 {）才跳——表达式体（=> x）无块时 findBlockEnd
+  // 走到文件末尾，会误吞后续行
+  return rest.includes('{') && blockEnd - 1 > i ? blockEnd - 1 : i
+}
+
+/**
+ * function 声明（含 async/生成器）。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @param {boolean} exported - 是否导出。
+ * @param {boolean} isDefault - 是否 default 导出。
+ * @returns {{name:string, end:number}|null} 最近外层函数记录（未命中返回 null）。
+ */
+function pushJsFunctionDecl(symbols, lines, i, rest, exported, isDefault) {
+  const fm = /^(?:async\s+)?function\s*\*?\s*(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/.exec(rest)
+  if (!fm) return null
+  const endLine = findBlockEnd(lines, i)
+  symbols.push({
+    name: fm.groups.name,
+    kind: 'function',
+    line: i + 1,
+    endLine,
+    exported,
+    ...(isDefault ? { default: true } : {}),
+  })
+  return { name: fm.groups.name, end: endLine }
+}
+
+/**
+ * class 声明及其块内方法（三种方法形态 + 修饰符剥离）。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @param {boolean} exported - 是否导出。
+ * @param {boolean} isDefault - 是否 default 导出。
+ * @returns {boolean} 命中 class 声明返回 true。
+ */
+function pushJsClassDecl(symbols, lines, i, rest, exported, isDefault) {
+  const cm = /^(?:abstract\s+)?class\s+(?<name>[A-Za-z_$][\w$]*)/.exec(rest)
+  if (!cm) return false
+  const sym = {
+    name: cm.groups.name,
+    kind: 'class',
+    line: i + 1,
+    endLine: findBlockEnd(lines, i),
+    exported,
+    ...(isDefault ? { default: true } : {}),
+    parent: undefined,
+  }
+  symbols.push(sym)
+  // 类方法：在该类块内扫描方法声明形态
+  const classEnd = sym.endLine
+  for (let j = i + 1; j < classEnd; j++) {
+    const mline = lines[j]
+    const mm = matchDeclare(mline)
+    if (!mm) continue
+    let methodRest = mm.groups.rest
+    // 剥离方法修饰符
+    methodRest = methodRest.replace(JS_METHOD_PREFIXES, '')
+    // 形态一：name(...) {  或  name(...): T {  或  name(...) {
+    let meth = /^(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={]*)?\{/.exec(methodRest)
+    if (!meth) {
+      // 形态二：name = (args) => {  /  name = async (args) => {
+      meth = /^(?<name>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/.exec(methodRest)
+    }
+    if (!meth) {
+      // 形态三：生成器 *name(...) {
+      meth = /^\*(?<name>[A-Za-z_$][\w$]*)\s*\(/.exec(methodRest)
+    }
+    if (meth && !JS_METHOD_BLACKLIST.has(meth.groups.name)) {
+      // 表达式体（无 {）止于本行；块体（含 {）才做括号匹配
+      const hasBlock = methodRest.includes('{')
+      symbols.push({
+        name: meth.groups.name,
+        kind: 'method',
+        line: j + 1,
+        endLine: hasBlock ? Math.min(findBlockEnd(lines, j), classEnd) : j + 1,
+        exported: false,
+        parent: sym.name,
+      })
+    }
+  }
+  return true
+}
+
+/**
+ * TypeScript interface 与 type 声明。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @param {boolean} exported - 是否导出。
+ * @param {boolean} isDefault - 是否 default 导出。
+ * @returns {boolean} 命中任一声明返回 true。
+ */
+function pushJsTypeDecls(symbols, lines, i, rest, exported, isDefault) {
+  const im = /^(?:interface\s+(?<name>[A-Za-z_$][\w$]*))/.exec(rest)
+  if (im) {
+    symbols.push({
+      name: im.groups.name,
+      kind: 'interface',
+      line: i + 1,
+      endLine: findBlockEnd(lines, i),
+      exported,
+      ...(isDefault ? { default: true } : {}),
+    })
+    return true
+  }
+  const tm = /^type\s+(?<name>[A-Za-z_$][\w$]*)\s*[<=]/.exec(rest)
+  if (tm) {
+    symbols.push({
+      name: tm.groups.name,
+      kind: 'type',
+      line: i + 1,
+      // type 别名可能是单行联合类型，没块则取到行尾（保守取下一行）
+      endLine: rest.trim().endsWith('}') ? findBlockEnd(lines, i) : i + 1,
+      exported,
+    })
+    return true
+  }
+  return false
+}
+
+/**
+ * 变量声明：仅当右侧是箭头函数或 function 表达式时才视为可索引符号；
+ * 普通导出常量（`export const X = 值`）记为 variable，便于检索入口点。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @param {boolean} exported - 是否导出。
+ * @returns {{name:string, end:number}|null} 箭头/function 符号的最近外层函数记录。
+ */
+function pushJsVariableDecl(symbols, lines, i, rest, exported) {
+  const vm = /^(?:const|let|var)\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\s*\*?|\([^)]*\)\s*=>|[\w$]+\s*=>)/.exec(rest)
+  if (vm) {
+    const endLine = rest.includes('=>') && !rest.includes('function')
+      ? (rest.trim().endsWith('{') ? findBlockEnd(lines, i) : i + 1)
+      : findBlockEnd(lines, i)
+    symbols.push({
+      name: vm.groups.name,
+      kind: 'function',
+      line: i + 1,
+      endLine,
+      exported,
+    })
+    return { name: vm.groups.name, end: endLine }
+  }
+  // 普通导出常量（export const X = 值）：记为 variable，便于检索入口点
+  if (exported) {
+    const em = /^(?:const|let|var)\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/.exec(rest)
+    if (em) {
+      symbols.push({
+        name: em.groups.name,
+        kind: 'variable',
+        line: i + 1,
+        endLine: i + 1,
+        exported,
+      })
+    }
+  }
+  return null
+}
+
+/**
+ * JS/TS 声明的导出判定：修饰符组含 export 或行首 export 前缀。
+ * @param {object} m - matchDeclare 的匹配结果（含 groups.modifiers）。
+ * @param {string} raw - 当前行原文。
+ * @returns {boolean} 是否导出。
+ */
+function jsIsExported(m, raw) {
+  return /\bexport\b/.test(m.groups.modifiers) || /^export\s/.test(raw)
+}
+
+/**
  * 提取 JS/TS 符号。
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
@@ -369,7 +588,7 @@ function matchObjectMethod(rest) {
 function extractJsLike(lines) {
   const symbols = []
   /** 对象字面量上下文：`const NAME = {`、`const NAME = (args) => ({`
-   *  或 `return {` 开启，name 记外层变量名/函数名作为方法归属。 */
+   * 或 `return {` 开启，name 记外层变量名/函数名作为方法归属。 */
   let objCtx = null
   /** 最近的外层函数声明：`return {` 对象字面量的归属依据 */
   let lastFunc = null
@@ -378,160 +597,24 @@ function extractJsLike(lines) {
     const m = matchDeclare(raw)
     if (!m) continue
     const rest = m.groups.rest
-    const exported = /\bexport\b/.test(m.groups.modifiers) || /^export\s/.test(raw)
+    const exported = jsIsExported(m, raw)
     const isDefault = /\bdefault\b/.test(m.groups.modifiers)
 
     if (lastFunc && i >= lastFunc.end) lastFunc = null
-    // 对象字面量开启：const NAME = { / const NAME = (args) => ({ /
-    // const NAME = async (args) => ({（工具工厂的典型形态）/ return {
-    const om = /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>\s*\(\s*\{\s*$/.exec(raw)
-      || /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?\{/.exec(raw)
-    if (om) objCtx = { name: om.groups.oname, end: findBlockEnd(lines, i) - 1 }
-    else if (/^\s*return\s*\{\s*$/.test(raw) && lastFunc) {
-      objCtx = { name: lastFunc.name, end: findBlockEnd(lines, i) - 1 }
-    }
+    const opened = jsOpenObjectContext(raw, lines, i, lastFunc)
+    if (opened) objCtx = opened
     // 对象字面量内的方法：归属开启行的变量名（工具定义的 execute 入口）
     if (objCtx && i <= objCtx.end) {
-      const methName = matchObjectMethod(rest)
-      if (methName && !JS_METHOD_BLACKLIST.has(methName)) {
-        const blockEnd = findBlockEnd(lines, i)
-        symbols.push({
-          name: methName,
-          kind: 'method',
-          line: i + 1,
-          endLine: Math.min(blockEnd, objCtx.end + 1),
-          exported: false,
-          parent: objCtx.name,
-        })
-        // 跳过方法体，避免体内局部对象字面量的方法被误归属到外层名；
-        // 仅块体（行内有 {）才跳——表达式体（=> x）无块时 findBlockEnd
-        // 走到文件末尾，会误吞后续行
-        if (rest.includes('{') && blockEnd - 1 > i) i = blockEnd - 1
-        continue
-      }
-    }
-    if (objCtx && i > objCtx.end) objCtx = null
+      const adv = pushJsObjectMethod(symbols, lines, i, rest, objCtx)
+      if (adv >= 0) { i = Math.max(adv, i); continue }
+    } else if (objCtx) objCtx = null
 
-    // function 声明（含 async/生成器）
-    let fm = /^(?:async\s+)?function\s*\*?\s*(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/.exec(rest)
-    if (fm) {
-      const endLine = findBlockEnd(lines, i)
-      symbols.push({
-        name: fm.groups.name,
-        kind: 'function',
-        line: i + 1,
-        endLine,
-        exported,
-        ...(isDefault ? { default: true } : {}),
-      })
-      lastFunc = { name: fm.groups.name, end: endLine }
-      continue
-    }
-
-    // class 声明
-    const cm = /^(?:abstract\s+)?class\s+(?<name>[A-Za-z_$][\w$]*)/.exec(rest)
-    if (cm) {
-      const sym = {
-        name: cm.groups.name,
-        kind: 'class',
-        line: i + 1,
-        endLine: findBlockEnd(lines, i),
-        exported,
-        ...(isDefault ? { default: true } : {}),
-        parent: undefined,
-      }
-      symbols.push(sym)
-      // 类方法：在该类块内扫描方法声明形态
-      const classEnd = sym.endLine
-      for (let j = i + 1; j < classEnd; j++) {
-        const mline = lines[j]
-        const mm = matchDeclare(mline)
-        if (!mm) continue
-        let methodRest = mm.groups.rest
-        // 剥离方法修饰符
-        methodRest = methodRest.replace(JS_METHOD_PREFIXES, '')
-        // 形态一：name(...) {  或  name(...): T {  或  name(...) {
-        let meth = /^(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={]*)?\{/.exec(methodRest)
-        if (!meth) {
-          // 形态二：name = (args) => {  /  name = async (args) => {
-          meth = /^(?<name>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/.exec(methodRest)
-        }
-        if (!meth) {
-          // 形态三：生成器 *name(...) {
-          meth = /^\*(?<name>[A-Za-z_$][\w$]*)\s*\(/.exec(methodRest)
-        }
-        if (meth && !JS_METHOD_BLACKLIST.has(meth.groups.name)) {
-          // 表达式体（无 {）止于本行；块体（含 {）才做括号匹配
-          const hasBlock = methodRest.includes('{')
-          symbols.push({
-            name: meth.groups.name,
-            kind: 'method',
-            line: j + 1,
-            endLine: hasBlock ? Math.min(findBlockEnd(lines, j), classEnd) : j + 1,
-            exported: false,
-            parent: sym.name,
-          })
-        }
-      }
-      continue
-    }
-
-    // interface / type 声明（TypeScript）
-    const im = /^(?:interface\s+(?<name>[A-Za-z_$][\w$]*))/.exec(rest)
-    if (im) {
-      symbols.push({
-        name: im.groups.name,
-        kind: 'interface',
-        line: i + 1,
-        endLine: findBlockEnd(lines, i),
-        exported,
-        ...(isDefault ? { default: true } : {}),
-      })
-      continue
-    }
-    const tm = /^type\s+(?<name>[A-Za-z_$][\w$]*)\s*[<=]/.exec(rest)
-    if (tm) {
-      symbols.push({
-        name: tm.groups.name,
-        kind: 'type',
-        line: i + 1,
-        // type 别名可能是单行联合类型，没块则取到行尾（保守取下一行）
-        endLine: rest.trim().endsWith('}') ? findBlockEnd(lines, i) : i + 1,
-        exported,
-      })
-      continue
-    }
-
-    // 变量声明：仅当右侧是箭头函数或 function 表达式时才视为可索引符号
-    const vm = /^(?:const|let|var)\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\s*\*?|\([^)]*\)\s*=>|[\w$]+\s*=>)/.exec(rest)
-    if (vm) {
-      const endLine = rest.includes('=>') && !rest.includes('function')
-        ? (rest.trim().endsWith('{') ? findBlockEnd(lines, i) : i + 1)
-        : findBlockEnd(lines, i)
-      symbols.push({
-        name: vm.groups.name,
-        kind: 'function',
-        line: i + 1,
-        endLine,
-        exported,
-      })
-      lastFunc = { name: vm.groups.name, end: endLine }
-      continue
-    }
-
-    // 普通导出常量（export const X = 值）：记为 variable，便于检索入口点
-    if (exported) {
-      const em = /^(?:const|let|var)\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/.exec(rest)
-      if (em) {
-        symbols.push({
-          name: em.groups.name,
-          kind: 'variable',
-          line: i + 1,
-          endLine: i + 1,
-          exported,
-        })
-      }
-    }
+    const fn = pushJsFunctionDecl(symbols, lines, i, rest, exported, isDefault)
+    if (fn) { lastFunc = fn; continue }
+    if (pushJsClassDecl(symbols, lines, i, rest, exported, isDefault)) continue
+    if (pushJsTypeDecls(symbols, lines, i, rest, exported, isDefault)) continue
+    const varFunc = pushJsVariableDecl(symbols, lines, i, rest, exported)
+    if (varFunc) lastFunc = varFunc
   }
   return symbols
 }
