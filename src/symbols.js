@@ -5379,85 +5379,145 @@ function extractFsharp(lines) {
 }
 
 /**
- * 提取 C/C++ 符号：class / struct / union / enum / typedef 与函数、方法、
- * 构造/析构函数。轻量行级解析：
- * - 类型声明要求名称后紧跟 `{`/`:`/`;`/`final`，避免把 `struct Foo x;` 变量误判；
- * - 函数要求有返回类型，或位于类体内且与类同名（构造/析构），避免把宏调用
- *   与普通调用表达式当成定义；
- * - 声明头可跨多行（参数逐行书写），块范围从函数体 `{` 起算；
- * - 原型（`;` 结尾）记为单行符号，类内函数带 `parent`。
+ * 匿名 typedef（`typedef struct { ... } Name;`）：别名在闭合 `}` 之后。
  * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
+ * @param {string} trimmed - 当前行（已 trim）。
+ * @param {number} startIdx - 当前行下标（0-based）。
+ * @returns {{symbol:object, range:object}|null} 符号与类型范围；未命中或闭合后无别名返回 null。
  */
-function extractCpp(lines) {
-  const symbols = []
-  /** @type {Array<{name:string, start:number, end:number}>} */
-  const typeRanges = []
-  // 第一遍：类型声明（函数归属需要先知道类范围）
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim()
-    if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('*')
-      || trimmed.startsWith('/*') || trimmed.startsWith('#')) continue
-    // 匿名 typedef（typedef struct { ... } Name;）：别名在闭合 `}` 之后
-    if (/^typedef\s+(?:struct|union|enum)\s*\{/.test(trimmed)) {
-      const term = cppTerminator(lines, i)
-      if (term && term.kind === 'brace') {
-        const endLine = findBlockEnd(lines, term.index)
-        for (let j = endLine - 1; j < Math.min(lines.length, endLine + 2); j++) {
-          const alias = /\}\s*(?<alias>[A-Za-z_]\w*)\s*;/.exec(lines[j])
-          if (alias) {
-            symbols.push({
-              name: alias.groups.alias,
-              kind: trimmed.startsWith('typedef enum') ? 'type' : 'class',
-              line: i + 1,
-              endLine,
-              exported: true,
-            })
-            typeRanges.push({ name: alias.groups.alias, start: i + 1, end: endLine })
-            break
-          }
-        }
+function cppAnonymousTypedef(lines, trimmed, startIdx) {
+  if (!/^typedef\s+(?:struct|union|enum)\s*\{/.test(trimmed)) return null
+  const term = cppTerminator(lines, startIdx)
+  if (!term || term.kind !== 'brace') return null
+  const endLine = findBlockEnd(lines, term.index)
+  for (let j = endLine - 1; j < Math.min(lines.length, endLine + 2); j++) {
+    const alias = /\}\s*(?<alias>[A-Za-z_]\w*)\s*;/.exec(lines[j])
+    if (alias) {
+      return {
+        symbol: {
+          name: alias.groups.alias,
+          kind: trimmed.startsWith('typedef enum') ? 'type' : 'class',
+          line: startIdx + 1,
+          endLine,
+          exported: true,
+        },
+        range: { name: alias.groups.alias, start: startIdx + 1, end: endLine },
       }
-      continue
     }
-    const tm = /^(?:template\s*<[^>]*>\s*)?(?:(?:typedef|export)\s+)?(?<kind>class|struct|union|enum(?:\s+class)?)\s+(?<name>[A-Za-z_]\w*)\b/.exec(trimmed)
-    if (!tm) continue
-    const rest = trimmed.slice(tm[0].length)
-    // 名称后必须是块/继承/前向声明/结束，`struct Foo x;` 这类变量声明跳过
-    if (!/^\s*(?:final\s*)?[:{;,)]/.test(rest) && !/^\s*$/.test(rest)) continue
-    const term = cppTerminator(lines, i)
-    if (!term || term.kind !== 'brace') continue
-    const rawKind = tm.groups.kind
-    const name = tm.groups.name
-    const endLine = findBlockEnd(lines, term.index)
-    symbols.push({
-      name,
-      kind: rawKind.startsWith('enum') ? 'type' : 'class',
-      line: i + 1,
+  }
+  return null
+}
+
+/**
+ * 具名类型声明（`class/struct/union/enum class Name`）：登记符号并给出
+ * 块范围（函数归属用）。
+ * 名称后必须是块/继承/前向声明/结束，`struct Foo x;` 这类变量声明跳过。
+ * @param {string[]} lines - 代码行。
+ * @param {string} trimmed - 当前行（已 trim）。
+ * @param {number} startIdx - 当前行下标（0-based）。
+ * @returns {{symbol:object, range:object}|null} 符号与类型范围；未命中返回 null。
+ */
+function cppTaggedTypeDecl(lines, trimmed, startIdx) {
+  const tm = /^(?:template\s*<[^>]*>\s*)?(?:(?:typedef|export)\s+)?(?<kind>class|struct|union|enum(?:\s+class)?)\s+(?<name>[A-Za-z_]\w*)\b/.exec(trimmed)
+  if (!tm) return null
+  const rest = trimmed.slice(tm[0].length)
+  if (!/^\s*(?:final\s*)?[:{;,)]/.test(rest) && !/^\s*$/.test(rest)) return null
+  const term = cppTerminator(lines, startIdx)
+  if (!term || term.kind !== 'brace') return null
+  const endLine = findBlockEnd(lines, term.index)
+  return {
+    symbol: {
+      name: tm.groups.name,
+      kind: tm.groups.kind.startsWith('enum') ? 'type' : 'class',
+      line: startIdx + 1,
       endLine,
       exported: true,
-    })
-    typeRanges.push({ name, start: i + 1, end: endLine })
+    },
+    range: { name: tm.groups.name, start: startIdx + 1, end: endLine },
   }
-  // 第二遍：函数/方法与类内构造/析构
+}
+
+/**
+ * 当前行是否为可解析代码（排除空行、注释与预处理指令）。
+ * @param {string} trimmed - 当前行（已 trim）。
+ * @returns {boolean} 可解析返回 true。
+ */
+function cppIsCodeLine(trimmed) {
+  return trimmed !== '' && !trimmed.startsWith('//') && !trimmed.startsWith('*')
+    && !trimmed.startsWith('/*') && !trimmed.startsWith('#')
+}
+
+/**
+ * 第一遍扫描：类型声明（函数归属需要先知道类范围）。
+ * @param {string[]} lines - 代码行。
+ * @returns {{symbols:object[], typeRanges:Array<{name:string, start:number, end:number}>}} 符号与类型范围。
+ */
+function cppScanTypeDeclarations(lines) {
+  const symbols = []
+  const typeRanges = []
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim()
-    if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('*')
-      || trimmed.startsWith('/*') || trimmed.startsWith('#')) continue
-    // 模板前缀与属性不应影响函数名解析
-    const head = trimmed
-      .replace(/^template\s*<[^>]*>\s*/, '')
-      .replace(/^(?:\[\[[^\]]*\]\]\s*)+/, '')
-    // 返回类型/修饰符需以空白或指针符收尾，避免把标识符拆成 pre+name（i|f）
-    const fm = new RegExp(`^(?<pre>[A-Za-z_][\\w:<>,*&\\s]*?[\\s*&]+)?(?<name>${CPP_NAME})\\s*\\(`).exec(head)
-    if (!fm) continue
-    const name = fm.groups.name
-    const pre = (fm.groups.pre ?? '').trim()
+    if (!cppIsCodeLine(trimmed)) continue
+    const anonymous = cppAnonymousTypedef(lines, trimmed, i)
+    if (anonymous) {
+      symbols.push(anonymous.symbol)
+      typeRanges.push(anonymous.range)
+      continue
+    }
+    const tagged = cppTaggedTypeDecl(lines, trimmed, i)
+    if (tagged) {
+      symbols.push(tagged.symbol)
+      typeRanges.push(tagged.range)
+    }
+  }
+  return { symbols, typeRanges }
+}
+
+/**
+ * 函数头匹配：剥离模板前缀与 `[[attribute]]` 后解析 `返回类型 + 名称(`。
+ * 返回类型/修饰符需以空白或指针符收尾，避免把标识符拆成 pre+name。
+ * @param {string} trimmed - 当前行（已 trim）。
+ * @returns {{name:string, pre:string}|null} 函数名与返回类型前缀；未命中返回 null。
+ */
+function cppFunctionHead(trimmed) {
+  const head = trimmed
+    .replace(/^template\s*<[^>]*>\s*/, '')
+    .replace(/^(?:\[\[[^\]]*\]\]\s*)+/, '')
+  const fm = new RegExp(`^(?<pre>[A-Za-z_][\\w:<>,*&\\s]*?[\\s*&]+)?(?<name>${CPP_NAME})\\s*\\(`).exec(head)
+  if (!fm) return null
+  return { name: fm.groups.name, pre: (fm.groups.pre ?? '').trim() }
+}
+
+/**
+ * 定位当前行所属的最近类型范围（嵌套时最内层优先）。
+ * @param {Array<{name:string, start:number, end:number}>} typeRanges - 第一遍的类型范围（按声明序）。
+ * @param {number} line - 当前行号（1-based）。
+ * @returns {object|null} 类型范围或 null。
+ */
+function cppEnclosingType(typeRanges, line) {
+  return [...typeRanges].reverse().find(r => r.start < line && r.end >= line)
+}
+
+/**
+ * 第二遍扫描：函数/方法与类内构造/析构。
+ * 无返回类型时只接受类内构造/析构与类外限定定义（`Foo::Foo` / `Foo::~Foo`）；
+ * 类外定义的限定名给出归属（`Foo::bar` → Foo）。
+ * @param {string[]} lines - 代码行。
+ * @param {Array<{name:string, start:number, end:number}>} typeRanges - 第一遍的类型范围。
+ * @returns {object[]} 函数/方法符号。
+ */
+function cppScanFunctions(lines, typeRanges) {
+  const symbols = []
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (!cppIsCodeLine(trimmed)) continue
+    const head = cppFunctionHead(trimmed)
+    if (!head) continue
+    const { name, pre } = head
     const lastSegment = name.split('::').pop()
     const bareName = lastSegment.replace(/^~/, '')
-    const parentRange = [...typeRanges].reverse().find(r => r.start < i + 1 && r.end >= i + 1)
+    const parentRange = cppEnclosingType(typeRanges, i + 1)
     if (CPP_KEYWORDS.has(name) || CPP_KEYWORDS.has(pre.split(/\s+/)[0])) continue
-    // 无返回类型：只接受类内构造/析构与类外限定定义（Foo::Foo / Foo::~Foo）
     if (pre === '') {
       const inClassCtor = parentRange && bareName === parentRange.name
       const qualifiedCtor = name.includes('::') && bareName === name.split('::')[0]
@@ -5466,7 +5526,6 @@ function extractCpp(lines) {
     const term = cppTerminator(lines, i)
     if (!term) continue
     const endLine = term.kind === 'brace' ? findBlockEnd(lines, term.index) : term.index + 1
-    // 类外定义的限定名给出归属（Foo::bar → Foo）
     const parent = name.includes('::')
       ? name.split('::').slice(0, -1).join('::')
       : parentRange?.name
@@ -5480,6 +5539,23 @@ function extractCpp(lines) {
       ...(parent ? { parent } : {}),
     })
   }
+  return symbols
+}
+
+/**
+ * 提取 C/C++ 符号：class / struct / union / enum / typedef 与函数、方法、
+ * 构造/析构函数。轻量行级解析（两遍扫描：先类型后函数，函数归属依赖类范围）：
+ * - 类型声明要求名称后紧跟 `{`/`:`/`;`/`final`，避免把 `struct Foo x;` 变量误判；
+ * - 函数要求有返回类型，或位于类体内且与类同名（构造/析构），避免把宏调用
+ *   与普通调用表达式当成定义；
+ * - 声明头可跨多行（参数逐行书写），块范围从函数体 `{` 起算；
+ * - 原型（`;` 结尾）记为单行符号，类内函数带 `parent`。
+ * @param {string[]} lines - 代码行。
+ * @returns {SymbolInfo[]} 符号列表。
+ */
+function extractCpp(lines) {
+  const { symbols, typeRanges } = cppScanTypeDeclarations(lines)
+  symbols.push(...cppScanFunctions(lines, typeRanges))
   return symbols
 }
 
