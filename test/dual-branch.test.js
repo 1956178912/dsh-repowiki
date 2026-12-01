@@ -140,6 +140,12 @@ test('upstream-diff：--json 输出结构（ref 存在时）', () => {
   // 已知事实：core 分组有 tool-executor → tool-registry 重命名（UB-001）
   const dirs = new Set(json.packageDiffs.map(d => d.dir))
   assert.ok(dirs.has('packages/core/tool-registry-native'), '应检出 tool-registry-native 新增')
+  // 已知事实：ctx.tools 服务描述变化（executor → root selection，UB-001/UB-010）
+  const toolsChange = json.serviceGraph.find(g => g.service === 'ctx.tools')
+  assert.ok(toolsChange, '应检出 ctx.tools 服务图变化')
+  assert.ok(toolsChange.change === 'service-desc-changed', 'ctx.tools 为描述变化而非增删')
+  const addedServices = json.serviceGraph.filter(g => g.change === 'service-added')
+  assert.ok(addedServices.length >= 15, `新增服务应两位数（实为 ${addedServices.length}）`)
 })
 
 test('upstream-diff：未知 ref 失败（退出码 1）', () => {

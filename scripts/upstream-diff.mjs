@@ -156,13 +156,39 @@ function diffRefs(from, to, groups) {
       docDiffs.push({ file: f, change: 'doc-modified', fromLines: aLines, toLines: bLines })
     }
   }
-  // 3. breaking（!:）提交清单
+  // 3. capability-seams 的 ctx.* 服务图差异（服务增删与描述变化）
+  const serviceGraph = []
+  const servicesOf = (ref) => {
+    const text = gitShow(ref, 'docs/capability-seams.md')
+    const map = new Map()
+    if (text) {
+      for (const m of text.matchAll(/svc_\w+\["(ctx\.[^"]+)"/g)) {
+        const node = m[1].replace(/<br\/>/g, ' ')
+        const name = /^(ctx\.[A-Za-z.]+)/.exec(node)?.[1] ?? node
+        map.set(name, node)
+      }
+    }
+    return map
+  }
+  const fromServices = servicesOf(from)
+  const toServices = servicesOf(to)
+  for (const [name, desc] of toServices) {
+    if (!fromServices.has(name)) serviceGraph.push({ service: name, change: 'service-added', desc })
+  }
+  for (const [name, desc] of fromServices) {
+    if (!toServices.has(name)) serviceGraph.push({ service: name, change: 'service-removed', desc })
+  }
+  for (const [name, desc] of toServices) {
+    const old = fromServices.get(name)
+    if (old && old !== desc) serviceGraph.push({ service: name, change: 'service-desc-changed', from: old, to: desc })
+  }
+  // 4. breaking（!:）提交清单
   const breaking = gitLines('log', `${from}..${to}`, '--grep=!:', '--format=%h%x09%s')
     .map(line => {
       const [hash, ...rest] = line.split('\t')
       return { hash, subject: rest.join('\t') }
     })
-  return { from, to, packageDiffs, docDiffs, breaking, groups }
+  return { from, to, packageDiffs, docDiffs, serviceGraph, breaking, groups }
 }
 
 function humanReport(result) {
@@ -180,6 +206,12 @@ function humanReport(result) {
     else if (d.change === 'export-added') out.push(`- [export-added] ${d.name} 导出 ${d.export} (${d.kind})`)
     else if (d.change === 'export-removed') out.push(`- [export-removed] ${d.name} 导出 ${d.export} (${d.kind})`)
     else if (d.change === 'signature') out.push(`- [signature] ${d.name}.${d.export}: ${d.from} → ${d.to}`)
+  }
+  out.push('')
+  out.push(`## capability-seams 服务图差异共 ${result.serviceGraph.length} 条`)
+  for (const g of result.serviceGraph) {
+    if (g.change === 'service-desc-changed') out.push(`- [desc-changed] ${g.service}: "${g.from}" → "${g.to}"`)
+    else out.push(`- [${g.change}] ${g.service}`)
   }
   out.push('')
   out.push(`## seam 契约文档差异共 ${result.docDiffs.length} 条`)
