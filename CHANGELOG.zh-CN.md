@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.328.0] - 2026-12-01
+
+- **buildIndex 分解（纯重构）**：索引编排器（估计复杂度 97）重组为提取
+  helper——`NESTED_MANIFEST_RULES` + `selectManifests`（16 类嵌套清单上限
+  转为表驱动，任一上限命中即整份跳过，与原链式 `if…continue` 逐位一致）、
+  `readManifestTexts`（有界并发读取、键顺序确定）、`tallyIndexResults`
+  （并行结果计数）、`collectKotlinTypeNames`、`resolveDependencyEdges`
+  （第二遍依赖边，含 Kotlin 类型通配收窄与 Go internal 违规）、
+  `countLanguagesByFile` / `capInternalWarnings`；主流程现为
+  walk → 解析 → 清单 → 边 → 调用图 → 文档 的扁平编排。等价性经全量 A/B
+  差分：AITester（998 文件/21734 符号/4283 边/20000 调用）与 skillspector
+  （181/3407/639/4601）**索引文档逐字节一致**（18.3MB/3.2MB JSON，
+  仅剔除时间戳），1043 测试全绿。buildIndex 97→~14、全库负担 1848→1768、
+  max 97→87。
+
 ## [0.327.0] - 2026-12-01
 
 - **buildCallEdges 分解（纯重构）**：调用图归因核心（估计复杂度 83）重组为

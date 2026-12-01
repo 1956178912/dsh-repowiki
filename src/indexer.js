@@ -3202,6 +3202,231 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
 }
 
 /**
+ * 嵌套清单的类别上限规则（根清单由 MANIFEST_FILES 全收，不受上限约束）。
+ * 一份文件可能同时命中多条规则（各计数器独立递增；任一规则到上限即跳过）。
+ * @type {Array<{kind:string, match:(baseName:string)=>boolean, max:number}>}
+ */
+const NESTED_MANIFEST_RULES = [
+  { kind: 'jsConfig', match: isJsConfigName, max: MAX_JS_CONFIGS },
+  { kind: 'cmake', match: baseName => baseName === 'CMakeLists.txt', max: MAX_CMAKE_MANIFESTS },
+  { kind: 'goMod', match: baseName => baseName === 'go.mod', max: MAX_GO_MODS },
+  { kind: 'composer', match: baseName => baseName === 'composer.json', max: MAX_COMPOSER_MANIFESTS },
+  { kind: 'mix', match: baseName => baseName === 'mix.exs', max: MAX_MIX_MANIFESTS },
+  { kind: 'gleam', match: baseName => baseName === 'gleam.toml', max: MAX_GLEAM_MANIFESTS },
+  { kind: 'zig', match: baseName => baseName === 'build.zig.zon', max: MAX_ZIG_MANIFESTS },
+  { kind: 'nimble', match: baseName => baseName.endsWith('.nimble'), max: MAX_NIMBLE_MANIFESTS },
+  { kind: 'opam', match: baseName => baseName.endsWith('.opam'), max: MAX_OPAM_MANIFESTS },
+  { kind: 'cabal', match: baseName => baseName.endsWith('.cabal'), max: MAX_CABAL_MANIFESTS },
+  { kind: 'cargo', match: baseName => baseName === 'Cargo.toml', max: MAX_CARGO_MANIFESTS },
+  { kind: 'pubspec', match: baseName => baseName === 'pubspec.yaml', max: MAX_PUBSPEC_MANIFESTS },
+  { kind: 'dune', match: baseName => baseName === 'dune-project', max: MAX_DUNE_PROJECTS },
+  { kind: 'podfile', match: baseName => baseName === 'Podfile', max: MAX_PODFILE_MANIFESTS },
+  {
+    kind: 'cartfile',
+    match: baseName => baseName === 'Cartfile' || baseName === 'Cartfile.private',
+    max: MAX_CARTFILE_MANIFESTS,
+  },
+  {
+    kind: 'podspec',
+    match: baseName => baseName.endsWith('.podspec') || baseName.endsWith('.podspec.json'),
+    max: MAX_PODSPEC_MANIFESTS,
+  },
+]
+
+/**
+ * 从遍历收集的候选里选择要读取的清单文件：根清单全收；嵌套清单按类别上限
+ * （同一文件命中多条规则时各计数器独立递增，任一到上限即整份跳过——与
+ * 拆分前的逐条 if 语义逐位一致）。
+ * @param {Array<{abs:string, rel:string}>} manifests - walk 收集的清单候选。
+ * @returns {Array<{abs:string, rel:string}>} 选中的清单（遍历顺序）。
+ */
+function selectManifests(manifests) {
+  /** @type {Record<string, number>} 各类别已读取计数 */
+  const read = {}
+  /** @type {Array<{abs:string, rel:string}>} */
+  const selected = []
+  for (const { abs, rel } of manifests) {
+    // 命中任一上限即整份跳过（与拆分前逐条 if 的 continue 逐位一致）
+    let capped = false
+    if (!MANIFEST_FILES[rel]) {
+      const baseName = path.posix.basename(rel)
+      for (const rule of NESTED_MANIFEST_RULES) {
+        if (!rule.match(baseName)) continue
+        const count = read[rule.kind] ?? 0
+        if (count >= rule.max) { capped = true; break }
+        read[rule.kind] = count + 1
+      }
+    }
+    if (capped) continue
+    selected.push({ abs, rel })
+  }
+  return selected
+}
+
+/**
+ * 有界并发读取清单文本（远程 fs 每文件一次 RTT）：按选择顺序写回
+ * manifestTexts，键顺序与结果完全可复现；读取失败的清单置 null，
+ * 只影响技术栈段落，不阻断索引。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {Array<{abs:string, rel:string}>} selectedManifests - 选中的清单。
+ * @returns {Promise<Record<string, string>>} 相对路径 → 清单文本。
+ */
+async function readManifestTexts(fs, selectedManifests) {
+  const manifestTextsByIndex = new Array(selectedManifests.length)
+  let manifestCursor = 0
+  const manifestWorkers = Math.min(MANIFEST_READ_CONCURRENCY, selectedManifests.length)
+  await Promise.all(Array.from({ length: manifestWorkers }, async () => {
+    while (true) {
+      const index = manifestCursor++
+      if (index >= selectedManifests.length) return
+      try {
+        const target = await fs.resolve(selectedManifests[index].abs)
+        manifestTextsByIndex[index] = await fs.readText(target)
+      } catch {
+        manifestTextsByIndex[index] = null
+      }
+    }
+  }))
+  /** @type {Record<string, string>} */
+  const manifestTexts = {}
+  for (let index = 0; index < selectedManifests.length; index++) {
+    const text = manifestTextsByIndex[index]
+    if (typeof text === 'string') manifestTexts[selectedManifests[index].rel] = text
+  }
+  return manifestTexts
+}
+
+/**
+ * 汇总并行解析结果：files 与 reused/added/changed/skipped/skippedTooLarge 计数。
+ * 取消后未派发的位置（null）不计入跳过。
+ * @param {({file:object|null, kind:string}|null)[]} results - 固定位置的解析结果。
+ * @returns {{files:object[], reused:number, added:number, changed:number,
+ *   skipped:number, skippedTooLarge:number}} 汇总。
+ */
+function tallyIndexResults(results) {
+  const files = []
+  let reused = 0
+  let added = 0
+  let changed = 0
+  let skipped = 0
+  let skippedTooLarge = 0
+  for (const result of results) {
+    if (!result) continue
+    if (!result.file) {
+      if (result.kind === 'skipped') {
+        skipped++
+        if (result.reason === 'too-large') skippedTooLarge++
+      }
+      continue
+    }
+    files.push(result.file)
+    if (result.kind === 'reused') reused++
+    else if (result.kind === 'changed') changed++
+    else if (result.kind === 'added') added++
+  }
+  return { files, reused, added, changed, skipped, skippedTooLarge }
+}
+
+/**
+ * Kotlin 类型通配导入判定用的类型名表：extractKotlin 把 object/enum/annotation
+ * 归入 class/type，这里同口径收集每文件的类型名集合。
+ * @param {object[]} files - 已解析文件条目。
+ * @returns {Map<string, Set<string>>} 文件路径 → 类型名集合。
+ */
+function collectKotlinTypeNames(files) {
+  const kotlinTypeNames = new Map()
+  for (const file of files) {
+    if (file.lang !== 'kotlin') continue
+    const names = new Set()
+    for (const symbol of file.symbols ?? []) {
+      if (symbol && typeof symbol.name === 'string' && KOTLIN_TYPE_KINDS.has(symbol.kind)) names.add(symbol.name)
+    }
+    if (names.size > 0) kotlinTypeNames.set(file.path, names)
+  }
+  return kotlinTypeNames
+}
+
+/**
+ * 解析全部文件级依赖边（第二遍：需要完整文件集合与清单）。Kotlin
+ * `import a.b.C.*` 的前缀可能是类型而非包：类型通配导入该类成员，用
+ * 已提取的符号表判定（包通配保持代表文件级，不臆造符号）；自引用边
+ * （如目标代表文件 import 自身所在目标）不产生依赖信息；Go internal
+ * 跨边界导入收集为告警。
+ * @param {object[]} files - 已排序的文件条目。
+ * @param {object} resolveCtx - buildIndex 构造的解析上下文。
+ * @param {Map<string, Set<string>>} kotlinTypeNames - Kotlin 类型名表。
+ * @returns {{edges:Array<object>, internalViolations:Set<string>}} 依赖边与违规集。
+ */
+function resolveDependencyEdges(files, resolveCtx, kotlinTypeNames) {
+  const edges = []
+  /** @type {Set<string>} Go internal 可见性违规（去重后进入 warnings）。 */
+  const internalViolations = new Set()
+  for (const file of files) {
+    for (const imp of file.imports ?? []) {
+      let resolved = resolveImportEdge(file.lang, file.path, imp, resolveCtx)
+      let symbols = imp.imported
+      // 类型通配：精确命中前缀对应文件且该文件声明同名类型时，边指向该
+      // 类型文件并按 `*` 潜在引用（resolveImportEdge 对包通配只给代表文件）
+      if (file.lang === 'kotlin' && typeof imp.specifier === 'string' && imp.specifier.endsWith('.*')
+        && Array.isArray(symbols) && symbols.length === 0) {
+        const prefix = imp.specifier.slice(0, -2)
+        const typeName = prefix.slice(prefix.lastIndexOf('.') + 1)
+        const target = resolveDottedSpecifier(prefix, resolveCtx.dottedPaths.kotlin)
+        if (target && kotlinTypeNames.get(target)?.has(typeName)) {
+          resolved = target
+          symbols = ['*']
+        }
+      }
+      if (resolved && resolved !== file.path) {
+        edges.push({
+          from: file.path,
+          to: resolved,
+          // 保留引用形态（import/export-from/require/mod）：再导出链解析
+          // 需要区分 barrel 的 `export * from` 与普通命名空间导入
+          kind: typeof imp.kind === 'string' && imp.kind ? imp.kind : EDGE_KIND_IMPORT,
+          // import/use/require 所在行：反向引用可定位到具体语句（v5）
+          line: imp.line,
+          symbols,
+          ...(Array.isArray(imp.aliases) && imp.aliases.length > 0 ? { aliases: imp.aliases } : {}),
+          ...(Array.isArray(imp.hidden) && imp.hidden.length > 0 ? { hidden: imp.hidden } : {}),
+        })
+        // Go internal 规则：跨边界导入在真实构建中会编译失败，索引阶段告警
+        if (file.lang === 'go') {
+          const violation = goInternalViolation(file.path, resolved)
+          if (violation) internalViolations.add(violation)
+        }
+      }
+    }
+  }
+  return { edges, internalViolations }
+}
+
+/**
+ * 语言分布（面板与状态工具用；键排序保证 Git diff 稳定）。
+ * @param {object[]} files - 文件条目。
+ * @returns {Record<string, number>} 语言 → 文件数。
+ */
+function countLanguagesByFile(files) {
+  const languageCounts = {}
+  for (const file of files) languageCounts[file.lang] = (languageCounts[file.lang] ?? 0) + 1
+  return Object.fromEntries(Object.keys(languageCounts).sort().map(k => [k, languageCounts[k]]))
+}
+
+/**
+ * Go internal 违规列表上限：极端仓库可能产生大量跨边界导入，
+ * 防止 index.json 膨胀。
+ * @param {string[]} violations - 去重后的违规列表。
+ * @returns {string[]} 有界列表（超限时以省略提示收尾）。
+ */
+function capInternalWarnings(violations) {
+  if (violations.length <= MAX_INTERNAL_WARNINGS) return violations
+  return [
+    ...violations.slice(0, MAX_INTERNAL_WARNINGS),
+    `… ${violations.length - MAX_INTERNAL_WARNINGS} more Go internal visibility violation(s) omitted (capped at ${MAX_INTERNAL_WARNINGS}).`,
+  ]
+}
+
+/**
  * 构建完整索引文档并写盘。
  * @param {FsService} fs - ctx.fs 服务。
  * @param {string} rootAbs - 项目根绝对路径。
@@ -3226,14 +3451,7 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
   // 解析规则升级后，即使源码 digest 没变，也不能复用旧 symbols/imports；
   // 仍保留 previousFiles 以正确报告 changed/removed，而非把全库误报为新增。
   const allowReuse = opts.previous?.parserVersion === INDEX_PARSER_VERSION
-  let reused = 0
-  let added = 0
-  let changed = 0
-  let skipped = 0
-  let skippedTooLarge = 0
 
-  const files = []
-  const edges = []
   // 函数级调用图独立于文件级 edges：既有 PageRank/环/影响面/层检查等
   // 消费者只读 edges，不会因新增调用边而改变文件级语义。
   // 有界并行读取/解析：worker 从共享游标领取文件，结果写回固定位置，
@@ -3257,159 +3475,19 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
   const workerCount = Math.min(readConcurrency, sourceFiles.length)
   await Promise.all(Array.from({ length: workerCount }, () => worker()))
   if (aborted) budget.aborted = true
-  for (const result of results) {
-    if (!result) continue // 取消后未派发的位置：不计入跳过
-    if (!result.file) {
-      if (result.kind === 'skipped') {
-        skipped++
-        if (result.reason === 'too-large') skippedTooLarge++
-      }
-      continue
-    }
-    files.push(result.file)
-    if (result.kind === 'reused') reused++
-    else if (result.kind === 'changed') changed++
-    else if (result.kind === 'added') added++
-  }
+  const { files, reused, added, changed, skipped, skippedTooLarge } = tallyIndexResults(results)
 
   // 产物按路径排序：与遍历/后端顺序解耦，index.json 的 Git diff 稳定
   files.sort(comparePath)
 
-  // 清单文件读取与技术栈识别
-  const manifestTexts = {}
-  let jsConfigsRead = 0
-  let cmakeManifestsRead = 0
-  let goModsRead = 0
-  let composerManifestsRead = 0
-  let mixManifestsRead = 0
-  let gleamManifestsRead = 0
-  let zigManifestsRead = 0
-  let nimbleManifestsRead = 0
-  let opamManifestsRead = 0
-  let cabalManifestsRead = 0
-  let cargoManifestsRead = 0
-  let pubspecManifestsRead = 0
-  let duneProjectsRead = 0
-  let podfileManifestsRead = 0
-  let cartfileManifestsRead = 0
-  let podspecManifestsRead = 0
-  /** @type {Array<{abs:string, rel:string}>} */
-  const selectedManifests = []
-  for (const { abs, rel } of manifests) {
-    const baseName = path.posix.basename(rel)
-    const nestedConfig = !MANIFEST_FILES[rel] && isJsConfigName(baseName)
-    if (nestedConfig) {
-      if (jsConfigsRead >= MAX_JS_CONFIGS) continue
-      jsConfigsRead++
-    }
-    const nestedCmake = !MANIFEST_FILES[rel] && baseName === 'CMakeLists.txt'
-    if (nestedCmake) {
-      if (cmakeManifestsRead >= MAX_CMAKE_MANIFESTS) continue
-      cmakeManifestsRead++
-    }
-    const nestedGoMod = !MANIFEST_FILES[rel] && baseName === 'go.mod'
-    if (nestedGoMod) {
-      if (goModsRead >= MAX_GO_MODS) continue
-      goModsRead++
-    }
-    const nestedComposer = !MANIFEST_FILES[rel] && baseName === 'composer.json'
-    if (nestedComposer) {
-      if (composerManifestsRead >= MAX_COMPOSER_MANIFESTS) continue
-      composerManifestsRead++
-    }
-    const nestedMix = !MANIFEST_FILES[rel] && baseName === 'mix.exs'
-    if (nestedMix) {
-      if (mixManifestsRead >= MAX_MIX_MANIFESTS) continue
-      mixManifestsRead++
-    }
-    const nestedGleam = !MANIFEST_FILES[rel] && baseName === 'gleam.toml'
-    if (nestedGleam) {
-      if (gleamManifestsRead >= MAX_GLEAM_MANIFESTS) continue
-      gleamManifestsRead++
-    }
-    const nestedZig = !MANIFEST_FILES[rel] && baseName === 'build.zig.zon'
-    if (nestedZig) {
-      if (zigManifestsRead >= MAX_ZIG_MANIFESTS) continue
-      zigManifestsRead++
-    }
-    const nimble = !MANIFEST_FILES[rel] && baseName.endsWith('.nimble')
-    if (nimble) {
-      if (nimbleManifestsRead >= MAX_NIMBLE_MANIFESTS) continue
-      nimbleManifestsRead++
-    }
-    const opam = !MANIFEST_FILES[rel] && baseName.endsWith('.opam')
-    if (opam) {
-      if (opamManifestsRead >= MAX_OPAM_MANIFESTS) continue
-      opamManifestsRead++
-    }
-    const cabal = !MANIFEST_FILES[rel] && baseName.endsWith('.cabal')
-    if (cabal) {
-      if (cabalManifestsRead >= MAX_CABAL_MANIFESTS) continue
-      cabalManifestsRead++
-    }
-    const cargo = !MANIFEST_FILES[rel] && baseName === 'Cargo.toml'
-    if (cargo) {
-      if (cargoManifestsRead >= MAX_CARGO_MANIFESTS) continue
-      cargoManifestsRead++
-    }
-    const nestedPubspec = !MANIFEST_FILES[rel] && baseName === 'pubspec.yaml'
-    if (nestedPubspec) {
-      if (pubspecManifestsRead >= MAX_PUBSPEC_MANIFESTS) continue
-      pubspecManifestsRead++
-    }
-    const nestedDune = !MANIFEST_FILES[rel] && baseName === 'dune-project'
-    if (nestedDune) {
-      if (duneProjectsRead >= MAX_DUNE_PROJECTS) continue
-      duneProjectsRead++
-    }
-    const nestedPodfile = !MANIFEST_FILES[rel] && baseName === 'Podfile'
-    if (nestedPodfile) {
-      if (podfileManifestsRead >= MAX_PODFILE_MANIFESTS) continue
-      podfileManifestsRead++
-    }
-    const nestedCartfile = !MANIFEST_FILES[rel] && (baseName === 'Cartfile' || baseName === 'Cartfile.private')
-    if (nestedCartfile) {
-      if (cartfileManifestsRead >= MAX_CARTFILE_MANIFESTS) continue
-      cartfileManifestsRead++
-    }
-    const nestedPodspec = !MANIFEST_FILES[rel] && (baseName.endsWith('.podspec') || baseName.endsWith('.podspec.json'))
-    if (nestedPodspec) {
-      if (podspecManifestsRead >= MAX_PODSPEC_MANIFESTS) continue
-      podspecManifestsRead++
-    }
-    selectedManifests.push({ abs, rel })
-  }
-  // 有界并发读取（远程 fs 每文件一次 RTT）：先按遍历顺序选好清单（上限
-  // 判定与串行一致），再并发读取，最后按选择顺序写入 manifestTexts，
-  // 保证键顺序与结果完全可复现。
-  const manifestTextsByIndex = new Array(selectedManifests.length)
-  let manifestCursor = 0
-  const manifestWorkers = Math.min(MANIFEST_READ_CONCURRENCY, selectedManifests.length)
-  await Promise.all(Array.from({ length: manifestWorkers }, async () => {
-    while (true) {
-      const index = manifestCursor++
-      if (index >= selectedManifests.length) return
-      try {
-        const target = await fs.resolve(selectedManifests[index].abs)
-        manifestTextsByIndex[index] = await fs.readText(target)
-      } catch {
-        // 清单缺失（如 package.json 超限）只影响技术栈段落，不阻断索引
-        manifestTextsByIndex[index] = null
-      }
-    }
-  }))
-  for (let index = 0; index < selectedManifests.length; index++) {
-    const text = manifestTextsByIndex[index]
-    if (typeof text === 'string') manifestTexts[selectedManifests[index].rel] = text
-  }
+  // 清单文件读取与技术栈识别（根清单全收，嵌套清单按类别上限）
+  const selectedManifests = selectManifests(manifests)
+  const manifestTexts = await readManifestTexts(fs, selectedManifests)
   const stack = detectStack(manifestTexts)
   // R 包的导出以根 NAMESPACE 为权威证据；在卡片/检索使用符号前收紧标记
   applyRNamespaceExports(files, manifestTexts['NAMESPACE'])
   const modules = buildModules(files)
 
-  // 依赖边第二遍：需要完整文件集合与清单（go.mod 的 module 前缀、
-  // Rust crate 根、Java 包路径），因此放在第一遍解析之后统一解析。
-  // JS/TS 额外建立别名配置（就近优先）与工作区包索引。
   const jsAliases = buildJsAliasConfigs(manifestTexts)
   const resolveCtx = {
     indexed,
@@ -3453,58 +3531,10 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
       vbnet: buildDottedPaths(indexed, ['.vb']),
     },
   }
-  // Kotlin `import a.b.C.*` 的前缀可能是类型而非包：类型通配导入该类成员，
-  // 用已提取的符号表判定（包通配保持代表文件级，不臆造符号）。
-  const kotlinTypeNames = new Map()
-  for (const file of files) {
-    if (file.lang !== 'kotlin') continue
-    const names = new Set()
-    for (const symbol of file.symbols ?? []) {
-      // extractKotlin 把 object/enum/annotation 归入 class/type，这里同口径
-      if (symbol && typeof symbol.name === 'string' && KOTLIN_TYPE_KINDS.has(symbol.kind)) names.add(symbol.name)
-    }
-    if (names.size > 0) kotlinTypeNames.set(file.path, names)
-  }
-  /** Go internal 可见性违规（去重后进入 warnings）。 */
-  const internalViolations = new Set()
-  for (const file of files) {
-    for (const imp of file.imports ?? []) {
-      let resolved = resolveImportEdge(file.lang, file.path, imp, resolveCtx)
-      let symbols = imp.imported
-      // 类型通配：精确命中前缀对应文件且该文件声明同名类型时，边指向该
-      // 类型文件并按 `*` 潜在引用（resolveImportEdge 对包通配只给代表文件）
-      if (file.lang === 'kotlin' && typeof imp.specifier === 'string' && imp.specifier.endsWith('.*')
-        && Array.isArray(symbols) && symbols.length === 0) {
-        const prefix = imp.specifier.slice(0, -2)
-        const typeName = prefix.slice(prefix.lastIndexOf('.') + 1)
-        const target = resolveDottedSpecifier(prefix, resolveCtx.dottedPaths.kotlin)
-        if (target && kotlinTypeNames.get(target)?.has(typeName)) {
-          resolved = target
-          symbols = ['*']
-        }
-      }
-      // 自引用边（如目标代表文件 import 自身所在目标）不产生依赖信息
-      if (resolved && resolved !== file.path) {
-        edges.push({
-          from: file.path,
-          to: resolved,
-          // 保留引用形态（import/export-from/require/mod）：再导出链解析
-          // 需要区分 barrel 的 `export * from` 与普通命名空间导入
-          kind: typeof imp.kind === 'string' && imp.kind ? imp.kind : EDGE_KIND_IMPORT,
-          // import/use/require 所在行：反向引用可定位到具体语句（v5）
-          line: imp.line,
-          symbols,
-          ...(Array.isArray(imp.aliases) && imp.aliases.length > 0 ? { aliases: imp.aliases } : {}),
-          ...(Array.isArray(imp.hidden) && imp.hidden.length > 0 ? { hidden: imp.hidden } : {}),
-        })
-        // Go internal 规则：跨边界导入在真实构建中会编译失败，索引阶段告警
-        if (file.lang === 'go') {
-          const violation = goInternalViolation(file.path, resolved)
-          if (violation) internalViolations.add(violation)
-        }
-      }
-    }
-  }
+  // 依赖边第二遍：需要完整文件集合与清单（go.mod 的 module 前缀、
+  // Rust crate 根、Java 包路径），因此放在第一遍解析之后统一解析。
+  // JS/TS 额外建立别名配置（就近优先）与工作区包索引。
+  const { edges, internalViolations } = resolveDependencyEdges(files, resolveCtx, collectKotlinTypeNames(files))
 
   // 边按 from/行号/to 排序：同一文件内保持源码顺序，跨文件可复现
   edges.sort((a, b) => (a.from === b.from ? 0 : a.from < b.from ? -1 : 1)
@@ -3522,22 +3552,12 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
     external: callsExternal,
   } = buildCallEdges(files, edges)
 
-  // 语言分布（面板与状态工具用；键排序保证 Git diff 稳定）
-  const languageCounts = {}
-  for (const file of files) languageCounts[file.lang] = (languageCounts[file.lang] ?? 0) + 1
-  const languages = Object.fromEntries(Object.keys(languageCounts).sort().map(k => [k, languageCounts[k]]))
+  const languages = countLanguagesByFile(files)
 
   // Git 溯源（只读 .git/HEAD，不执行命令；非 Git 仓库为 null）
   const git = await readGitInfo(fs, rootAbs)
 
-  // 违规列表上限：极端仓库可能产生大量跨边界导入，防止 index.json 膨胀
-  const violations = [...internalViolations]
-  const internalWarnings = violations.length > MAX_INTERNAL_WARNINGS
-    ? [
-      ...violations.slice(0, MAX_INTERNAL_WARNINGS),
-      `… ${violations.length - MAX_INTERNAL_WARNINGS} more Go internal visibility violation(s) omitted (capped at ${MAX_INTERNAL_WARNINGS}).`,
-    ]
-    : violations
+  const internalWarnings = capInternalWarnings([...internalViolations])
 
   const doc = {
     schemaVersion: INDEX_SCHEMA_VERSION,

@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.328.0] - 2026-12-01
+
+### Changed
+
+- **buildIndex decomposition (pure refactor)**: the index orchestrator
+  (estimated complexity 97) is regrouped around extracted helpers —
+  `NESTED_MANIFEST_RULES` + `selectManifests` (16 nested-manifest caps as a
+  table; a file hitting any cap is skipped exactly like the chained
+  `if … continue` it replaces), `readManifestTexts` (bounded concurrent
+  manifest read, deterministic key order), `tallyIndexResults` (parallel
+  result counting), `collectKotlinTypeNames`, `resolveDependencyEdges`
+  (second-pass import edges incl. Kotlin type-wildcard narrowing and Go
+  internal violations) and `countLanguagesByFile` / `capInternalWarnings`.
+  The main flow is now a flat walk → parse → manifests → edges → calls → doc.
+  Equivalence is proven by full A/B differential: AITester (998 files /
+  21,734 symbols / 4,283 edges / 20,000 calls) and skillspector (181 files /
+  3,407 symbols / 639 edges / 4,601 calls) produce **byte-identical index
+  documents** (18.3 MB / 3.2 MB JSON with only timestamps stripped), all 1043
+  tests pass. buildIndex 97 → ~14, repository complexity burden 1848 → 1768,
+  max complexity 97 → 87.
+
 ## [0.327.0] - 2026-12-01
 
 ### Changed
