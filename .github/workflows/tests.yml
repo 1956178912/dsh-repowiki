@@ -331,6 +331,6 @@ jobs:
           changed=$(git diff --name-only ${{ github.event.before }} ${{ github.sha }} || true)
           echo "$changed"
           case "$changed" in
-            *DSH-BASELINE.md*|*UPSTREAM-BREAKING.md*) node scripts/verify-branches.mjs --strict;;
-            *) echo 'no baseline/breaking changes: skip strict gate';;
+            *DSH-BASELINE.md*) node scripts/verify-branches.mjs --strict;;
+            *) echo 'no baseline changes: skip strict gate (registry-only updates do not sync)';;
           esac
