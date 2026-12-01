@@ -5,6 +5,25 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.338.0] - 2026-12-01
+
+### Changed
+
+- **resolveImportEdge dispatch table (pure refactor)**: the language dispatch
+  if-chain (49 estimated complexity, ~40 branches over 30+ languages) is
+  replaced by an `IMPORT_RESOLVERS` table (same idiom as `STACK_DETECTORS`
+  and `NESTED_MANIFEST_RULES`): each language maps to a resolver, `c`/`cpp`
+  and `verilog`/`systemverilog` share theirs, and unregistered languages fall
+  through to the JS/TS branch. Languages with kind-based inner branches
+  (rust, php, dart, gdscript, verilog) get extracted resolver wrappers
+  (`resolveRustImport`, `resolvePhpImport`, `resolveDartImport`,
+  `resolveGdscriptImport`, `resolveVerilogImport`, `resolveJsImport`) whose
+  bodies are moved verbatim. Equivalence is proven by full index-document
+  A/B: AITester (998 files, 4283 edges, 20000 calls) and skillspector
+  (181 files, 639 edges, 4601 calls) produce **byte-identical complete
+  indexes**; all 1043 tests pass. Complexity burden 1259 → 1224, high
+  149 → 148, max 50 unchanged.
+
 ## [0.337.0] - 2026-12-01
 
 ### Changed

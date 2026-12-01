@@ -2940,118 +2940,152 @@ function resolveRustUse(fromRel, specifier, indexed, crateRoots, crates, rootExp
 }
 
 /**
+ * 语言 → 导入解析器表（v0.337 自 resolveImportEdge 的 if 链抽出；每语言至多
+ * 一条，c/cpp 与 verilog/systemverilog 共用解析器；未登记语言走 JS/TS 分支）。
+ * @typedef {(fromRel:string, imp:import('./deps.js').ImportInfo, ctx:object) => string|null} ImportResolver
+ */
+const IMPORT_RESOLVERS = {
+  python: (fromRel, imp, ctx) => resolvePySpecifier(fromRel, imp.specifier, ctx.indexed, ctx.pythonRoots, imp.imported),
+  java: (_fromRel, imp, ctx) => resolveJavaSpecifier(imp.specifier, ctx.javaPaths),
+  go: (_fromRel, imp, ctx) => resolveGoSpecifier(imp.specifier, ctx.goModules, ctx.goDirs),
+  rust: resolveRustImport,
+  csharp: (_fromRel, imp, ctx) => resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.csharp),
+  kotlin: (_fromRel, imp, ctx) => resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.kotlin),
+  php: resolvePhpImport,
+  ruby: (fromRel, imp, ctx) => resolveRubySpecifier(fromRel, imp.specifier, ctx.indexed, ctx.rubyRoots, imp.relative),
+  scala: (_fromRel, imp, ctx) => resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.scala),
+  swift: (_fromRel, imp, ctx) => resolveSwiftSpecifier(imp.specifier, ctx.swiftTargets),
+  dart: resolveDartImport,
+  gdscript: resolveGdscriptImport,
+  elixir: (_fromRel, imp, ctx) => resolveElixirSpecifier(imp.specifier, ctx.elixirModules),
+  ocaml: (fromRel, imp, ctx) => resolveOcamlSpecifier(imp.specifier, fromRel, ctx.ocamlModules),
+  fortran: (_fromRel, imp, ctx) => resolveFortranUse(imp.specifier, ctx.fortranModules),
+  perl: (fromRel, imp, ctx) => resolvePerlSpecifier(fromRel, imp.specifier, ctx.perlRoots, ctx.indexed),
+  pascal: (fromRel, imp, ctx) => resolvePascalUnit(fromRel, imp.specifier, ctx.pascalUnits, ctx.indexed),
+  ada: (_fromRel, imp, ctx) => resolveAdaUnit(imp.specifier, ctx.adaUnits),
+  verilog: resolveVerilogImport,
+  systemverilog: resolveVerilogImport,
+  // Objective-C 的 #import 与 C/C++ 的 #include 同语义：#import "…" 先查
+  // 引用方目录，两种形式再经 include/src/inc 根；框架头自然不命中
+  objc: (fromRel, imp, ctx) => resolveCppInclude(fromRel, imp.specifier, ctx.indexed, ctx.cppRoots, imp.relative),
+  c: (fromRel, imp, ctx) => resolveCppInclude(fromRel, imp.specifier, ctx.indexed, ctx.cppRoots, imp.relative),
+  cpp: (fromRel, imp, ctx) => resolveCppInclude(fromRel, imp.specifier, ctx.indexed, ctx.cppRoots, imp.relative),
+  nix: (fromRel, imp, ctx) => resolveNixPath(fromRel, imp.specifier, ctx.indexed),
+  vbnet: (_fromRel, imp, ctx) => resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.vbnet),
+  tcl: (fromRel, imp, ctx) => resolveTclSource(fromRel, imp.specifier, ctx.indexed),
+  fsharp: (_fromRel, imp, ctx) => resolveFsharpModule(imp.specifier, ctx.fsharpModules),
+  haskell: (_fromRel, imp, ctx) => resolveHaskellSpecifier(imp.specifier, ctx.haskellRoots, ctx.indexed),
+  erlang: (fromRel, imp, ctx) => resolveErlangInclude(fromRel, imp.specifier, ctx.erlangRoots, ctx.indexed),
+  solidity: (fromRel, imp, ctx) => resolveSolidityImport(fromRel, imp.specifier, ctx.indexed),
+  clojure: (fromRel, imp, ctx) => resolveClojureSpecifier(imp.specifier, fromRel, ctx.clojureRoots, ctx.indexed),
+  hcl: (fromRel, imp, ctx) => resolveHclModule(fromRel, imp.specifier, ctx.indexed),
+  groovy: (_fromRel, imp, ctx) => resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.groovy),
+  powershell: (fromRel, imp, ctx) => resolvePowershellModule(fromRel, imp.specifier, ctx.indexed),
+  lua: (_fromRel, imp, ctx) => resolveLuaSpecifier(imp.specifier, ctx.luaRoots, ctx.indexed),
+  zig: (fromRel, imp, ctx) => resolveZigSpecifier(fromRel, imp.specifier, ctx.indexed),
+  gleam: (_fromRel, imp, ctx) => resolveGleamSpecifier(imp.specifier, ctx.gleamRoots, ctx.indexed),
+  shell: (fromRel, imp, ctx) => resolveShellSpecifier(fromRel, imp.specifier, ctx.indexed),
+  r: (fromRel, imp, ctx) => resolveRSpecifier(fromRel, imp.specifier, ctx.indexed),
+  julia: (fromRel, imp, ctx) => resolveJuliaInclude(fromRel, imp.specifier, ctx.indexed),
+  nim: (fromRel, imp, ctx) => resolveNimSpecifier(fromRel, imp.specifier, ctx.nimRoots, ctx.indexed),
+}
+
+/**
+ * Rust 导入解析：`mod` 声明按 `mod.rs`/同名目录约定，`mod-path`/`require`
+ * 按路径解析，其余相对 `use` 走 crate 内模块根与入口公开导出。
+ * @param {string} fromRel - 引用方文件相对路径。
+ * @param {import('./deps.js').ImportInfo} imp - 引用记录。
+ * @param {object} ctx - 解析上下文。
+ * @returns {string|null} 命中的目标文件。
+ */
+function resolveRustImport(fromRel, imp, ctx) {
+  if (imp.kind === 'mod') return resolveRustMod(rustModuleDir(fromRel), imp.specifier, ctx.indexed)
+  if (imp.kind === 'mod-path') return resolveRustModPath(fromRel, imp.specifier, ctx.indexed)
+  if (imp.kind === 'require') return resolveRustModPath(fromRel, imp.specifier, ctx.indexed)
+  return imp.relative ? resolveRustUse(fromRel, imp.specifier, ctx.indexed, ctx.rustRoots, ctx.rustCrates, ctx.rustRootExports) : null
+}
+
+/**
+ * PHP 导入解析：`require` 走相对文件，其余 composer PSR-4 映射优先
+ * （支持任意目录布局），点分后缀匹配兜底。
+ * @param {string} fromRel - 引用方文件相对路径。
+ * @param {import('./deps.js').ImportInfo} imp - 引用记录。
+ * @param {object} ctx - 解析上下文。
+ * @returns {string|null} 命中的目标文件。
+ */
+function resolvePhpImport(fromRel, imp, ctx) {
+  if (imp.kind === 'require') return resolveRelativeFile(fromRel, imp.specifier, ctx.indexed)
+  return resolvePhpSpecifier(imp.specifier, ctx.phpPsr4, ctx.phpPaths)
+    ?? resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.php, { lowercase: true })
+}
+
+/**
+ * Dart 导入解析：`package:` 协议按包名映射，相对 import 走路径约定。
+ * @param {string} fromRel - 引用方文件相对路径。
+ * @param {import('./deps.js').ImportInfo} imp - 引用记录。
+ * @param {object} ctx - 解析上下文。
+ * @returns {string|null} 命中的目标文件。
+ */
+function resolveDartImport(fromRel, imp, ctx) {
+  if (imp.specifier.startsWith('package:')) {
+    return resolveDartPackage(imp.specifier, ctx.dartPackages, ctx.indexed)
+  }
+  return imp.relative ? resolveDartSpecifier(fromRel, imp.specifier, ctx.indexed) : null
+}
+
+/**
+ * GDScript 导入解析：`extends Base` 按全局 class_name 映射，
+ * `preload`/`load`/字符串 extends 走路径。
+ * @param {string} fromRel - 引用方文件相对路径。
+ * @param {import('./deps.js').ImportInfo} imp - 引用记录。
+ * @param {object} ctx - 解析上下文。
+ * @returns {string|null} 命中的目标文件。
+ */
+function resolveGdscriptImport(fromRel, imp, ctx) {
+  if (imp.kind === 'extends-class') return ctx.gdscriptClasses.get(imp.specifier) ?? null
+  return resolveGodotPath(fromRel, imp.specifier, ctx.indexed)
+}
+
+/**
+ * Verilog/SystemVerilog 导入解析：`` `include`` 记为 require（文件包含），
+ * `` `import pkg::*`` 记为 import（包引用）。
+ * @param {string} fromRel - 引用方文件相对路径。
+ * @param {import('./deps.js').ImportInfo} imp - 引用记录。
+ * @param {object} ctx - 解析上下文。
+ * @returns {string|null} 命中的目标文件。
+ */
+function resolveVerilogImport(fromRel, imp, ctx) {
+  if (imp.kind === 'require') {
+    return resolveVerilogInclude(fromRel, imp.specifier, ctx.indexed, ctx.verilogRoots, imp.relative)
+  }
+  return resolveVerilogUnit(imp.specifier, ctx.verilogUnits)
+}
+
+/**
+ * JS/TS 导入解析：相对 import 走文件路径约定；裸 specifier 先试
+ * tsconfig/jsconfig 的 paths/baseUrl 别名，再试 monorepo 工作区包名，外部包不建边。
+ * @param {string} fromRel - 引用方文件相对路径。
+ * @param {import('./deps.js').ImportInfo} imp - 引用记录。
+ * @param {object} ctx - 解析上下文。
+ * @returns {string|null} 命中的目标文件。
+ */
+function resolveJsImport(fromRel, imp, ctx) {
+  if (imp.relative) return resolveJsSpecifier(fromRel, imp.specifier, ctx.indexed)
+  return resolveJsAlias(fromRel, imp.specifier, ctx.jsAliases, ctx.indexed)
+    ?? resolveWorkspaceSpecifier(imp.specifier, ctx.workspacePackages, ctx.indexed)
+}
+
+/**
  * 按语言解析单条 import 到本地文件。
  * @param {string} lang - 语言标识。
  * @param {string} fromRel - 引用方文件相对路径。
  * @param {import('./deps.js').ImportInfo} imp - 引用记录。
- * @param {{indexed:Set<string>, javaPaths:{byDotted:Map<string,string>, byClass:Map<string,string[]>},
- *   goDirs:Map<string,string>, goModule:string|null, rustRoots:string[],
- *   rustCrates:Map<string,string>,
- *   swiftTargets:Map<string,string>,
- *   jsAliases:JsAliasConfig[], workspacePackages:Map<string,WorkspacePackage>,
- *   dartPackages:Map<string,string>,
- *   elixirModules:Map<string,string>, gdscriptClasses:Map<string,string>,
- *   ocamlModules:Map<string,string[]>,
- *   fortranModules:Map<string,string>,
- *   perlRoots:string[],
- *   pascalUnits:Map<string,string>,
- *   adaUnits:Map<string,{spec?:string, body?:string}>,
- *   fsharpModules:Map<string,string>,
- *   verilogRoots:string[], verilogUnits:Map<string,string>,
- *   haskellRoots:string[],
- *   erlangRoots:string[],
- *   clojureRoots:string[],
- *   luaRoots:string[],
- *   gleamRoots:string[],
- *   nimRoots:string[],
- *   phpPsr4:Array<{prefix:string, dir:string}>, phpPaths:Map<string,string>,
- *   pythonRoots:string[], rubyRoots:string[], cppRoots:string[],
- *   dottedPaths:{csharp:{byDotted:Map<string,string>, byClass:Map<string,string[]>},
- *     kotlin:{byDotted:Map<string,string>, byClass:Map<string,string[]>},
- *     php:{byDotted:Map<string,string>, byClass:Map<string,string[]>},
- *     scala:{byDotted:Map<string,string>, byClass:Map<string,string[]>},
- *     groovy:{byDotted:Map<string,string>, byClass:Map<string,string[]>},
- *     vbnet:{byDotted:Map<string,string>, byClass:Map<string,string[]>}}}} ctx - 解析上下文。
+ * @param {object} ctx - 解析上下文（结构见 IMPORT_RESOLVERS 各解析器）。
  * @returns {string|null} 命中的目标文件；外部或无法解析返回 null。
  */
 function resolveImportEdge(lang, fromRel, imp, ctx) {
-  if (lang === 'python') {
-    return resolvePySpecifier(fromRel, imp.specifier, ctx.indexed, ctx.pythonRoots, imp.imported)
-  }
-  if (lang === 'java') return resolveJavaSpecifier(imp.specifier, ctx.javaPaths)
-  if (lang === 'go') return resolveGoSpecifier(imp.specifier, ctx.goModules, ctx.goDirs)
-  if (lang === 'rust') {
-    if (imp.kind === 'mod') return resolveRustMod(rustModuleDir(fromRel), imp.specifier, ctx.indexed)
-    if (imp.kind === 'mod-path') return resolveRustModPath(fromRel, imp.specifier, ctx.indexed)
-    if (imp.kind === 'require') return resolveRustModPath(fromRel, imp.specifier, ctx.indexed)
-    return imp.relative ? resolveRustUse(fromRel, imp.specifier, ctx.indexed, ctx.rustRoots, ctx.rustCrates, ctx.rustRootExports) : null
-  }
-  if (lang === 'csharp') return resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.csharp)
-  if (lang === 'kotlin') return resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.kotlin)
-  if (lang === 'php') {
-    if (imp.kind === 'require') return resolveRelativeFile(fromRel, imp.specifier, ctx.indexed)
-    // composer PSR-4 映射优先（支持任意目录布局），点分后缀匹配兜底
-    return resolvePhpSpecifier(imp.specifier, ctx.phpPsr4, ctx.phpPaths)
-      ?? resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.php, { lowercase: true })
-  }
-  if (lang === 'ruby') {
-    return resolveRubySpecifier(fromRel, imp.specifier, ctx.indexed, ctx.rubyRoots, imp.relative)
-  }
-  if (lang === 'scala') return resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.scala)
-  if (lang === 'swift') return resolveSwiftSpecifier(imp.specifier, ctx.swiftTargets)
-  if (lang === 'dart') {
-    if (imp.specifier.startsWith('package:')) {
-      return resolveDartPackage(imp.specifier, ctx.dartPackages, ctx.indexed)
-    }
-    return imp.relative ? resolveDartSpecifier(fromRel, imp.specifier, ctx.indexed) : null
-  }
-  if (lang === 'gdscript') {
-    // `extends Base` 按全局 class_name 映射；`preload`/`load`/字符串 extends 走路径
-    if (imp.kind === 'extends-class') return ctx.gdscriptClasses.get(imp.specifier) ?? null
-    return resolveGodotPath(fromRel, imp.specifier, ctx.indexed)
-  }
-  if (lang === 'elixir') return resolveElixirSpecifier(imp.specifier, ctx.elixirModules)
-  if (lang === 'ocaml') return resolveOcamlSpecifier(imp.specifier, fromRel, ctx.ocamlModules)
-  if (lang === 'fortran') return resolveFortranUse(imp.specifier, ctx.fortranModules)
-  if (lang === 'perl') return resolvePerlSpecifier(fromRel, imp.specifier, ctx.perlRoots, ctx.indexed)
-  if (lang === 'pascal') return resolvePascalUnit(fromRel, imp.specifier, ctx.pascalUnits, ctx.indexed)
-  if (lang === 'ada') return resolveAdaUnit(imp.specifier, ctx.adaUnits)
-  if (lang === 'verilog' || lang === 'systemverilog') {
-    // `include 记为 require（文件包含），`import pkg::* 记为 import（包引用）
-    if (imp.kind === 'require') {
-      return resolveVerilogInclude(fromRel, imp.specifier, ctx.indexed, ctx.verilogRoots, imp.relative)
-    }
-    return resolveVerilogUnit(imp.specifier, ctx.verilogUnits)
-  }
-  // Objective-C 的 #import 与 C/C++ 的 #include 同语义：#import "…" 先查
-  // 引用方目录，两种形式再经 include/src/inc 根；框架头自然不命中
-  if (lang === 'objc') return resolveCppInclude(fromRel, imp.specifier, ctx.indexed, ctx.cppRoots, imp.relative)
-  if (lang === 'nix') return resolveNixPath(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'vbnet') return resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.vbnet)
-  if (lang === 'tcl') return resolveTclSource(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'fsharp') return resolveFsharpModule(imp.specifier, ctx.fsharpModules)
-  if (lang === 'haskell') return resolveHaskellSpecifier(imp.specifier, ctx.haskellRoots, ctx.indexed)
-  if (lang === 'erlang') return resolveErlangInclude(fromRel, imp.specifier, ctx.erlangRoots, ctx.indexed)
-  if (lang === 'solidity') return resolveSolidityImport(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'clojure') return resolveClojureSpecifier(imp.specifier, fromRel, ctx.clojureRoots, ctx.indexed)
-  if (lang === 'hcl') return resolveHclModule(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'groovy') return resolveDottedSpecifier(imp.specifier, ctx.dottedPaths.groovy)
-  if (lang === 'powershell') return resolvePowershellModule(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'lua') return resolveLuaSpecifier(imp.specifier, ctx.luaRoots, ctx.indexed)
-  if (lang === 'zig') return resolveZigSpecifier(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'gleam') return resolveGleamSpecifier(imp.specifier, ctx.gleamRoots, ctx.indexed)
-  if (lang === 'shell') return resolveShellSpecifier(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'r') return resolveRSpecifier(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'julia') return resolveJuliaInclude(fromRel, imp.specifier, ctx.indexed)
-  if (lang === 'nim') return resolveNimSpecifier(fromRel, imp.specifier, ctx.nimRoots, ctx.indexed)
-  if (lang === 'c' || lang === 'cpp') {
-    return resolveCppInclude(fromRel, imp.specifier, ctx.indexed, ctx.cppRoots, imp.relative)
-  }
-  // JS/TS：相对 import 走文件路径约定；裸 specifier 先试 tsconfig/jsconfig
-  // 的 paths/baseUrl 别名，再试 monorepo 工作区包名，外部包不建边
-  if (imp.relative) return resolveJsSpecifier(fromRel, imp.specifier, ctx.indexed)
-  return resolveJsAlias(fromRel, imp.specifier, ctx.jsAliases, ctx.indexed)
-    ?? resolveWorkspaceSpecifier(imp.specifier, ctx.workspacePackages, ctx.indexed)
+  const resolver = IMPORT_RESOLVERS[lang] ?? resolveJsImport
+  return resolver(fromRel, imp, ctx)
 }
 
 /**

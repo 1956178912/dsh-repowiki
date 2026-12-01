@@ -3,6 +3,18 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.338.0] - 2026-12-01
+
+- **resolveImportEdge 分发表重构（纯重构）**：语言分发的 if 链（复杂度
+  49，30+ 语言 ~40 个分支）改为 `IMPORT_RESOLVERS` 表（与
+  `STACK_DETECTORS`/`NESTED_MANIFEST_RULES` 同一表格化范式）：每语言一
+  条解析器，c/cpp 与 verilog/systemverilog 共用，未登记语言落到 JS/TS
+  分支。带 kind 内部分支的语言（rust/php/dart/gdscript/verilog）抽出独立
+  解析器包装器（resolveRustImport 等），主体逐字搬运。等价性经完整索引
+  文档级 A/B：AITester（998 文件/4283 边/20000 调用）与 skillspector
+  （181 文件/639 边/4601 调用）**完整索引逐字节一致**；1043 测试全绿。
+  负担 1259→1224、high 149→148、max 50 不变。
+
 ## [0.337.0] - 2026-12-01
 
 - **buildReferenceIndex 分解（纯重构）**：反向引用构建器（复杂度 52）重组为
