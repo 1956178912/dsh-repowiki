@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.342.0] - 2026-12-01
+
+- **extractAda 分解（纯重构）**：Ada 符号提取器（复杂度 46）按语法构造
+  重组为模块作用域 handler——`adaExported`（private 单元帧的导出判定，
+  四处共用）、`adaMarkPrivate`、`adaCloseUnit`（end 行：内层控制结构只
+  调 record 深度、裸 `end;` 关闭最近匿名 declare 块、命名 end 关闭单元
+  并回填 endLine）与 `adaPushPackage`/`adaPushSubprogram`/`adaPushType`/
+  `adaPushObject`（各返回是否命中，循环的 `genericPending` 复位语义保持）。
+  两大真实语料均无 Ada 文件，故等价性用专门的 Ada 语料 A/B 证明：覆盖
+  包规格+包体、表达式函数、单行 body、匿名 declare 块、task type、
+  record 与 private 段的合成语料产出**完整索引逐字节一致**；AITester
+  与 skillspector 亦保持一致；1043 测试全绿。负担 1129→1098，max 48
+  不变。
+
 ## [0.341.0] - 2026-12-01
 
 - **collectSymbolUsages 分解（纯重构）**：词法使用点收集器（复杂度 48）

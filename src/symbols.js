@@ -5546,6 +5546,178 @@ function adaEnclosingUnit(stack) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
  */
+/** 包级符号的导出判定：未落入 private 单元帧即公开。 */
+function adaExported(stack) {
+  return !stack.some(frame => frame.kind === 'unit' && frame.private === true)
+}
+
+/**
+ * 标记 `private` 段：最近的单元帧转私有（其后的声明不是公开接口）。
+ * @param {Array<object>} stack - 单元/declare 栈（写入侧）。
+ * @returns {void}
+ */
+function adaMarkPrivate(stack) {
+  for (let j = stack.length - 1; j >= 0; j--) {
+    if (stack[j].kind === 'unit') { stack[j].private = true; break }
+  }
+}
+
+/**
+ * 处理 `end` 行：record/if/loop/case/select/block 只调记录深度不关闭单元；
+ * 裸 `end;` 关闭最近的匿名 declare 块；命名 end 关闭单元并回填 endLine。
+ * @param {string} line - 屏蔽后的当前行（已 trim）。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {Array<object>} stack - 单元/declare 栈（写入侧）。
+ * @param {Array<object>} symbols - 符号数组（endLine 回填补丁）。
+ * @param {number} recordDepth - 当前 record 嵌套深度。
+ * @returns {number} 更新后的 recordDepth。
+ */
+function adaCloseUnit(line, i, stack, symbols, recordDepth) {
+  if (/^end\s+record\b/i.test(line)) recordDepth = Math.max(0, recordDepth - 1)
+  if (/^end\s+(if|loop|case|record|select|block)\b/i.test(line)) return recordDepth
+  // 裸 `end;` 关闭的是最近的匿名 declare 块（若有），不关闭外层单元
+  const named = /^end\s+[A-Za-z]/i.test(line)
+  const top = stack[stack.length - 1]
+  if (!named && top && top.kind === 'declare') {
+    stack.pop()
+    return recordDepth
+  }
+  // 命名 end 属于单元；防御性清掉其上方残留的 declare
+  while (stack.length > 0 && stack[stack.length - 1].kind === 'declare') stack.pop()
+  const frame = stack.pop()
+  if (frame && frame.kind === 'unit' && typeof frame.symbolIndex === 'number') {
+    symbols[frame.symbolIndex].endLine = i + 1
+  }
+  return recordDepth
+}
+
+/**
+ * 登记 `package` 单元（包体与重命名不登记；包规格作为 class 符号入栈）。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图。
+ * @param {number} i - 当前行下标。
+ * @param {Array<object>} stack - 单元栈（写入侧）。
+ * @param {Array<object>} symbols - 符号数组（写入侧）。
+ * @returns {boolean} 命中 package 声明返回 true。
+ */
+function adaPushPackage(line, masked, i, stack, symbols) {
+  const pkg = /^package\s+(body\s+)?([A-Za-z][\w.]*)\b/i.exec(line)
+  if (!pkg) return false
+  const headerEnd = adaHeaderEnd(masked, i)
+  const header = masked.slice(i, headerEnd + 1).join(' ')
+  const isBody = Boolean(pkg[1]) || /\bis\b/i.test(header)
+  if (!isBody || /\brenames\b/i.test(header)) return true
+  const parent = adaEnclosingUnit(stack)
+  symbols.push({
+    name: pkg[2],
+    kind: 'class',
+    line: i + 1,
+    endLine: headerEnd + 1,
+    exported: adaExported(stack),
+    ...(parent ? { parent } : {}),
+  })
+  stack.push({ kind: 'unit', unitType: 'package', name: pkg[2], symbolIndex: symbols.length - 1 })
+  return true
+}
+
+/**
+ * 登记子程序（procedure/function）：表达式函数 `is (…)`、独立体
+ * `is separate` 与 `renames` 无 end 不入栈；单行 body 声明与 end 同行。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图。
+ * @param {number} i - 当前行下标。
+ * @param {Array<object>} stack - 单元栈（写入侧）。
+ * @param {Array<object>} symbols - 符号数组（写入侧）。
+ * @returns {boolean} 命中子程序声明返回 true。
+ */
+function adaPushSubprogram(line, masked, i, stack, symbols) {
+  const sub = /^(?:overriding\s+|not\s+overriding\s+)?(procedure|function)\s+([A-Za-z]\w*)\b/i.exec(line)
+  if (!sub) return false
+  const headerEnd = adaHeaderEnd(masked, i)
+  const headLine = masked[headerEnd]
+  const header = masked.slice(i, headerEnd + 1).join(' ')
+  const parent = adaEnclosingUnit(stack)
+  const exported = adaExported(stack)
+  // 表达式函数 `is (…)`、独立体 `is separate` 与 `renames` 没有 end
+  const bodyLike = /\bis\b/i.test(headLine)
+    && !/\bis\s*(\(|separate\b)/i.test(headLine)
+    && !/\brenames\b/i.test(header)
+  if (bodyLike && /\bend\b/i.test(headLine)) {
+    // 单行 body：声明与 end 同一行，无需入栈
+    symbols.push({
+      name: sub[2], kind: 'function', line: i + 1, endLine: headerEnd + 1,
+      exported, ...(parent ? { parent } : {}),
+    })
+    return true
+  }
+  symbols.push({
+    name: sub[2],
+    kind: 'function',
+    line: i + 1,
+    endLine: headerEnd + 1,
+    exported,
+    ...(parent ? { parent } : {}),
+  })
+  if (bodyLike) {
+    stack.push({ kind: 'unit', unitType: 'subprogram', name: sub[2], symbolIndex: symbols.length - 1 })
+  }
+  return true
+}
+
+/**
+ * 登记 type/subtype（record 类型按 adaRecordEnd 延伸到 `end record`）。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {Array<string>} masked - 屏蔽视图。
+ * @param {number} i - 当前行下标。
+ * @param {Array<object>} stack - 单元栈。
+ * @param {Array<object>} symbols - 符号数组（写入侧）。
+ * @returns {boolean} 命中类型声明返回 true。
+ */
+function adaPushType(line, masked, i, stack, symbols) {
+  const typeMatch = /^(?:task|protected)\s+type\s+([A-Za-z]\w*)\b/i.exec(line)
+    ?? /^type\s+([A-Za-z]\w*)\b/i.exec(line)
+    ?? /^subtype\s+([A-Za-z]\w*)\b/i.exec(line)
+  if (!typeMatch) return false
+  const headerEnd = adaHeaderEnd(masked, i)
+  const header = masked.slice(i, headerEnd + 1).join(' ')
+  const isRecord = /\brecord\b/i.test(header) && !/\bnull\s+record\b/i.test(header)
+  const endIdx = isRecord ? adaRecordEnd(masked, headerEnd) : headerEnd
+  symbols.push({
+    name: typeMatch[1],
+    kind: 'type',
+    line: i + 1,
+    endLine: endIdx + 1,
+    exported: adaExported(stack),
+  })
+  return true
+}
+
+/**
+ * 登记包级对象声明（常量/变量）；子程序体与 declare 块内的局部对象、
+ * record 组件与 Ada 关键字不登记。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {number} i - 当前行下标。
+ * @param {Array<object>} stack - 单元栈。
+ * @param {Array<object>} symbols - 符号数组（写入侧）。
+ * @param {number} recordDepth - record 嵌套深度（>0 时禁用对象检测）。
+ * @returns {void}
+ */
+function adaPushObject(line, i, stack, symbols, recordDepth) {
+  const innermost = stack[stack.length - 1]
+  const packageLevel = !innermost
+    || (innermost.kind === 'unit' && innermost.unitType === 'package')
+  if (!packageLevel || recordDepth !== 0) return
+  const object = /^([A-Za-z]\w*)\s*:\s*(?:aliased\s+)?(?:constant\s+)?[A-Za-z]/.exec(line)
+  if (!object || ADA_KEYWORDS.has(object[1].toLowerCase())) return
+  symbols.push({
+    name: object[1],
+    kind: 'variable',
+    line: i + 1,
+    endLine: i + 1,
+    exported: adaExported(stack),
+  })
+}
+
 function extractAda(lines) {
   const { masked } = adaScan(lines)
   const symbols = []
@@ -5557,35 +5729,17 @@ function extractAda(lines) {
   for (let i = 0; i < masked.length; i++) {
     const line = masked[i].trim()
     if (!line) continue
-
     if (/^declare\b/i.test(line)) {
       stack.push({ kind: 'declare' })
       continue
     }
     if (/^private$/i.test(line)) {
       // 包私有部分：其后的声明仍可见于本单元，但不是公开接口
-      for (let j = stack.length - 1; j >= 0; j--) {
-        if (stack[j].kind === 'unit') { stack[j].private = true; break }
-      }
+      adaMarkPrivate(stack)
       continue
     }
     if (/^end\b/i.test(line)) {
-      // 内层控制结构（if/loop/case/record/select/block）不关闭单元
-      if (/^end\s+record\b/i.test(line)) recordDepth = Math.max(0, recordDepth - 1)
-      if (/^end\s+(if|loop|case|record|select|block)\b/i.test(line)) continue
-      // 裸 `end;` 关闭的是最近的匿名 declare 块（若有），不关闭外层单元
-      const named = /^end\s+[A-Za-z]/i.test(line)
-      const top = stack[stack.length - 1]
-      if (!named && top && top.kind === 'declare') {
-        stack.pop()
-        continue
-      }
-      // 命名 end 属于单元；防御性清掉其上方残留的 declare
-      while (stack.length > 0 && stack[stack.length - 1].kind === 'declare') stack.pop()
-      const frame = stack.pop()
-      if (frame && frame.kind === 'unit' && typeof frame.symbolIndex === 'number') {
-        symbols[frame.symbolIndex].endLine = i + 1
-      }
+      recordDepth = adaCloseUnit(line, i, stack, symbols, recordDepth)
       continue
     }
     if (/^generic\b/i.test(line)) {
@@ -5593,97 +5747,18 @@ function extractAda(lines) {
       continue
     }
     if (/\brecord\b/i.test(line) && !/\bnull\s+record\b/i.test(line)) recordDepth++
-
-    const pkg = /^package\s+(body\s+)?([A-Za-z][\w.]*)\b/i.exec(line)
-    if (pkg) {
-      const headerEnd = adaHeaderEnd(masked, i)
-      const header = masked.slice(i, headerEnd + 1).join(' ')
-      const isBody = Boolean(pkg[1]) || /\bis\b/i.test(header)
+    if (adaPushPackage(line, masked, i, stack, symbols)) {
       genericPending = false
-      if (!isBody || /\brenames\b/i.test(header)) continue
-      const parent = adaEnclosingUnit(stack)
-      symbols.push({
-        name: pkg[2],
-        kind: 'class',
-        line: i + 1,
-        endLine: headerEnd + 1,
-        exported: !stack.some(frame => frame.kind === 'unit' && frame.private === true),
-        ...(parent ? { parent } : {}),
-      })
-      stack.push({ kind: 'unit', unitType: 'package', name: pkg[2], symbolIndex: symbols.length - 1 })
       continue
     }
-
-    const sub = /^(?:overriding\s+|not\s+overriding\s+)?(procedure|function)\s+([A-Za-z]\w*)\b/i.exec(line)
-    if (sub) {
-      const headerEnd = adaHeaderEnd(masked, i)
-      const headLine = masked[headerEnd]
-      const header = masked.slice(i, headerEnd + 1).join(' ')
-      const parent = adaEnclosingUnit(stack)
-      const exported = !stack.some(frame => frame.kind === 'unit' && frame.private === true)
-      // 表达式函数 `is (…)`、独立体 `is separate` 与 `renames` 没有 end
-      const bodyLike = /\bis\b/i.test(headLine)
-        && !/\bis\s*(\(|separate\b)/i.test(headLine)
-        && !/\brenames\b/i.test(header)
+    if (adaPushSubprogram(line, masked, i, stack, symbols)) {
       genericPending = false
-      if (bodyLike && /\bend\b/i.test(headLine)) {
-        // 单行 body：声明与 end 同一行，无需入栈
-        symbols.push({
-          name: sub[2], kind: 'function', line: i + 1, endLine: headerEnd + 1,
-          exported, ...(parent ? { parent } : {}),
-        })
-        continue
-      }
-      symbols.push({
-        name: sub[2],
-        kind: 'function',
-        line: i + 1,
-        endLine: headerEnd + 1,
-        exported,
-        ...(parent ? { parent } : {}),
-      })
-      if (bodyLike) {
-        stack.push({ kind: 'unit', unitType: 'subprogram', name: sub[2], symbolIndex: symbols.length - 1 })
-      }
       continue
     }
-
     if (genericPending) continue
-
-    const typeMatch = /^(?:task|protected)\s+type\s+([A-Za-z]\w*)\b/i.exec(line)
-      ?? /^type\s+([A-Za-z]\w*)\b/i.exec(line)
-      ?? /^subtype\s+([A-Za-z]\w*)\b/i.exec(line)
-    if (typeMatch) {
-      const headerEnd = adaHeaderEnd(masked, i)
-      const header = masked.slice(i, headerEnd + 1).join(' ')
-      const isRecord = /\brecord\b/i.test(header) && !/\bnull\s+record\b/i.test(header)
-      const endIdx = isRecord ? adaRecordEnd(masked, headerEnd) : headerEnd
-      symbols.push({
-        name: typeMatch[1],
-        kind: 'type',
-        line: i + 1,
-        endLine: endIdx + 1,
-        exported: !stack.some(frame => frame.kind === 'unit' && frame.private === true),
-      })
-      continue
-    }
-
+    if (adaPushType(line, masked, i, stack, symbols)) continue
     // 包级对象声明（常量/变量）；子程序体与 declare 块内的局部对象不登记
-    const innermost = stack[stack.length - 1]
-    const packageLevel = !innermost
-      || (innermost.kind === 'unit' && innermost.unitType === 'package')
-    if (packageLevel && recordDepth === 0) {
-      const object = /^([A-Za-z]\w*)\s*:\s*(?:aliased\s+)?(?:constant\s+)?[A-Za-z]/.exec(line)
-      if (object && !ADA_KEYWORDS.has(object[1].toLowerCase())) {
-        symbols.push({
-          name: object[1],
-          kind: 'variable',
-          line: i + 1,
-          endLine: i + 1,
-          exported: !stack.some(frame => frame.kind === 'unit' && frame.private === true),
-        })
-      }
-    }
+    adaPushObject(line, i, stack, symbols, recordDepth)
   }
   // 未闭合单元（截断/异常语法）保守延伸到文件尾
   for (const frame of stack) {

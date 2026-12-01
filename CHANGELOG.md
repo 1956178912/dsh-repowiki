@@ -5,6 +5,26 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.342.0] - 2026-12-01
+
+### Changed
+
+- **extractAda decomposition (pure refactor)**: the Ada symbol extractor
+  (46 estimated complexity) is regrouped around module-scope per-construct
+  handlers — `adaExported` (private-unit-frame visibility check shared by
+  four call sites), `adaMarkPrivate`, `adaCloseUnit` (`end` line: inner
+  control structures only adjust record depth, bare `end;` closes the
+  nearest anonymous declare block, named `end` closes the unit and
+  back-fills endLine) and `adaPushPackage` / `adaPushSubprogram` /
+  `adaPushType` / `adaPushObject` (each returning whether the construct
+  matched, with the loop's `genericPending` reset preserved). Since neither
+  real corpus contains Ada, equivalence is proven by a dedicated Ada corpus
+  A/B: a synthetic corpus covering package spec+body, expression functions,
+  single-line bodies, anonymous declare blocks, task types, records and
+  private parts produces a **byte-identical complete index**; the two main
+  corpora (AITester, skillspector) also stay byte-identical; all 1043
+  tests pass. Complexity burden 1129 → 1098, max 48 unchanged.
+
 ## [0.341.0] - 2026-12-01
 
 ### Changed
