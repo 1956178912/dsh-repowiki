@@ -1,0 +1,6 @@
+# 统一文本文件换行：所有平台一律按 LF 检出。
+# 背景：GitHub Actions windows-latest 默认 autocrlf 会把语料/文档以 CRLF
+# 检出，与 macOS/Linux 形成平台差异，并曾触发 client.js Markdown 渲染器
+# 的 CRLF 死循环（`# 标题\r` 无法匹配任何块级分支，兜底不推进行号）。
+# text=auto 由 git 判定二进制；显式 eol=lf 保证检出确定。
+* text=auto eol=lf
