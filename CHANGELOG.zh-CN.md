@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.331.0] - 2026-12-01
+
+- **verifyLocale 分解（纯重构）**：Wiki 门禁的单 locale 校验器（67）重组
+  为提取 helper——`computeWikiStaleness`（卡片/图/记忆指纹比对，与
+  generate 增量短路同口径）、`duplicateManifestEntries`、
+  `validateManifestPaths`、`collectLinkDiagnostics`（Markdown 相对链接
+  解析、越出项目根判定、有界探测）、`collectCitationDiagnostics`
+  （引用存在性/越界/漂移/覆盖率；issue/warning 记录器注入，保持严格
+  模式的严重性规则与问题码发射顺序）。等价性经全量 A/B：构造覆盖缺失
+  页/重复 slug/孤儿/非法路径/失败页/引用的 wiki 语料，在 default /
+  strict / require-assets / zh / en 五种模式下结果**逐字节一致**（issues、
+  warnings、结构化 problems 全比对），1043 测试全绿。负担 1554→1505。
+
 ## [0.330.0] - 2026-12-01
 
 - **repowikiImpactTool 分解（纯重构）**：影响面工具的 execute（47）与

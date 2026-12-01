@@ -484,6 +484,204 @@ async function readWikiPages(root, locale) {
 }
 
 /**
+ * 计算清单的陈旧状态（卡片/图/记忆指纹比对）并记录对应问题项；
+ * 与 generate 的增量短路同口径，避免"生成认为要重跑、verify 认为新鲜"。
+ * @param {object} opts - { manifest, cards, memories, index, strict, addIssue, addWarning }。
+ * @returns {{stale:boolean|null, staleReasons:string[], missingDigests:string[]}} 陈旧状态。
+ */
+function computeWikiStaleness({ manifest, cards, memories, index, strict, addIssue, addWarning }) {
+  const cardStale = typeof manifest.inputDigest === 'string' && manifest.inputDigest
+    ? cardsDigest(cards) !== manifest.inputDigest
+    : null
+  // 结构陈旧：文件集合/依赖边变化（配置解析驱动的边变化也会命中）。
+  // 旧清单无 graphDigest 时跳过，避免升级即失败；下次生成会写入。
+  const graphStale = typeof manifest.graphDigest === 'string' && manifest.graphDigest
+    ? digestText(wikiGraphText(index), 16) !== manifest.graphDigest
+    : null
+  const memoryStale = typeof manifest.memoryDigest === 'string' && manifest.memoryDigest
+    ? memoriesDigest(memories) !== manifest.memoryDigest
+    : null
+  const staleReasons = []
+  if (cardStale === true) {
+    staleReasons.push('cards')
+    addIssue('wiki/stale-cards', 'wiki is stale: cards changed since generation (run repowiki-generate)')
+  }
+  if (graphStale === true) {
+    staleReasons.push('graph')
+    addIssue('wiki/stale-graph', 'wiki is stale: the indexed file set or dependency graph changed since generation (run repowiki-generate)')
+  }
+  if (memoryStale === true) {
+    staleReasons.push('memory')
+    addIssue('wiki/stale-memory', 'wiki is stale: accepted memory changed since generation (run repowiki-generate)')
+  }
+  const stale = staleReasons.length > 0
+    ? true
+    : cardStale === null && memoryStale === null && graphStale === null ? null : false
+  const missingDigests = []
+  if (cardStale === null) missingDigests.push('inputDigest')
+  if (memoryStale === null) missingDigests.push('memoryDigest')
+  if (missingDigests.length > 0) {
+    const message = `manifest has no ${missingDigests.join('/')}; stale check skipped`
+    if (strict) addIssue('manifest/missing-digests', message)
+    else addWarning('manifest/missing-digests', message)
+  }
+  return { stale, staleReasons, missingDigests }
+}
+
+/**
+ * 计算清单里的重复条目（slug 与路径）。
+ * @param {Array<{slug?:string, path?:string}>} pages - 清单页面条目。
+ * @returns {{duplicateSlugs:string[], duplicatePaths:string[]}} 重复项（去重）。
+ */
+function duplicateManifestEntries(pages) {
+  const rawManifestSlugs = pages
+    .map(page => (typeof page?.slug === 'string' ? page.slug : ''))
+    .filter(Boolean)
+  const duplicateSlugs = [...new Set(
+    rawManifestSlugs.filter((slug, index) => rawManifestSlugs.indexOf(slug) !== index),
+  )]
+  const rawManifestPaths = pages
+    .map(page => (typeof page?.path === 'string' ? page.path.replace(/\\/g, '/') : ''))
+    .filter(Boolean)
+  const duplicatePaths = [...new Set(
+    rawManifestPaths.filter((rel, index) => rawManifestPaths.indexOf(rel) !== index),
+  )]
+  return { duplicateSlugs, duplicatePaths }
+}
+
+/**
+ * 校验清单页路径：非法（绝对/上跳/跨 locale/非 .md）与"路径与磁盘文件位置不符"。
+ * @param {Array<{slug?:string, path?:string}>} pages - 清单页面条目。
+ * @param {string} locale - 语言目录名。
+ * @param {Map<string, {rel:string}>} diskPages - slug → 磁盘页。
+ * @returns {{invalidPagePaths:string[], pagePathMismatches:string[]}} 问题项。
+ */
+function validateManifestPaths(pages, locale, diskPages) {
+  const invalidPagePaths = []
+  const pagePathMismatches = []
+  for (const page of pages) {
+    const slug = typeof page?.slug === 'string' ? page.slug : ''
+    const rel = typeof page?.path === 'string' ? page.path.replace(/\\/g, '/') : ''
+    if (!slug || !rel) continue
+    if (rel.startsWith('/') || rel.split('/').includes('..')
+      || !rel.startsWith(`${WIKI_DIR}/${locale}/`) || !rel.endsWith('.md')) {
+      invalidPagePaths.push(`${slug} → ${rel}`)
+      continue
+    }
+    const disk = diskPages.get(slug)
+    if (disk && disk.rel !== rel) pagePathMismatches.push(`${slug} → ${rel} (file: ${disk.rel})`)
+  }
+  return { invalidPagePaths, pagePathMismatches }
+}
+
+/**
+ * 收集页面内部链接诊断：链接按 Markdown 语义相对页面所在目录解析，只拒绝
+ * 越出**项目根**的目标（页面位于 `.dsh-repowiki/wiki/<locale>/`，
+ * `../../../src/x.ts` 是合法项目内链接）；源码/文档链接与 `.md` 页面链接
+ * 同样做存在性校验；探测有上限，未验证链接不冒充缺失。
+ * @param {string} root - 项目根。
+ * @param {Map<string, {rel:string, text:string}>} diskPages - slug → 磁盘页。
+ * @param {boolean} strict - 严格模式（上限提示升级为失败项）。
+ * @param {(code:string, message:string)=>void} addIssue - 失败项记录器。
+ * @param {(code:string, message:string)=>void} addWarning - 警告项记录器。
+ * @returns {Promise<{brokenLinks:string[], unsafeLinks:string[], linkCapped:boolean}>} 链接诊断。
+ */
+async function collectLinkDiagnostics(root, diskPages, strict, addIssue, addWarning) {
+  const brokenLinks = []
+  const unsafeLinks = []
+  const seenLinks = new Set()
+  const rootDir = path.resolve(root)
+  let linkProbes = 0
+  let linkCapped = false
+  for (const [slug, page] of diskPages) {
+    const pageDir = path.dirname(path.join(rootDir, ASSET_DIR, page.rel))
+    for (const rawTarget of extractRelativeLinks(page.text)) {
+      let target = rawTarget
+      try {
+        target = decodeURIComponent(rawTarget)
+      } catch {
+        // 非法转义保留原值，存在性探测会自然失败
+      }
+      const resolved = path.resolve(pageDir, target)
+      if (seenLinks.has(resolved)) continue
+      seenLinks.add(resolved)
+      const rel = path.relative(rootDir, resolved)
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        unsafeLinks.push(`${slug} → ${rawTarget}`)
+        continue
+      }
+      const display = rel.split(path.sep).join('/') || '.'
+      if (linkProbes >= MAX_LINK_PROBES) {
+        linkCapped = true
+        break
+      }
+      linkProbes++
+      if (!(await pathExists(resolved))) {
+        brokenLinks.push(`${slug} → ${display}`)
+      }
+    }
+    if (linkCapped) break
+  }
+  if (unsafeLinks.length > 0) {
+    addIssue('wiki/unsafe-link', `${unsafeLinks.length} link(s) escape the project root: ${unsafeLinks.slice(0, 3).join(', ')}`)
+  }
+  if (brokenLinks.length > 0) {
+    addIssue('wiki/broken-link', `${brokenLinks.length} relative link(s) point to missing files: ${brokenLinks.slice(0, 3).join(', ')}`)
+  }
+  if (linkCapped) {
+    const message = `relative link existence check stopped after ${MAX_LINK_PROBES} probes; unverified links are not reported as broken`
+    if (strict) addIssue('wiki/link-probe-capped', message)
+    else addWarning('wiki/link-probe-capped', message)
+  }
+  return { brokenLinks, unsafeLinks, linkCapped }
+}
+
+/**
+ * 收集引用诊断：清单 sources 的存在性（索引文件 + 磁盘探测，与 status
+ * 同口径）、行号越界、内容漂移与指纹覆盖率。
+ * @param {object} opts - { root, manifest, index, strict, addIssue, addWarning }。
+ * @returns {Promise<object>} { broken, ranges, drift, coverage, coveragePages }。
+ */
+async function collectCitationDiagnostics({ root, manifest, index, strict, addIssue, addWarning }) {
+  const { known, capped } = await resolveKnown(root, manifest, index.files)
+  const broken = findBrokenWikiCitations(manifest, known)
+  const ranges = findCitationRangeIssues(manifest, lineCounts(index.files), known)
+  const drift = await checkCitationDrift(manifest, async (rel) => {
+    try {
+      return await readFile(path.join(root, rel), 'utf8')
+    } catch {
+      return null
+    }
+  })
+  const coverage = summarizeCitationCoverage(manifest)
+  const coveragePages = citationCoveragePages(manifest)
+  if (broken.total > 0) addIssue('citation/missing', `${broken.total} missing citation path(s)`)
+  if (ranges.total > 0) addIssue('citation/range', `${ranges.total} citation line range(s) out of bounds`)
+  if (ranges.unchecked > 0) {
+    const message = `${ranges.unchecked} citation line range(s) could not be verified`
+    if (strict) addIssue('citation/range-unchecked', message)
+    else addWarning('citation/range-unchecked', message)
+  }
+  if (drift && drift.total > 0) addIssue('citation/drift', `${drift.total} citation(s) changed since generation`)
+  if (capped) {
+    const message = `citation existence check stopped after ${MAX_FS_PROBES} probes; unverified paths are not reported as broken`
+    if (strict) addIssue('citation/probe-capped', message)
+    else addWarning('citation/probe-capped', message)
+  }
+  if (coverage && coverage.untracked > 0) {
+    const message = `${coverage.untracked} citation(s) have no content digest`
+    if (strict) addIssue('citation/untracked', message)
+    else addWarning('citation/untracked', message)
+  }
+  if (drift && drift.unchecked > 0) {
+    const message = `${drift.unchecked} citation(s) could not be verified`
+    if (strict) addIssue('citation/unchecked', message)
+    else addWarning('citation/unchecked', message)
+  }
+  return { broken, ranges, drift, coverage, coveragePages }
+}
+
+/**
  * 校验单个 locale。
  * @param {string} root - 项目根。
  * @param {string} locale - 语言目录名。
@@ -554,59 +752,14 @@ async function verifyLocale(root, locale, index, strict, requireAssets) {
   // 输入变了；即使引用路径都有效，内容也可能过期。generate 的增量短路同时
   // 比较两者，门禁必须同口径，避免"生成认为要重跑、verify 认为新鲜"。
   const cards = await readCards(root, locale)
-  const cardStale = typeof manifest.inputDigest === 'string' && manifest.inputDigest
-    ? cardsDigest(cards) !== manifest.inputDigest
-    : null
-  // 结构陈旧：文件集合/依赖边变化（配置解析驱动的边变化也会命中）。
-  // 旧清单无 graphDigest 时跳过，避免升级即失败；下次生成会写入。
-  const graphStale = typeof manifest.graphDigest === 'string' && manifest.graphDigest
-    ? digestText(wikiGraphText(index), 16) !== manifest.graphDigest
-    : null
   const memories = await readMemories(root, locale)
-  const memoryStale = typeof manifest.memoryDigest === 'string' && manifest.memoryDigest
-    ? memoriesDigest(memories) !== manifest.memoryDigest
-    : null
-  const staleReasons = []
-  if (cardStale === true) {
-    staleReasons.push('cards')
-    addIssue('wiki/stale-cards', 'wiki is stale: cards changed since generation (run repowiki-generate)')
-  }
-  if (graphStale === true) {
-    staleReasons.push('graph')
-    addIssue('wiki/stale-graph', 'wiki is stale: the indexed file set or dependency graph changed since generation (run repowiki-generate)')
-  }
-  if (memoryStale === true) {
-    staleReasons.push('memory')
-    addIssue('wiki/stale-memory', 'wiki is stale: accepted memory changed since generation (run repowiki-generate)')
-  }
-  const stale = staleReasons.length > 0
-    ? true
-    : cardStale === null && memoryStale === null && graphStale === null ? null : false
-  const missingDigests = []
-  if (cardStale === null) missingDigests.push('inputDigest')
-  if (memoryStale === null) missingDigests.push('memoryDigest')
-  if (missingDigests.length > 0) {
-    const message = `manifest has no ${missingDigests.join('/')}; stale check skipped`
-    if (strict) addIssue('manifest/missing-digests', message)
-    else addWarning('manifest/missing-digests', message)
-  }
+  const { stale, staleReasons } = computeWikiStaleness({ manifest, cards, memories, index, strict, addIssue, addWarning })
+
   // 页面完整性：generate 的短路要求清单里的每个 slug 都仍在磁盘上；
   // 缺失页说明 Wiki 被部分删除或写入失败，不重新生成就会一直缺页。
   const disk = await readWikiPages(root, locale)
   const { pages: diskPages, duplicateSlugs } = disk
-  const rawManifestSlugs = manifest.pages
-    .map(page => (typeof page?.slug === 'string' ? page.slug : ''))
-    .filter(Boolean)
-  const manifestSlugs = [...new Set(rawManifestSlugs)]
-  const duplicateManifestSlugs = [...new Set(
-    rawManifestSlugs.filter((slug, index) => rawManifestSlugs.indexOf(slug) !== index),
-  )]
-  const rawManifestPaths = manifest.pages
-    .map(page => (typeof page?.path === 'string' ? page.path.replace(/\\/g, '/') : ''))
-    .filter(Boolean)
-  const duplicateManifestPaths = [...new Set(
-    rawManifestPaths.filter((rel, index) => rawManifestPaths.indexOf(rel) !== index),
-  )]
+  const { duplicateSlugs: duplicateManifestSlugs, duplicatePaths: duplicateManifestPaths } = duplicateManifestEntries(manifest.pages)
   if (duplicateManifestSlugs.length > 0 || duplicateManifestPaths.length > 0) {
     const parts = []
     if (duplicateManifestSlugs.length > 0) {
@@ -617,6 +770,10 @@ async function verifyLocale(root, locale, index, strict, requireAssets) {
     }
     addIssue('manifest/duplicate-pages', `manifest contains duplicate page entries (${parts.join('; ')})`)
   }
+  const rawManifestSlugs = manifest.pages
+    .map(page => (typeof page?.slug === 'string' ? page.slug : ''))
+    .filter(Boolean)
+  const manifestSlugs = [...new Set(rawManifestSlugs)]
   const manifestSlugSet = new Set(manifestSlugs)
   const missingPages = manifestSlugs.filter(slug => !diskPages.has(slug))
   const orphanedPages = [...diskPages.keys()].filter(slug => !manifestSlugSet.has(slug)).sort()
@@ -637,75 +794,14 @@ async function verifyLocale(root, locale, index, strict, requireAssets) {
   }
   // 清单路径与页面内部链接：generate 只写净化后的路径，但手工改清单/正文
   // 可能引入跨 locale、路径穿越或指向已删除文件/页面的死链。
-  const invalidPagePaths = []
-  const pagePathMismatches = []
-  for (const page of manifest.pages) {
-    const slug = typeof page?.slug === 'string' ? page.slug : ''
-    const rel = typeof page?.path === 'string' ? page.path.replace(/\\/g, '/') : ''
-    if (!slug || !rel) continue
-    if (rel.startsWith('/') || rel.split('/').includes('..')
-      || !rel.startsWith(`${WIKI_DIR}/${locale}/`) || !rel.endsWith('.md')) {
-      invalidPagePaths.push(`${slug} → ${rel}`)
-      continue
-    }
-    const disk = diskPages.get(slug)
-    if (disk && disk.rel !== rel) pagePathMismatches.push(`${slug} → ${rel} (file: ${disk.rel})`)
-  }
+  const { invalidPagePaths, pagePathMismatches } = validateManifestPaths(manifest.pages, locale, diskPages)
   if (invalidPagePaths.length > 0) {
     addIssue('wiki/invalid-page-path', `${invalidPagePaths.length} manifest page path(s) are invalid: ${invalidPagePaths.slice(0, 3).join(', ')}`)
   }
   if (pagePathMismatches.length > 0) {
     addIssue('wiki/page-path-mismatch', `${pagePathMismatches.length} manifest page path(s) do not match the file location: ${pagePathMismatches.slice(0, 3).join(', ')}`)
   }
-  // 链接按 Markdown 语义相对页面所在目录解析，只拒绝越出**项目根**的目标
-  // （页面位于 `.dsh-repowiki/wiki/<locale>/`，`../../../src/x.ts` 是合法
-  // 项目内链接）；源码/文档链接与 `.md` 页面链接同样做存在性校验。
-  const brokenLinks = []
-  const unsafeLinks = []
-  const seenLinks = new Set()
-  const rootDir = path.resolve(root)
-  let linkProbes = 0
-  let linkCapped = false
-  for (const [slug, page] of diskPages) {
-    const pageDir = path.dirname(path.join(rootDir, ASSET_DIR, page.rel))
-    for (const rawTarget of extractRelativeLinks(page.text)) {
-      let target = rawTarget
-      try {
-        target = decodeURIComponent(rawTarget)
-      } catch {
-        // 非法转义保留原值，存在性探测会自然失败
-      }
-      const resolved = path.resolve(pageDir, target)
-      if (seenLinks.has(resolved)) continue
-      seenLinks.add(resolved)
-      const rel = path.relative(rootDir, resolved)
-      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-        unsafeLinks.push(`${slug} → ${rawTarget}`)
-        continue
-      }
-      const display = rel.split(path.sep).join('/') || '.'
-      if (linkProbes >= MAX_LINK_PROBES) {
-        linkCapped = true
-        break
-      }
-      linkProbes++
-      if (!(await pathExists(resolved))) {
-        brokenLinks.push(`${slug} → ${display}`)
-      }
-    }
-    if (linkCapped) break
-  }
-  if (unsafeLinks.length > 0) {
-    addIssue('wiki/unsafe-link', `${unsafeLinks.length} link(s) escape the project root: ${unsafeLinks.slice(0, 3).join(', ')}`)
-  }
-  if (brokenLinks.length > 0) {
-    addIssue('wiki/broken-link', `${brokenLinks.length} relative link(s) point to missing files: ${brokenLinks.slice(0, 3).join(', ')}`)
-  }
-  if (linkCapped) {
-    const message = `relative link existence check stopped after ${MAX_LINK_PROBES} probes; unverified links are not reported as broken`
-    if (strict) addIssue('wiki/link-probe-capped', message)
-    else addWarning('wiki/link-probe-capped', message)
-  }
+  const { brokenLinks, unsafeLinks, linkCapped } = await collectLinkDiagnostics(root, diskPages, strict, addIssue, addWarning)
   // 上次生成失败页：清单已按新输入指纹更新，但部分页面没写成功；
   // 不报告就会把一次不完整的生成当成新鲜 Wiki。
   const failedTotal = Number.isInteger(manifest.failedTotal)
@@ -716,41 +812,7 @@ async function verifyLocale(root, locale, index, strict, requireAssets) {
     if (strict) addIssue('wiki/generation-failed', message)
     else addWarning('wiki/generation-failed', message)
   }
-  const { known, capped } = await resolveKnown(root, manifest, index.files)
-  const broken = findBrokenWikiCitations(manifest, known)
-  const ranges = findCitationRangeIssues(manifest, lineCounts(index.files), known)
-  const drift = await checkCitationDrift(manifest, async (rel) => {
-    try {
-      return await readFile(path.join(root, rel), 'utf8')
-    } catch {
-      return null
-    }
-  })
-  const coverage = summarizeCitationCoverage(manifest)
-  const coveragePages = citationCoveragePages(manifest)
-  if (broken.total > 0) addIssue('citation/missing', `${broken.total} missing citation path(s)`)
-  if (ranges.total > 0) addIssue('citation/range', `${ranges.total} citation line range(s) out of bounds`)
-  if (ranges.unchecked > 0) {
-    const message = `${ranges.unchecked} citation line range(s) could not be verified`
-    if (strict) addIssue('citation/range-unchecked', message)
-    else addWarning('citation/range-unchecked', message)
-  }
-  if (drift && drift.total > 0) addIssue('citation/drift', `${drift.total} citation(s) changed since generation`)
-  if (capped) {
-    const message = `citation existence check stopped after ${MAX_FS_PROBES} probes; unverified paths are not reported as broken`
-    if (strict) addIssue('citation/probe-capped', message)
-    else addWarning('citation/probe-capped', message)
-  }
-  if (coverage && coverage.untracked > 0) {
-    const message = `${coverage.untracked} citation(s) have no content digest`
-    if (strict) addIssue('citation/untracked', message)
-    else addWarning('citation/untracked', message)
-  }
-  if (drift && drift.unchecked > 0) {
-    const message = `${drift.unchecked} citation(s) could not be verified`
-    if (strict) addIssue('citation/unchecked', message)
-    else addWarning('citation/unchecked', message)
-  }
+  const { broken, ranges, drift, coverage, coveragePages } = await collectCitationDiagnostics({ root, manifest, index, strict, addIssue, addWarning })
   return {
     locale,
     manifest: manifestRel,

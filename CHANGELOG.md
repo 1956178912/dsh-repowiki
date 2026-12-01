@@ -5,6 +5,25 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.331.0] - 2026-12-01
+
+### Changed
+
+- **verifyLocale decomposition (pure refactor)**: the wiki-gate's per-locale
+  verifier (67 estimated complexity) is regrouped around extracted helpers —
+  `computeWikiStaleness` (cards/graph/memory digest comparison with the
+  generate short-circuit contract), `duplicateManifestEntries`,
+  `validateManifestPaths`, `collectLinkDiagnostics` (Markdown-relative link
+  resolution, project-root escape, bounded probes) and
+  `collectCitationDiagnostics` (citation existence/range/drift/coverage with
+  issue/warning recorders injected, preserving the strict-mode severity rules
+  and the exact problem-code emission order). Equivalence is proven by full
+  A/B differential: a wiki corpus exercising missing pages, duplicate slugs,
+  orphans, invalid paths, failed pages and citations is verified under five
+  modes (default / strict / require-assets / zh / en) with **byte-identical
+  results** (issues, warnings and structured problems all compared); all 1043
+  tests pass. Complexity burden 1554 → 1505.
+
 ## [0.330.0] - 2026-12-01
 
 ### Changed
