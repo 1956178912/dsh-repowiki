@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.345.0] - 2026-12-01
+
+- **repowikiContextTool execute 分解（纯重构）**：上下文工具的 execute
+  （复杂度 44）按证据管线重组为八个提取 helper——`collectAnchorUsages`
+  （符号锚点词法使用点）、`rankKnowledgeDocs`（卡片/Wiki/已采信记忆排序）、
+  `applyRepoMapFallback`（无锚点命中才用静态 PageRank 兜底）、
+  `readContextSnippets`（逐文件源码读取与不可读披露）、
+  `collectContextRelations`（前 5 文件 import/依赖、循环组、fan-in 枢纽）、
+  `renderContextRelationLines`、`collectContextWarnings`（锚点/语言/回退/
+  使用量上限披露）、`renderContextFileLines`；execute 保留装配、参数钳制、
+  pack 组装与结果形状。等价性经结果级 A/B：AITester 上五种参数组合
+  （纯查询、路径锚点、符号锚点+usages、未命中、空查询早返）与 HEAD
+  **逐字节一致**；1043 测试全绿。负担 1036→978、high 144→142、
+  max 48 不变。
+
 ## [0.344.0] - 2026-12-01
 
 - **computeSymbolImpact 分解（纯重构）**：符号级影响面计算（复杂度 45）

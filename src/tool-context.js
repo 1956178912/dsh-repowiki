@@ -54,6 +54,196 @@ function boundedInt(value, fallback, min, max) {
  * @param {PluginContext} ctx - 插件上下文。
  * @returns {object} ToolDefinition。
  */
+/** 符号锚点的词法使用点（可选）：与 repowiki-cards usages=true 共用收集器。
+ * @param {{usages?:boolean}} args - 工具参数（usages 开关）。
+ * @param {{resolved:Array<{path:string, name:string, line?:number}>,
+ *   unmatched:string[], ambiguous:Array<{query:string, candidates:string[]}>}} symbolResolution - resolveSymbolAnchors 结果。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @param {import('./context.js').ContextIndex} index - 索引。
+ * @returns {Promise<{entries:Array<{path:string, symbol:string, importers:Array,
+ *   usages:Array<{path:string, line:number, text:string}>, filesScanned:number,
+ *   unreadable:string[], truncated:boolean}>,
+ *   skipped:number, skippedFiles:number, truncated:boolean} | null>} 使用点结果；未启用时 null。
+ */
+async function collectAnchorUsages(args, symbolResolution, fs, root, index) {
+  if (args.usages !== true || symbolResolution.resolved.length === 0) return null
+  /** @type {Map<string, Array<{name:string, line?:number}>>} */
+  const byPath = new Map()
+  for (const item of symbolResolution.resolved) {
+    const list = byPath.get(item.path) ?? []
+    list.push({ name: item.name, ...(Number.isInteger(item.line) ? { line: item.line } : {}) })
+    byPath.set(item.path, list)
+  }
+  return collectSymbolUsages(
+    fs, root, index.edges ?? [],
+    [...byPath.entries()].map(([path, symbols]) => ({ path, symbols })),
+    index.files ?? [],
+  )
+}
+
+/** 知识文档（卡片/Wiki/已采信记忆）按查询排序，取前 12 条。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @param {string} locale - 内容语言。
+ * @param {string} query - 任务查询。
+ * @returns {Promise<Array<{type:string, path:string, title:string, snippet:string, score:number}>>} 排序后的文档数组。
+ */
+async function rankKnowledgeDocs(fs, root, locale, query) {
+  const [cardDocs, wikiDocs, memoryEntries] = await Promise.all([
+    readCardDocuments(fs, root, locale),
+    readWikiDocuments(fs, root, locale),
+    listMemory(fs, root, locale, 'accepted', true),
+  ])
+  const acceptedMemories = /** @type {Array<{slug:string, path?:string, title:string, tags:string[], body?:string}>} */ (memoryEntries)
+  const docs = [
+    ...cardDocs.map(doc => ({ ...doc, type: 'card' })),
+    ...wikiDocs.map(doc => ({ ...doc, type: 'wiki' })),
+    ...acceptedMemories.map(entry => ({
+      id: `memory:${entry.slug}`, type: 'memory', path: entry.path ?? '',
+      title: entry.title, tags: entry.tags, body: entry.body ?? '',
+    })),
+  ]
+  const rankedDocs = /** @type {Array<{type:string, path:string, title:string, snippet:string, score:number}>} */ (rankDocuments(docs, query, { limit: 12 }).results)
+  return rankedDocs.map(doc => ({
+    type: doc.type, path: doc.path, title: doc.title, snippet: doc.snippet, score: doc.score,
+  }))
+}
+
+/** 无任何词法/文档命中且调用方没有给锚点时，用静态 import 图的 PageRank
+ * 给出仓库起点：这不是任务相关性，并显式标注 fallback。给了锚点却全部
+ * 未命中时不做兜底，避免掩盖"锚点写错/歧义"的真实信号。
+ * @param {{files:Array<{path:string, score:number, symbols:Array<{name:string, kind?:string, line?:number, endLine?:number}>}>,
+ *   unmatched:string[], ambiguous:Array<object>}} ranked - rankContextFiles 结果。
+ * @param {boolean} hasAnchors - 调用方是否给了路径/符号锚点。
+ * @param {import('./context.js').ContextIndex} index - 索引。
+ * @param {number} limit - 结果上限（repo-map 至多取 5）。
+ * @returns {{selectedFiles:Array<{path:string, score:number, symbols:Array<{name:string, kind?:string, line?:number, endLine?:number}>}>, fallback:string}} 选中文件与回退标记。
+ */
+function applyRepoMapFallback(ranked, hasAnchors, index, limit) {
+  let fallback = ''
+  let selectedFiles = ranked.files
+  if (ranked.files.length === 0 && !hasAnchors && (index.edges ?? []).length > 0) {
+    const core = computeFileRank(index.edges, { limit: Math.min(5, limit) }).entries
+    if (core.length > 0) {
+      fallback = 'repo-map'
+      selectedFiles = core.map(entry => ({ path: entry.path, score: 0, symbols: [] }))
+    }
+  }
+  return { selectedFiles, fallback }
+}
+
+/** 读取选中文件源码并切证据片段；单文件不可读显式披露证据缺口。
+ * @param {Array<{path:string}>} selectedFiles - 选中文件。
+ * @param {Map<string, import('./context.js').ContextFile>} byPath - path → 索引文件条目。
+ * @param {Array<string>} terms - 高亮词元。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @returns {Promise<{snippets:Array<{path:string, line:number, endLine:number, text:string}>, sourceWarnings:string[]}>}。
+ */
+async function readContextSnippets(selectedFiles, byPath, terms, fs, root) {
+  const snippets = []
+  const sourceWarnings = []
+  for (const selected of selectedFiles) {
+    const file = byPath.get(selected.path)
+    if (!file) continue
+    try {
+      const source = await fs.readText(await fs.resolve(selected.path, { cwd: root }))
+      for (const snippet of buildContextSnippets(source, file, terms)) {
+        snippets.push({ path: selected.path, ...snippet })
+      }
+    } catch {
+      // 单文件不可读：保留索引/文档证据，同时显式披露证据缺口。
+      sourceWarnings.push(`Source unreadable: ${selected.path}`)
+    }
+  }
+  return { snippets, sourceWarnings }
+}
+
+/** 选中文件的静态关系：前 5 个的 import/依赖方、相关循环组与 fan-in 枢纽。
+ * @param {import('./context.js').ContextIndex} index - 索引。
+ * @param {string[]} selectedPaths - 选中文件路径。
+ * @returns {{relations:Array<{path:string, imports:Array, dependents:Array}>, cycles:Array, hubs:Array}}。
+ */
+function collectContextRelations(index, selectedPaths) {
+  const relations = selectedPaths.slice(0, 5).map(path => ({
+    path,
+    imports: importsFor(index.edges ?? [], [{ path }], 5, 1).imports,
+    dependents: dependentsFor(index.edges ?? [], [{ path }], 5, 1).dependents,
+  }))
+  const cycles = cyclesForChanged(index.edges ?? [], selectedPaths, { limit: 3, filesPerCycle: 12 }).cycles
+  const hubs = hubsForChanged(index.edges ?? [], selectedPaths, 5)
+  return { relations, cycles, hubs }
+}
+
+/** 渲染静态关系行（import/依赖/fan-in/循环/使用点证据）。
+ * @param {Array<{path:string, imports:Array<{path:string}>, dependents:Array<{path:string}>}>} relations - 静态关系。
+ * @param {Array<{path:string, dependents:number}>} hubs - fan-in 枢纽。
+ * @param {Array<{size:number, sample:string[], files:string[]}>} cycles - 循环组。
+ * @param {{entries:Array<{symbol:string, path:string, usages:Array<{path:string, line:number, text:string}>,
+ *   filesScanned:number, unreadable:string[]}>} | null} usageResult - 使用点结果（可选）。
+ * @returns {string[]} 关系行数组。
+ */
+function renderContextRelationLines(relations, hubs, cycles, usageResult) {
+  const relationLines = []
+  for (const relation of relations) {
+    if (relation.imports.length > 0) relationLines.push(`${relation.path} imports ${relation.imports.map(item => item.path).join(', ')}`)
+    if (relation.dependents.length > 0) relationLines.push(`${relation.path} is imported by ${relation.dependents.map(item => item.path).join(', ')}`)
+  }
+  for (const hub of hubs) relationLines.push(`fan-in ${hub.path}: ${hub.dependents} direct importer(s)`)
+  for (const cycle of cycles) relationLines.push(`cycle (${cycle.size} files): ${cycle.sample.length > 0 ? cycle.sample.join(' → ') : cycle.files.join(' ↔ ')}`)
+  for (const entry of usageResult?.entries ?? []) {
+    relationLines.push(`usage ${entry.symbol} in ${entry.path}: ${entry.usages.length} site(s) in ${entry.filesScanned} file(s)`)
+    for (const site of entry.usages.slice(0, 2)) {
+      relationLines.push(`${entry.symbol} used at ${site.path}:${site.line}: ${site.text}`)
+    }
+    if (entry.unreadable.length > 0) {
+      relationLines.push(`usage unknown for ${entry.symbol}: ${entry.unreadable.join(', ')}`)
+    }
+  }
+  return relationLines
+}
+
+/** 汇总警告行：源码不可读、未匹配/歧义锚点、语言回退、无文档、
+ * repo-map 回退说明与使用点扫描的截断披露。
+ * @param {{sourceWarnings:string[],
+ *   ranked:{unmatched:string[], ambiguous:Array<{query:string, candidates:string[]}>},
+ *   symbolResolution:{unmatched:string[], ambiguous:Array<{query:string, candidates:string[]}>},
+ *   localeInfo:{source:string, locale:string}, requestedLocale:string, includeDocs:boolean,
+ *   documents:Array<object>, fallback:string,
+ *   usageResult:{entries:Array, skipped:number, skippedFiles:number, truncated:boolean} | null}} opts - 各段证据与开关。
+ * @returns {string[]} 警告行数组。
+ */
+function collectContextWarnings({
+  sourceWarnings, ranked, symbolResolution, localeInfo, requestedLocale,
+  includeDocs, documents, fallback, usageResult,
+}) {
+  const warnings = [...sourceWarnings]
+  if (ranked.unmatched.length > 0) warnings.push(`Unmatched anchor paths: ${ranked.unmatched.join(', ')}`)
+  for (const item of ranked.ambiguous) warnings.push(`Ambiguous anchor ${item.query}: ${item.candidates.join(' | ')}`)
+  if (symbolResolution.unmatched.length > 0) warnings.push(`Unmatched symbol anchors: ${symbolResolution.unmatched.join(', ')}; they were not broadened to file or lexical search.`)
+  for (const item of symbolResolution.ambiguous) warnings.push(`Ambiguous symbol anchor ${item.query}: ${item.candidates.join(' | ')}`)
+  if (localeInfo.source === 'fallback') warnings.push(`Knowledge locale ${requestedLocale} has no assets; using ${localeInfo.locale}.`)
+  if (includeDocs && documents.length === 0) warnings.push('No knowledge document matched; source and static relations are still included when available.')
+  if (fallback === 'repo-map') warnings.push('Repo-map fallback: the task matched no indexed file; these files rank highest on the static import graph, not on task relevance.')
+  if (usageResult?.skipped) warnings.push(`Usage scan covered ${usageResult.entries.length} symbol(s); ${usageResult.skipped} more were skipped by the cap.`)
+  if (usageResult?.skippedFiles) warnings.push(`Usage scan skipped ${usageResult.skippedFiles} importer file(s) by the cap.`)
+  if (usageResult?.truncated) warnings.push('Usage evidence is capped at 10 sites per symbol and 100 in total.')
+  return warnings
+}
+
+/** 渲染选中文件行（前 5 个符号名 + rank/回退标注）。
+ * @param {Array<{path:string, score:number, symbols:Array<{name:string}>}>} selectedFiles - 选中文件。
+ * @param {string} fallback - 回退标记（空串表示正常排序）。
+ * @returns {string[]} 文件行数组。
+ */
+function renderContextFileLines(selectedFiles, fallback) {
+  return selectedFiles.map(file => {
+    const names = file.symbols.map(symbol => symbol.name).slice(0, 5)
+    return `- ${file.path}${names.length > 0 ? ` — ${names.join(', ')}` : ''}${fallback ? ' (repo map)' : ` (rank ${file.score})`}`
+  })
+}
+
 export function repowikiContextTool(ctx) {
   const relationSchema = {
     type: 'array',
@@ -268,22 +458,7 @@ export function repowikiContextTool(ctx) {
       // 符号锚点先解析再排序：解析失败/裸名歧义如实报告，绝不静默回退为
       // 词法搜索或扩大成整个文件。
       const symbolResolution = resolveSymbolAnchors(index, symbolInputs, root)
-      // 符号锚点的词法使用点（可选）：与 repowiki-cards usages=true 共用收集器
-      let usageResult = null
-      if (args.usages === true && symbolResolution.resolved.length > 0) {
-        /** @type {Map<string, Array<{name:string, line?:number}>>} */
-        const byPath = new Map()
-        for (const item of symbolResolution.resolved) {
-          const list = byPath.get(item.path) ?? []
-          list.push({ name: item.name, ...(Number.isInteger(item.line) ? { line: item.line } : {}) })
-          byPath.set(item.path, list)
-        }
-        usageResult = await collectSymbolUsages(
-          fs, root, index.edges ?? [],
-          [...byPath.entries()].map(([path, symbols]) => ({ path, symbols })),
-          index.files ?? [],
-        )
-      }
+      const usageResult = await collectAnchorUsages(args, symbolResolution, fs, root, index)
       const anchorPaths = symbolResolution.resolved.map(item => item.path)
       const hasAnchors = pathInputs.length > 0 || symbolInputs.length > 0
       const taskLabel = query || (symbolInputs.length > 0
@@ -295,104 +470,28 @@ export function repowikiContextTool(ctx) {
       const requestedLocale = explicitLocale ? args.locale : getLocale(ctx)
       const localeInfo = await resolveContentLocale(fs, root, requestedLocale, explicitLocale)
       const includeDocs = args.includeDocs !== false
-      let documents = []
-      if (includeDocs) {
-        const [cardDocs, wikiDocs, memoryEntries] = await Promise.all([
-          readCardDocuments(fs, root, localeInfo.locale),
-          readWikiDocuments(fs, root, localeInfo.locale),
-          listMemory(fs, root, localeInfo.locale, 'accepted', true),
-        ])
-        const acceptedMemories = /** @type {Array<{slug:string, path?:string, title:string, tags:string[], body?:string}>} */ (memoryEntries)
-        const docs = [
-          ...cardDocs.map(doc => ({ ...doc, type: 'card' })),
-          ...wikiDocs.map(doc => ({ ...doc, type: 'wiki' })),
-          ...acceptedMemories.map(entry => ({
-            id: `memory:${entry.slug}`, type: 'memory', path: entry.path ?? '',
-            title: entry.title, tags: entry.tags, body: entry.body ?? '',
-          })),
-        ]
-        const rankedDocs = /** @type {Array<{type:string, path:string, title:string, snippet:string, score:number}>} */ (rankDocuments(docs, query, { limit: 12 }).results)
-        documents = rankedDocs.map(doc => ({
-          type: doc.type, path: doc.path, title: doc.title, snippet: doc.snippet, score: doc.score,
-        }))
-      }
+      const documents = includeDocs ? await rankKnowledgeDocs(fs, root, localeInfo.locale, query) : []
       const ranked = rankContextFiles(index, {
         query, paths: [...pathInputs, ...anchorPaths], root, limit,
         documentPaths: documents.map(doc => doc.path),
       })
-      // 无任何词法/文档命中且调用方没有给锚点时，用静态 import 图的 PageRank
-      // 给出仓库起点：这不是任务相关性，并显式标注 fallback。给了锚点却全部
-      // 未命中时不做兜底，避免掩盖"锚点写错/歧义"的真实信号。
-      let fallback = ''
-      let selectedFiles = ranked.files
-      if (ranked.files.length === 0 && !hasAnchors && (index.edges ?? []).length > 0) {
-        const core = computeFileRank(index.edges, { limit: Math.min(5, limit) }).entries
-        if (core.length > 0) {
-          fallback = 'repo-map'
-          selectedFiles = core.map(entry => ({ path: entry.path, score: 0, symbols: [] }))
-        }
-      }
+      const { selectedFiles, fallback } = applyRepoMapFallback(ranked, hasAnchors, index, limit)
       const byPath = new Map((index.files ?? []).map(file => [file.path, file]))
       const terms = [...new Set([
         ...contextTerms(query),
         ...symbolResolution.resolved.map(item => item.name),
       ])]
-      const snippets = []
-      const sourceWarnings = []
-      if (args.includeSource !== false) {
-        for (const selected of selectedFiles) {
-          const file = byPath.get(selected.path)
-          if (!file) continue
-          try {
-            const source = await fs.readText(await fs.resolve(selected.path, { cwd: root }))
-            for (const snippet of buildContextSnippets(source, file, terms)) {
-              snippets.push({ path: selected.path, ...snippet })
-            }
-          } catch {
-            // 单文件不可读：保留索引/文档证据，同时显式披露证据缺口。
-            sourceWarnings.push(`Source unreadable: ${selected.path}`)
-          }
-        }
-      }
+      const { snippets, sourceWarnings } = args.includeSource !== false
+        ? await readContextSnippets(selectedFiles, byPath, terms, fs, root)
+        : { snippets: [], sourceWarnings: [] }
       const selectedPaths = selectedFiles.map(file => file.path)
-      const relations = selectedPaths.slice(0, 5).map(path => ({
-        path,
-        imports: importsFor(index.edges ?? [], [{ path }], 5, 1).imports,
-        dependents: dependentsFor(index.edges ?? [], [{ path }], 5, 1).dependents,
-      }))
-      const cycles = cyclesForChanged(index.edges ?? [], selectedPaths, { limit: 3, filesPerCycle: 12 }).cycles
-      const hubs = hubsForChanged(index.edges ?? [], selectedPaths, 5)
-      const relationLines = []
-      for (const relation of relations) {
-        if (relation.imports.length > 0) relationLines.push(`${relation.path} imports ${relation.imports.map(item => item.path).join(', ')}`)
-        if (relation.dependents.length > 0) relationLines.push(`${relation.path} is imported by ${relation.dependents.map(item => item.path).join(', ')}`)
-      }
-      for (const hub of hubs) relationLines.push(`fan-in ${hub.path}: ${hub.dependents} direct importer(s)`)
-      for (const cycle of cycles) relationLines.push(`cycle (${cycle.size} files): ${cycle.sample.length > 0 ? cycle.sample.join(' → ') : cycle.files.join(' ↔ ')}`)
-      for (const entry of usageResult?.entries ?? []) {
-        relationLines.push(`usage ${entry.symbol} in ${entry.path}: ${entry.usages.length} site(s) in ${entry.filesScanned} file(s)`)
-        for (const site of entry.usages.slice(0, 2)) {
-          relationLines.push(`${entry.symbol} used at ${site.path}:${site.line}: ${site.text}`)
-        }
-        if (entry.unreadable.length > 0) {
-          relationLines.push(`usage unknown for ${entry.symbol}: ${entry.unreadable.join(', ')}`)
-        }
-      }
-      const warnings = [...sourceWarnings]
-      if (ranked.unmatched.length > 0) warnings.push(`Unmatched anchor paths: ${ranked.unmatched.join(', ')}`)
-      for (const item of ranked.ambiguous) warnings.push(`Ambiguous anchor ${item.query}: ${item.candidates.join(' | ')}`)
-      if (symbolResolution.unmatched.length > 0) warnings.push(`Unmatched symbol anchors: ${symbolResolution.unmatched.join(', ')}; they were not broadened to file or lexical search.`)
-      for (const item of symbolResolution.ambiguous) warnings.push(`Ambiguous symbol anchor ${item.query}: ${item.candidates.join(' | ')}`)
-      if (localeInfo.source === 'fallback') warnings.push(`Knowledge locale ${requestedLocale} has no assets; using ${localeInfo.locale}.`)
-      if (includeDocs && documents.length === 0) warnings.push('No knowledge document matched; source and static relations are still included when available.')
-      if (fallback === 'repo-map') warnings.push('Repo-map fallback: the task matched no indexed file; these files rank highest on the static import graph, not on task relevance.')
-      if (usageResult?.skipped) warnings.push(`Usage scan covered ${usageResult.entries.length} symbol(s); ${usageResult.skipped} more were skipped by the cap.`)
-      if (usageResult?.skippedFiles) warnings.push(`Usage scan skipped ${usageResult.skippedFiles} importer file(s) by the cap.`)
-      if (usageResult?.truncated) warnings.push('Usage evidence is capped at 10 sites per symbol and 100 in total.')
-      const fileLines = selectedFiles.map(file => {
-        const names = file.symbols.map(symbol => symbol.name).slice(0, 5)
-        return `- ${file.path}${names.length > 0 ? ` — ${names.join(', ')}` : ''}${fallback ? ' (repo map)' : ` (rank ${file.score})`}`
+      const { relations, cycles, hubs } = collectContextRelations(index, selectedPaths)
+      const relationLines = renderContextRelationLines(relations, hubs, cycles, usageResult)
+      const warnings = collectContextWarnings({
+        sourceWarnings, ranked, symbolResolution, localeInfo, requestedLocale,
+        includeDocs, documents, fallback, usageResult,
       })
+      const fileLines = renderContextFileLines(selectedFiles, fallback)
       const pack = packContextPack({
         query: taskLabel, budget, files: fileLines, snippets, documents, relations: relationLines, warnings,
       })

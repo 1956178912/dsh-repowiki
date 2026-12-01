@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.345.0] - 2026-12-01
+
+### Changed
+
+- **repowikiContextTool execute decomposition (pure refactor)**: the context
+  tool's execute (44 estimated complexity) is regrouped around eight
+  extracted helpers along its evidence pipeline — `collectAnchorUsages`
+  (symbol-anchor lexical usage evidence), `rankKnowledgeDocs` (card/wiki/
+  accepted-memory ranking), `applyRepoMapFallback` (static PageRank
+  fallback only when no anchors were given), `readContextSnippets`
+  (per-file source reads with unreadable disclosure),
+  `collectContextRelations` (top-5 import/dependency, cycles, fan-in hubs),
+  `renderContextRelationLines`, `collectContextWarnings` (anchor/
+  locale/fallback/usage-cap disclosures) and `renderContextFileLines`;
+  execute keeps setup, parameter clamping, pack assembly and the result
+  shape. Equivalence is proven by a result-level A/B differential on
+  AITester: five argument combinations (query-only, paths anchor, symbol
+  anchor with usages, no-match, empty early-return) produce
+  **byte-identical** results between HEAD and the refactor; all 1043
+  tests pass. Complexity burden 1036 → 978, high 144 → 142, max 48
+  unchanged.
+
 ## [0.344.0] - 2026-12-01
 
 ### Changed
