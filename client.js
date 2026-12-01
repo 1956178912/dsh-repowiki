@@ -2557,6 +2557,295 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 卡片页签的展示状态簇：筛选/搜索/视图/分组/排序/标签/语言/分页门槛。
+     * v0.355 自 RepoWikiPage 拆出——这九个状态强相关（共同决定列表渲染），
+     * 集中到一个 hook 后页面只消费解构结果；页签切换重置分页的 effect
+     * 依赖项与拆分前逐字一致（含 tab）。
+     * @param {object} opts - { tab: string }（页签状态来自页面）。
+     * @returns {object} 状态与 setter 集合。
+     */
+    function useRepoWikiFilters({ tab }) {
+      const [filter, setFilter] = useState('all')
+      const [query, setQuery] = useState('')
+      const deferredQuery = useDeferredValue(query)
+      const [view, setView] = useState('grid')
+      const [group, setGroup] = useState(false)
+      const [sortBy, setSortBy] = useState('path')
+      const [tagFilter, setTagFilter] = useState('')
+      const [langFilter, setLangFilter] = useState('')
+      const [visibleCount, setVisibleCount] = useState(120)
+      // 筛选/排序/搜索/页签变化时回到第一页，避免“加载更多”状态错位
+      useEffect(() => {
+        setVisibleCount(120)
+      }, [filter, deferredQuery, tagFilter, langFilter, sortBy, group, tab])
+      return {
+        filter, setFilter, query, setQuery, deferredQuery, view, setView,
+        group, setGroup, sortBy, setSortBy, tagFilter, setTagFilter,
+        langFilter, setLangFilter, visibleCount, setVisibleCount,
+      }
+    }
+
+    /**
+     * 焦点归还通道（无障碍）：打开详情类视图前记录当前焦点，关闭时归还；
+     * 节点失联回退到传入的页签按钮 ref。v0.355 自 RepoWikiPage 拆出。
+     * @returns {{openWithFocus:(setter)=>(value)=>void, closeWithFocus:(setter,ref?)=>()=>void}}
+     */
+    function useFocusReturn() {
+      const prevFocusRef = useRef(null)
+      const openWithFocus = (setter) => (value) => {
+        // 鸭子类型判断（不依赖全局 HTMLElement，测试环境可能未导出该类）
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        if (active && typeof active.focus === 'function') prevFocusRef.current = active
+        setter(value)
+      }
+      const closeWithFocus = (setter, fallbackRef) => () => {
+        setter(null)
+        const prev = prevFocusRef.current
+        prevFocusRef.current = null
+        if (prev?.isConnected) prev.focus?.()
+        else fallbackRef?.current?.focus?.()
+      }
+      return { openWithFocus, closeWithFocus }
+    }
+
+    /**
+     * 页面级事件层：生成动作（run）、事件处理器兜底（guard）、详情→Wiki 反查跳转。
+     * guard 把同步抛错与异步拒绝统一转成可读消息行（role=status）——React
+     * 错误边界不捕获事件处理器异常（用户端表现为“点击无反应”）。
+     * v0.355 自 RepoWikiPage 拆出，message 状态随 hook 返回。
+     * @param {{items:Array, current:string, t:(k)=>string, wikis:Array,
+     *   setTab:(t)=>void, openWikiEntry:(entry:string,section?:string)=>void}} deps
+     * @returns {{run:(kind)=>void, guard:(label,fn)=>(e)=>*, openWikiCitation:(c)=>void,
+     *   message:string, setMessage:(m)=>void}}
+     */
+    function useRepoWikiActions({ items, current, t, wikis, setTab, openWikiEntry, startSession }) {
+      const [message, setMessage] = useState('')
+      /**
+       * 在所选工作区开新会话发起生成任务。
+       * @param {'index'|'extract'|'generate'|'all'} kind - 动作种类。
+       */
+      const run = (kind) => {
+        if (!current) {
+          setMessage(t('needWorkspace'))
+          return
+        }
+        const workspace = items.find(w => w.workspaceId === current)
+        const prompt = buildPrompt(kind, workspace)
+        try {
+          startSession(current, { prompt, whenDraftExists: 'append' })
+          setMessage(t('busy'))
+        } catch (err) {
+          setMessage(`${t('failed')} (${err?.message ?? 'start error'})`)
+        }
+      }
+      /**
+       * 事件处理器兜底包装。
+       * @param {string} label - 诊断用的处理器标识（写入消息正文）。
+       * @param {Function} fn - 原处理器。
+       * @returns {Function} 包装后的处理器。
+       */
+      const guard = (label, fn) => (e) => {
+        try {
+          const result = fn(e)
+          if (result && typeof result.catch === 'function') {
+            result.catch((err) => setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`))
+          }
+          return result
+        } catch (err) {
+          setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`)
+        }
+      }
+      /**
+       * 从详情跳转到被引用的 Wiki 页面：按 slug/标题匹配当前工作区的页面。
+       * @param {{slug?:string, title:string}} citation - 反查结果。
+       * @returns {void}
+       */
+      const openWikiCitation = (citation) => {
+        const entry = wikis.find(w => (citation.slug && w.slug === citation.slug) || w.title === citation.title)
+        if (!entry) return
+        setTab('wiki')
+        openWikiEntry(entry, citation.sections?.[0] ?? '')
+      }
+      return { run, guard, openWikiCitation, message, setMessage }
+    }
+
+    /**
+     * 页签条：卡片/Wiki/记忆三个 tab（role=tablist，选中态样式与计数）。
+     * v0.355 自 RepoWikiPage 拆出；按钮 props（含 ref 挂点）逐字保持。
+     * @param {object} props - { t, tab, wikiCount, memoryCount, wikiTabRef,
+     *   memoryTabRef, onTab, guard }。
+     * @returns {object} tablist 元素。
+     */
+    function CardsTabBar({ t, tab, wikiCount, memoryCount, wikiTabRef, memoryTabRef, onTab, guard }) {
+      return h('div', { role: 'tablist', 'aria-label': t('title'), style: { display: 'flex', gap: 8, marginBottom: 12 } },
+        h('button', {
+          type: 'button', role: 'tab', 'aria-selected': tab === 'cards', 'aria-pressed': tab === 'cards',
+          style: tab === 'cards' ? primaryStyle : buttonStyle,
+          onClick: guard('tab-cards', () => onTab('cards')),
+        }, t('viewCards')),
+        h('button', {
+          ref: wikiTabRef,
+          type: 'button', role: 'tab', 'aria-selected': tab === 'wiki', 'aria-pressed': tab === 'wiki',
+          style: tab === 'wiki' ? primaryStyle : buttonStyle,
+          onClick: guard('tab-wiki', () => onTab('wiki')),
+        }, `${t('viewWiki')} ${wikiCount}`),
+        h('button', {
+          ref: memoryTabRef,
+          type: 'button', role: 'tab', 'aria-selected': tab === 'memory', 'aria-pressed': tab === 'memory',
+          style: tab === 'memory' ? primaryStyle : buttonStyle,
+          onClick: guard('tab-memory', () => onTab('memory')),
+        }, `${t('viewMemory')} ${memoryCount}`),
+      )
+    }
+
+    /**
+     * 卡片页签工具条：筛选按钮 ×4 + 搜索框 + 网格/列表/分组 + 排序 + 语言筛选。
+     * v0.355 自 RepoWikiPage 拆出（筛选按钮 helper 一并入此）。
+     * @param {object} props - { t, filters, rows, pendingCount, staleSet, searchRef,
+     *   langOptions, guard }。
+     * @returns {object} 工具条元素。
+     */
+    function CardsToolbar({ t, filters, rows, pendingCount, staleSet, searchRef, langOptions, guard }) {
+      const { filter, setFilter, query, setQuery, view, setView, group, setGroup,
+        sortBy, setSortBy, langFilter, setLangFilter } = filters
+      /** 筛选切换按钮（带计数与 aria-pressed）。 */
+      const filterButton = (value, label, count) => h('button', {
+        type: 'button',
+        'aria-pressed': filter === value,
+        onClick: guard('filter', () => setFilter(value)),
+        style: filter === value ? primaryStyle : buttonStyle,
+      }, `${label}${count > 0 ? ` ${count}` : ''}`)
+      return h('div', {
+        style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 },
+      },
+        filterButton('all', t('filterAll'), rows.length),
+        filterButton('generated', t('filterGenerated'), rows.length - pendingCount),
+        filterButton('pending', t('filterPending'), pendingCount),
+        filterButton('stale', t('staleFilter'), staleSet.size),
+        h('input', {
+          ref: searchRef,
+          type: 'search', style: { ...inputStyle, maxWidth: 280 },
+          placeholder: t('searchPlaceholder'),
+          value: query,
+          onChange: (e) => setQuery(e.target.value),
+          'aria-label': t('searchPlaceholder'),
+        }),
+        h('button', {
+          type: 'button', style: view === 'grid' ? primaryStyle : buttonStyle,
+          onClick: guard('view-grid', () => setView('grid')), 'aria-pressed': view === 'grid',
+          'aria-label': t('viewGrid'),
+        }, t('viewGrid')),
+        h('button', {
+          type: 'button', style: view === 'list' ? primaryStyle : buttonStyle,
+          onClick: guard('view-list', () => setView('list')), 'aria-pressed': view === 'list',
+          'aria-label': t('viewList'),
+        }, t('viewList')),
+        h('button', {
+          type: 'button', style: group ? primaryStyle : buttonStyle,
+          onClick: guard('group-cards', () => setGroup(v => !v)), 'aria-pressed': group,
+        }, t('groupBy')),
+        h('select', {
+          value: sortBy,
+          onChange: guard('sort-cards', (e) => setSortBy(e.target.value)),
+          style: { ...inputStyle, maxWidth: 170 },
+          'aria-label': t('sortBy'),
+        },
+          h('option', { value: 'path' }, t('sortPath')),
+          h('option', { value: 'title' }, t('sortTitle')),
+          h('option', { value: 'updated' }, t('sortUpdated')),
+        ),
+        // 语言筛选：索引里只有一种语言时不占位
+        langOptions.length > 1 && h('select', {
+          value: langFilter,
+          onChange: guard('filter-lang', (e) => setLangFilter(e.target.value)),
+          style: { ...inputStyle, maxWidth: 170 },
+          'aria-label': t('filterLang'),
+        },
+          h('option', { value: '' }, t('allLangs')),
+          ...langOptions.map(([lang, count]) => h('option', { key: lang, value: lang }, `${languageLabel(lang)} (${count})`)),
+        ),
+      )
+    }
+
+    /**
+     * 标签筛选行：出现过的标签 chips + 清除按钮。
+     * v0.355 自 RepoWikiPage 拆出。
+     * @param {object} props - { t, topTags, filters, guard }。
+     * @returns {object|false} 标签行元素（无标签时由调用方门控）。
+     */
+    function CardsTagsRow({ t, topTags, filters, guard }) {
+      const { tagFilter, setTagFilter } = filters
+      return h('div', {
+        style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 },
+      },
+        h('span', { style: { fontSize: 12, ...muted } }, t('tagsLabel')),
+        ...topTags.map(tag => h('button', {
+          key: tag,
+          type: 'button',
+          'aria-pressed': tagFilter === tag,
+          onClick: guard('filter-tag', () => setTagFilter(tagFilter === tag ? '' : tag)),
+          style: tagChipStyle(tagFilter === tag),
+        }, tag)),
+        tagFilter && h('button', {
+          type: 'button',
+          onClick: guard('clear-tag', () => setTagFilter('')),
+          style: tagChipStyle(false),
+        }, t('clearTag')),
+      )
+    }
+
+    /**
+     * 卡片列表区：空态/分组区段/平面列表（网格/列表两种视图由 renderCards 承载）。
+     * v0.355 自 RepoWikiPage 拆出（renderCards helper 一并入此）。
+     * @param {object} props - { t, tt, filters, filtered, visible, grouped,
+     *   grouped: Array, guard, openDetail }。
+     * @returns {object} 列表元素。
+     */
+    function CardsList({ t, tt, filters, filtered, visible, grouped, guard, openDetail }) {
+      const { query, filter, view } = filters
+      /** 卡片列表（网格/列表两种视图；分组与非分组共用）。 */
+      const renderCards = (list) => (view === 'grid'
+        ? h('div', {
+            style: {
+              display: 'grid', gap: 12,
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+            },
+          },
+          ...list.map(r => h(CardTile, {
+            key: r.path, row: r, t, tt, onOpen: guard('open-card', () => openDetail(r)),
+          })),
+        )
+        : h('div', null,
+          ...list.map(r => h(CardRow, {
+            key: r.path, row: r, t, tt, onOpen: guard('open-card', () => openDetail(r)),
+          })),
+        ))
+      return filtered.length === 0
+        ? h('p', { style: { ...muted }, role: 'status' },
+            query
+              ? tt('emptySearch', { q: query })
+              : t({
+                  all: 'emptyCards',
+                  generated: 'emptyGenerated',
+                  pending: 'emptyDone',
+                  stale: 'emptyStale',
+                }[filter]))
+        : (grouped
+            ? h('div', null,
+              ...grouped.map(([modulePath, list]) => h('section', {
+                key: modulePath, style: { marginBottom: 16 },
+              },
+                h('h3', {
+                  style: {
+                    margin: '0 0 8px', fontSize: 14, fontWeight: 600,
+                    color: 'var(--dsw-alias-label-primary, #111827)',
+                  },
+                }, modulePath === '.' ? t('groupRoot') : modulePath),
+                renderCards(list))))
+            : renderCards(visible))
+    }
+
+    /**
      * 单库模式头部行：工作区下拉 + 总览/单库模式切换 + 刷新按钮。
      * 空工作区列表降级为提示 span（原内联三元保持不变）。
      * @param {object} props - { items, current, overview, t, onPick, onOverview, onSingle, onReload }。
@@ -2624,6 +2913,157 @@ window.__ModuleLoader__.load({
     /* ── 页面 ── */
 
     /**
+     * 页面内容列：标题/副标题 + 头部行 + 单库内容（动作/事实/状态/主区）
+     * + 总览面板 + 消息行 + notice。v0.355 自 RepoWikiPage 拆出——页面只
+     * 保留状态装配与 hook 布线，所有条件渲染集中到本组件；DOM 结构
+     * （外层滚动器 → 内容列 → 各子块）与拆分前逐字一致。
+     * @param {object} props - { t, tt, items, current, overview, onPick,
+     *   onOverview, onSingle, onReload, onRun, guard, status, errorCode, load,
+     *   index, rows, cards, docs, languageCount, languageDistribution,
+     *   indexWarnings, warningsOpen, onToggleWarnings, gitBranch, lastExtract,
+     *   latestUpdate, staleSet, hubs, rowByPath, coreFiles, baselineDrift,
+     *   onOpenDetail, tab, onTab, wikiTabRef, memoryTabRef, wikis, memories,
+     *   filters, filtered, visible, grouped, topTags, langOptions, pendingCount,
+     *   searchRef, detail*, importDepth, onImportDepth, onOpenWikiCitation,
+     *   onOpenFile, onCloseDetail, wikiMeta, wikiSelected, wikiQuery,
+     *   onWikiQuery, wikiTargetSection, onOpenWikiEntry, onCloseWiki,
+     *   memorySelected, onOpenMemory, onCloseMemory, overviewRows,
+     *   overviewStatus, onOpenWorkspace, message, notice }。
+     * @returns {object} 内容列元素。
+     */
+    function RepoWikiContent({
+      t, tt, items, current, overview, onPick, onOverview, onSingle, onReload,
+      guard, status, errorCode, load, index, rows, cards, docs, languageCount,
+      languageDistribution, indexWarnings, warningsOpen, onToggleWarnings,
+      gitBranch, lastExtract, latestUpdate, staleSet, hubs, rowByPath,
+      coreFiles, baselineDrift, onRun,
+      tab, onTab, wikiTabRef, memoryTabRef, wikis, memories,
+      filters, filtered, visible, grouped, topTags, langOptions, pendingCount,
+      searchRef, onOpenDetail,
+      detail, detailReferences, detailImports, detailDependents,
+      detailCallers, detailCallees, detailWikiCitations, importDepth,
+      onImportDepth, onOpenWikiCitation, onOpenFile, onCloseDetail,
+      wikiMeta, wikiSelected, wikiQuery, onWikiQuery, wikiTargetSection,
+      onOpenWikiEntry, onCloseWiki, onWikiTargetSection,
+      memorySelected, onOpenMemory, onCloseMemory,
+      overviewRows, overviewStatus, onOpenWorkspace, message, notice,
+    }) {
+      return h('div', {
+        // 内层（960 内容列）：顶部留白 = 28px + macOS 窗口条高度令牌；
+        // 内边距响应式 clamp 与官方参照页一致（窄屏自然收窄）
+        style: {
+          maxWidth: 960, margin: '0 auto',
+          paddingTop: 'calc(28px + var(--dsh-frame-top-clearance, 0px))',
+          paddingRight: 'clamp(24px, 4vw, 48px)',
+          paddingBottom: '48px',
+          paddingLeft: 'clamp(24px, 4vw, 48px)',
+        },
+      },
+        h('h1', { style: { margin: '0 0 4px', fontSize: 22 } }, t('title')),
+        h('p', { style: { margin: '0 0 20px', ...muted } }, t('subtitle')),
+
+        // 头部行：工作区下拉 + 模式切换 + 刷新（v0.334 拆为 RepoWikiHeader）
+        h(RepoWikiHeader, {
+          items, current, overview, t,
+          onPick, onOverview, onSingle, onReload,
+        }),
+
+        // 生成动作（单库模式才需要选定工作区）
+        !overview && h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
+          h('button', { type: 'button', style: primaryStyle, onClick: guard('generate-all', () => onRun('all')) }, t('actionAll')),
+          h('button', { type: 'button', style: buttonStyle, onClick: guard('generate-index', () => onRun('index')) }, t('actionIndex')),
+          h('button', { type: 'button', style: buttonStyle, onClick: guard('generate-extract', () => onRun('extract')) }, t('actionExtract')),
+          h('button', { type: 'button', style: buttonStyle, onClick: guard('generate-wiki', () => onRun('generate')) }, t('actionGenerate')),
+        ),
+        !overview && h('p', { style: { margin: '0 0 16px', fontSize: 13, ...muted } }, t('note')),
+
+        // 事实栏（统计行/告警明细/语言分布/高风险入口/基线漂移/核心文件；
+        // v0.326 拆为 RepoWikiFacts 展示组件，显隐门控不变）
+        !overview && status === 'ready' && index && h(RepoWikiFacts, {
+          index, rows, cards, docs, languageCount, languageDistribution,
+          indexWarnings, warningsOpen,
+          onToggleWarnings,
+          gitBranch, lastExtract, latestUpdate, staleSet,
+          hubs,
+          onOpenHub: (path) => guard('open-hub', () => {
+            const row = rowByPath.get(path)
+            if (row) onOpenDetail(row)
+          }),
+          coreFiles,
+          onOpenCore: (path) => guard('open-core', () => {
+            const row = rowByPath.get(path)
+            if (row) onOpenDetail(row)
+          }),
+          baselineDrift, t, tt,
+        }),
+
+        // 状态分支（单库模式；v0.334 拆为 RepoWikiStatus，ready/未知状态渲染 null）
+        !overview && h(RepoWikiStatus, { status, errorCode, current, load, t, tt }),
+
+        // 主区：卡片/Wiki/记忆页签 + 筛选 + 搜索 + 视图切换 + 列表（单库模式）
+        !overview && status === 'ready' && h('div', null,
+          h(CardsTabBar, { t, tab, wikiCount: wikis.length, memoryCount: memories.length,
+            wikiTabRef, memoryTabRef, onTab, guard }),
+          tab === 'cards' && h('div', null,
+            h(CardsToolbar, { t, filters, rows, pendingCount, staleSet, searchRef, langOptions, guard }),
+            topTags.length > 0 && h(CardsTagsRow, { t, topTags, filters, guard }),
+            h(CardsList, { t, tt, filters, filtered, visible, grouped, guard, openDetail: onOpenDetail }),
+            filtered.length > 0 && h('div', {
+              style: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 12, fontSize: 12, ...muted },
+            },
+              h('span', null, tt('showing', { shown: visible.length, total: filtered.length })),
+              filtered.length > visible.length && h('button', {
+                type: 'button', style: buttonStyle,
+                onClick: guard('load-more', () => filters.setVisibleCount(n => n + 120)),
+              }, tt('loadMore', { n: filtered.length - visible.length })),
+            ),
+            // 内联详情列（切片 1 不开新页面；Escape 或按钮关闭）
+            detail && h(DetailPane, {
+              row: detail, references: detailReferences, imports: detailImports,
+              dependents: detailDependents,
+              importDepth, onImportDepth,
+              callers: detailCallers, callees: detailCallees,
+              wikiCitations: detailWikiCitations,
+              onOpenWiki: guard('open-wiki-citation', onOpenWikiCitation),
+              onOpenFile: onOpenFile,
+              t, tt, onClose: guard('close-detail', () => onCloseDetail()),
+            }),
+          ),
+          // Wiki 页签：页面列表与单页原文浏览（切片 3）
+          tab === 'wiki' && h(WikiPanel, {
+            entries: wikis,
+            meta: wikiMeta,
+            selected: wikiSelected,
+            query: wikiQuery,
+            targetSection: wikiTargetSection,
+            onQuery: onWikiQuery,
+            onSelect: guard('open-wiki', (entry) => onOpenWikiEntry(entry)),
+            onClose: guard('close-wiki', () => { onWikiTargetSection(''); onCloseWiki() }),            t, tt,
+          }),
+          // 记忆页签：条目列表（状态徽章）与单条原文浏览（Phase 4）
+          tab === 'memory' && h(MemoryPanel, {
+            entries: memories,
+            selected: memorySelected,
+            onSelect: guard('open-memory', (entry) => onOpenMemory(entry)),
+            onClose: guard('close-memory', () => onCloseMemory()),
+            t, tt,
+          }),
+        ),
+        // 总览模式：每行一个工作区的生成状态（切片 2）
+        overview && h(OverviewPanel, {
+          rows: overviewRows, status: overviewStatus, t, tt,
+          onOpen: onOpenWorkspace,
+        }),
+
+        message && h('p', {
+          role: 'status', 'aria-live': 'polite',
+          style: { margin: '12px 0 0', fontSize: 14, color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, message),
+        notice,
+      )
+    }
+
+    /**
      * Repo Wiki 主页面（切片 1：单工作区面板）。
      * props 由 main slot 的 inject face 提供：t（文案）、workspaces
      * （{items, subscribe}）、startSession、files（remote.workspaceFiles）、notice。
@@ -2639,42 +3079,23 @@ window.__ModuleLoader__.load({
       // 深链目标章节（来自详情引用）；空串表示页面顶部
       const [wikiTargetSection, setWikiTargetSection] = useState('')
       const [memorySelected, setMemorySelected] = useState(null)
-      const [filter, setFilter] = useState('all')
-      const [query, setQuery] = useState('')
-      const [view, setView] = useState('grid')
-      const [group, setGroup] = useState(false)
-      const [sortBy, setSortBy] = useState('path')
-      const [tagFilter, setTagFilter] = useState('')
-      const [langFilter, setLangFilter] = useState('')
       const [wikiQuery, setWikiQuery] = useState('')
-      const [visibleCount, setVisibleCount] = useState(120)
-      const searchRef = useRef(null)
-      const deferredQuery = useDeferredValue(query)
+      const [overview, setOverview] = useState(true)
+      // 总览刷新节拍：页面重新可见时 +1，驱动总览 hook 重取各工作区统计
+      const [overviewTick, setOverviewTick] = useState(0)
       const [detail, setDetail] = useState(null)
       // 详情"依赖文件"区块的展开深度（1 = 直接依赖；2-3 = 传递依赖）
       const [importDepth, setImportDepth] = useState(1)
       /** 索引告警明细是否展开（统计行计数按钮切换）。 */
       const [warningsOpen, setWarningsOpen] = useState(false)
+      const searchRef = useRef(null)
       // 焦点管理（详情类视图通用，无障碍）：打开前记录当前焦点，关闭时归还。
       // 注意：卡片详情为内联面板（列表不卸载，直接归还触发瓦片）；记忆/Wiki
       // 详情是整面板切换（触发条目被卸载），归还前须检查节点是否仍挂载，
       // 失联回退到对应页签按钮，避免 focus() 打在分离节点上。
-      const prevFocusRef = useRef(null)
       const memoryTabRef = useRef(null)
       const wikiTabRef = useRef(null)
-      const openWithFocus = (setter) => (value) => {
-        // 鸭子类型判断（不依赖全局 HTMLElement，测试环境可能未导出该类）
-        const active = typeof document !== 'undefined' ? document.activeElement : null
-        if (active && typeof active.focus === 'function') prevFocusRef.current = active
-        setter(value)
-      }
-      const closeWithFocus = (setter, fallbackRef) => () => {
-        setter(null)
-        const prev = prevFocusRef.current
-        prevFocusRef.current = null
-        if (prev?.isConnected) prev.focus?.()
-        else fallbackRef?.current?.focus?.()
-      }
+      const { openWithFocus, closeWithFocus } = useFocusReturn()
       // 卡片详情 / 记忆详情 / Wiki 页面详情共用同一焦点归还通道
       const openDetail = (value) => {
         setImportDepth(1) // 新详情从直接依赖开始，避免沿用上一条的深度
@@ -2695,10 +3116,6 @@ window.__ModuleLoader__.load({
         openWiki(entry)
       }
       const closeWiki = closeWithFocus(setWikiSelected, wikiTabRef)
-      const [overview, setOverview] = useState(true)
-      // 总览刷新节拍：页面重新可见时 +1，驱动总览 hook 重取各工作区统计
-      const [overviewTick, setOverviewTick] = useState(0)
-      const [message, setMessage] = useState('')
       // 装载与总览共享的请求序号：两类异步互斥（与拆分前语义一致）
       const latestRequest = useRef(0)
 
@@ -2733,44 +3150,8 @@ window.__ModuleLoader__.load({
       // 快捷键：Escape 关闭详情（卡片详情/记忆详情）与卡片页 `/` 聚焦搜索框
       useRepoWikiKeys({ tab, detail, memorySelected, searchRef, closeDetail, closeMemory })
 
-      /**
-       * 在所选工作区开新会话发起生成任务。
-       * @param {'index'|'extract'|'generate'|'all'} kind - 动作种类。
-       */
-      const run = (kind) => {
-        if (!current) {
-          setMessage(t('needWorkspace'))
-          return
-        }
-        const workspace = items.find(w => w.workspaceId === current)
-        const prompt = buildPrompt(kind, workspace)
-        try {
-          startSession(current, { prompt, whenDraftExists: 'append' })
-          setMessage(t('busy'))
-        } catch (err) {
-          setMessage(`${t('failed')} (${err?.message ?? 'start error'})`)
-        }
-      }
-
-      /**
-       * 事件处理器兜底包装：React 错误边界不捕获事件处理器（onClick/onChange）
-       * 抛错——事件期异常只会进控制台，用户端表现为"点击无反应"。guard 把
-       * 同步抛错与异步拒绝都转为可读消息行（role=status），让失败模式可见。
-       * @param {string} label - 诊断用的处理器标识（写入消息正文）。
-       * @param {Function} fn - 原处理器。
-       * @returns {Function} 包装后的处理器。
-       */
-      const guard = (label, fn) => (e) => {
-        try {
-          const result = fn(e)
-          if (result && typeof result.catch === 'function') {
-            result.catch((err) => setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`))
-          }
-          return result
-        } catch (err) {
-          setMessage(`${t('actionFailed')} (${label}): ${err?.message ?? err}`)
-        }
-      }
+      // 卡片页签展示状态簇（v0.355 自本组件拆出）
+      const filters = useRepoWikiFilters({ tab })
 
       // 派生视图数据（v0.326 自本组件拆出的纯派生 hook）
       const {
@@ -2780,63 +3161,29 @@ window.__ModuleLoader__.load({
         detailReferences, detailImports, detailDependents, detailWikiCitations,
         detailCallers, detailCallees,
       } = useRepoWikiDerived({
-        index, cards, wikis, deferredQuery, filter, tagFilter, langFilter,
-        sortBy, group, visibleCount, archBaseline, detail, importDepth,
+        index, cards, wikis, deferredQuery: filters.deferredQuery, filter: filters.filter,
+        tagFilter: filters.tagFilter, langFilter: filters.langFilter,
+        sortBy: filters.sortBy, group: filters.group, visibleCount: filters.visibleCount,
+        archBaseline, detail, importDepth,
       })
       // 切换工作区后语言可能不存在：清掉失效筛选，避免列表空转
       useEffect(() => {
-        if (langFilter && !langOptions.some(([lang]) => lang === langFilter)) setLangFilter('')
-      }, [langOptions, langFilter])
-      // 筛选/排序/搜索变化时回到第一页，避免“加载更多”状态错位
-      useEffect(() => {
-        setVisibleCount(120)
-      }, [filter, deferredQuery, tagFilter, langFilter, sortBy, group, tab])
-      /**
-       * 从详情跳转到被引用的 Wiki 页面：按 slug/标题匹配当前工作区的页面。
-       * @param {{slug?:string, title:string}} citation - 反查结果。
-       * @returns {void}
-       */
-      const openWikiCitation = (citation) => {
-        const entry = wikis.find(w => (citation.slug && w.slug === citation.slug) || w.title === citation.title)
-        if (!entry) return
-        setTab('wiki')
-        openWikiEntry(entry, citation.sections?.[0] ?? '')
-      }
+        if (filters.langFilter && !langOptions.some(([lang]) => lang === filters.langFilter)) {
+          filters.setLangFilter('')
+        }
+      }, [langOptions, filters.langFilter, filters.setLangFilter])
 
-      /* 样式（主题令牌 + 字面量回退） */
-      /* 样式：buttonStyle/primaryStyle/inputStyle/muted 已提到工厂作用域（v0.326） */
-
-      /** 筛选切换按钮（带计数与 aria-pressed）。 */
-      const filterButton = (value, label, count) => h('button', {
-        type: 'button',
-        'aria-pressed': filter === value,
-        onClick: guard('filter', () => setFilter(value)),
-        style: filter === value ? primaryStyle : buttonStyle,
-      }, `${label}${count > 0 ? ` ${count}` : ''}`)
-
-      /** 卡片列表（网格/列表两种视图；分组与非分组共用）。 */
-      const renderCards = (list) => (view === 'grid'
-        ? h('div', {
-            style: {
-              display: 'grid', gap: 12,
-              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-            },
-          },
-          ...list.map(r => h(CardTile, {
-            key: r.path, row: r, t, tt, onOpen: guard('open-card', () => openDetail(r)),
-          })),
-        )
-        : h('div', null,
-          ...list.map(r => h(CardRow, {
-            key: r.path, row: r, t, tt, onOpen: guard('open-card', () => openDetail(r)),
-          })),
-        ))
+      // 事件层：生成动作 + guard 兜底 + 详情→Wiki 反查（v0.355 自本组件拆出）
+      const { run, guard, openWikiCitation, message } = useRepoWikiActions({
+        items, current, t, wikis, setTab, openWikiEntry, startSession,
+      })
 
       return h(ErrorBoundary, null, h('div', {
         // 外层（滚动器）：宿主 mainPanel 为 overflow:hidden 的 flex 列——
         // 页面须自管滚动。参照 TaskManagerPage 的两层结构：滚动器全宽
         // （滚动条贴视口边，scrollbar-gutter 防出现时布局抖动），内容列
         // 居中在内部。页面自绘底色与基础排版（官方参照页同款）。
+        // 渲染树拆为 RepoWikiContent（v0.355）：DOM 结构与拆分前逐字一致。
         style: {
           height: '100%', width: '100%', minWidth: 0, minHeight: 0,
           boxSizing: 'border-box',
@@ -2848,23 +3195,8 @@ window.__ModuleLoader__.load({
         },
         'aria-label': t('title'),
       },
-        h('div', {
-          // 内层（960 内容列）：顶部留白 = 28px + macOS 窗口条高度令牌；
-          // 内边距响应式 clamp 与官方参照页一致（窄屏自然收窄）
-          style: {
-            maxWidth: 960, margin: '0 auto',
-            paddingTop: 'calc(28px + var(--dsh-frame-top-clearance, 0px))',
-            paddingRight: 'clamp(24px, 4vw, 48px)',
-            paddingBottom: '48px',
-            paddingLeft: 'clamp(24px, 4vw, 48px)',
-          },
-        },
-        h('h1', { style: { margin: '0 0 4px', fontSize: 22 } }, t('title')),
-        h('p', { style: { margin: '0 0 20px', ...muted } }, t('subtitle')),
-
-        // 头部行：工作区下拉 + 模式切换 + 刷新（v0.334 拆为 RepoWikiHeader）
-        h(RepoWikiHeader, {
-          items, current, overview, t,
+        h(RepoWikiContent, {
+          t, tt, items, current, overview, notice, message,
           onPick: guard('pick-workspace', (e) => {
             setSelected(e.target.value)
             setOverview(false)
@@ -2880,212 +3212,33 @@ window.__ModuleLoader__.load({
               setOverviewStatus('idle')
             }
           }),
-        }),
-
-        // 生成动作（单库模式才需要选定工作区）
-        !overview && h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 } },
-          h('button', { type: 'button', style: primaryStyle, onClick: guard('generate-all', () => run('all')) }, t('actionAll')),
-          h('button', { type: 'button', style: buttonStyle, onClick: guard('generate-index', () => run('index')) }, t('actionIndex')),
-          h('button', { type: 'button', style: buttonStyle, onClick: guard('generate-extract', () => run('extract')) }, t('actionExtract')),
-          h('button', { type: 'button', style: buttonStyle, onClick: guard('generate-wiki', () => run('generate')) }, t('actionGenerate')),
-        ),
-        !overview && h('p', { style: { margin: '0 0 16px', fontSize: 13, ...muted } }, t('note')),
-
-        // 事实栏（统计行/告警明细/语言分布/高风险入口/基线漂移/核心文件；
-        // v0.326 拆为 RepoWikiFacts 展示组件，显隐门控不变）
-        !overview && status === 'ready' && index && h(RepoWikiFacts, {
+          guard, status, errorCode, load,
           index, rows, cards, docs, languageCount, languageDistribution,
           indexWarnings, warningsOpen,
           onToggleWarnings: guard('toggle-warnings', () => setWarningsOpen(v => !v)),
           gitBranch, lastExtract, latestUpdate, staleSet,
-          hubs,
-          onOpenHub: (path) => guard('open-hub', () => {
+          hubs, rowByPath, coreFiles, baselineDrift,
+          onRun: run, tab, onTab: setTab, wikiTabRef, memoryTabRef, wikis, memories,
+          filters, filtered, visible, grouped, topTags, langOptions, pendingCount,
+          searchRef, onOpenDetail: openDetail,
+          detail, detailReferences, detailImports, detailDependents,
+          detailCallers, detailCallees, detailWikiCitations, importDepth,
+          onImportDepth: setImportDepth, onOpenWikiCitation: openWikiCitation,
+          onOpenFile: guard('open-file', (path) => {
             const row = rowByPath.get(path)
             if (row) openDetail(row)
           }),
-          coreFiles,
-          onOpenCore: (path) => guard('open-core', () => {
-            const row = rowByPath.get(path)
-            if (row) openDetail(row)
-          }),
-          baselineDrift, t, tt,
-        }),
-
-        // 状态分支（单库模式；v0.334 拆为 RepoWikiStatus，ready/未知状态渲染 null）
-        !overview && h(RepoWikiStatus, { status, errorCode, current, load, t, tt }),
-
-        // 主区：卡片/Wiki 双页签 + 筛选 + 搜索 + 视图切换 + 列表（单库模式）
-        !overview && status === 'ready' && h('div', null,
-          h('div', { role: 'tablist', 'aria-label': t('title'), style: { display: 'flex', gap: 8, marginBottom: 12 } },
-            h('button', {
-              type: 'button', role: 'tab', 'aria-selected': tab === 'cards', 'aria-pressed': tab === 'cards',
-              style: tab === 'cards' ? primaryStyle : buttonStyle,
-              onClick: guard('tab-cards', () => setTab('cards')),
-            }, t('viewCards')),
-            h('button', {
-              ref: wikiTabRef,
-              type: 'button', role: 'tab', 'aria-selected': tab === 'wiki', 'aria-pressed': tab === 'wiki',
-              style: tab === 'wiki' ? primaryStyle : buttonStyle,
-              onClick: guard('tab-wiki', () => setTab('wiki')),
-            }, `${t('viewWiki')} ${wikis.length}`),
-            h('button', {
-              ref: memoryTabRef,
-              type: 'button', role: 'tab', 'aria-selected': tab === 'memory', 'aria-pressed': tab === 'memory',
-              style: tab === 'memory' ? primaryStyle : buttonStyle,
-              onClick: guard('tab-memory', () => setTab('memory')),
-            }, `${t('viewMemory')} ${memories.length}`),
-          ),
-          tab === 'cards' && h('div', null,
-            h('div', {
-              style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 },
-            },
-              filterButton('all', t('filterAll'), rows.length),
-              filterButton('generated', t('filterGenerated'), rows.length - pendingCount),
-              filterButton('pending', t('filterPending'), pendingCount),
-              filterButton('stale', t('staleFilter'), staleSet.size),
-            h('input', {
-              ref: searchRef,
-              type: 'search', style: { ...inputStyle, maxWidth: 280 },
-              placeholder: t('searchPlaceholder'),
-              value: query,
-              onChange: (e) => setQuery(e.target.value),
-              'aria-label': t('searchPlaceholder'),
-            }),
-            h('button', {
-              type: 'button', style: view === 'grid' ? primaryStyle : buttonStyle,
-              onClick: guard('view-grid', () => setView('grid')), 'aria-pressed': view === 'grid',
-              'aria-label': t('viewGrid'),
-            }, t('viewGrid')),
-            h('button', {
-              type: 'button', style: view === 'list' ? primaryStyle : buttonStyle,
-              onClick: guard('view-list', () => setView('list')), 'aria-pressed': view === 'list',
-              'aria-label': t('viewList'),
-            }, t('viewList')),
-            h('button', {
-              type: 'button', style: group ? primaryStyle : buttonStyle,
-              onClick: guard('group-cards', () => setGroup(v => !v)), 'aria-pressed': group,
-            }, t('groupBy')),
-            h('select', {
-              value: sortBy,
-              onChange: guard('sort-cards', (e) => setSortBy(e.target.value)),
-              style: { ...inputStyle, maxWidth: 170 },
-              'aria-label': t('sortBy'),
-            },
-              h('option', { value: 'path' }, t('sortPath')),
-              h('option', { value: 'title' }, t('sortTitle')),
-              h('option', { value: 'updated' }, t('sortUpdated')),
-            ),
-            // 语言筛选：索引里只有一种语言时不占位
-            langOptions.length > 1 && h('select', {
-              value: langFilter,
-              onChange: guard('filter-lang', (e) => setLangFilter(e.target.value)),
-              style: { ...inputStyle, maxWidth: 170 },
-              'aria-label': t('filterLang'),
-            },
-              h('option', { value: '' }, t('allLangs')),
-              ...langOptions.map(([lang, count]) => h('option', { key: lang, value: lang }, `${languageLabel(lang)} (${count})`)),
-            ),
-          ),
-          topTags.length > 0 && h('div', {
-            style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 },
-          },
-            h('span', { style: { fontSize: 12, ...muted } }, t('tagsLabel')),
-            ...topTags.map(tag => h('button', {
-              key: tag,
-              type: 'button',
-              'aria-pressed': tagFilter === tag,
-              onClick: guard('filter-tag', () => setTagFilter(tagFilter === tag ? '' : tag)),
-              style: tagChipStyle(tagFilter === tag),
-            }, tag)),
-            tagFilter && h('button', {
-              type: 'button',
-              onClick: guard('clear-tag', () => setTagFilter('')),
-              style: tagChipStyle(false),
-            }, t('clearTag')),
-          ),
-          filtered.length === 0
-            ? h('p', { style: { ...muted }, role: 'status' },
-                query
-                  ? tt('emptySearch', { q: query })
-                  : t({
-                      all: 'emptyCards',
-                      generated: 'emptyGenerated',
-                      pending: 'emptyDone',
-                      stale: 'emptyStale',
-                    }[filter]))
-            : (grouped
-                ? h('div', null,
-                  ...grouped.map(([modulePath, list]) => h('section', {
-                    key: modulePath, style: { marginBottom: 16 },
-                  },
-                    h('h3', {
-                      style: {
-                        margin: '0 0 8px', fontSize: 14, fontWeight: 600,
-                        color: 'var(--dsw-alias-label-primary, #111827)',
-                      },
-                    }, modulePath === '.' ? t('groupRoot') : modulePath),
-                    renderCards(list))))
-                : renderCards(visible)),
-          filtered.length > 0 && h('div', {
-            style: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 12, fontSize: 12, ...muted },
-          },
-            h('span', null, tt('showing', { shown: visible.length, total: filtered.length })),
-            filtered.length > visible.length && h('button', {
-              type: 'button', style: buttonStyle,
-              onClick: guard('load-more', () => setVisibleCount(n => n + 120)),
-            }, tt('loadMore', { n: filtered.length - visible.length })),
-          ),
-          // 内联详情列（切片 1 不开新页面；Escape 或按钮关闭）
-          detail && h(DetailPane, {
-            row: detail, references: detailReferences, imports: detailImports,
-            dependents: detailDependents,
-            importDepth, onImportDepth: setImportDepth,
-            callers: detailCallers, callees: detailCallees,
-            wikiCitations: detailWikiCitations,
-            onOpenWiki: guard('open-wiki-citation', openWikiCitation),
-            onOpenFile: guard('open-file', (path) => {
-              const row = rowByPath.get(path)
-              if (row) openDetail(row)
-            }),
-            t, tt, onClose: guard('close-detail', () => closeDetail()),
-          }),
-          ),
-          // Wiki 页签：页面列表与单页原文浏览（切片 3）
-          tab === 'wiki' && h(WikiPanel, {
-            entries: wikis,
-            meta: wikiMeta,
-            selected: wikiSelected,
-            query: wikiQuery,
-            targetSection: wikiTargetSection,
-            onQuery: setWikiQuery,
-            onSelect: guard('open-wiki', (entry) => openWikiEntry(entry)),
-            onClose: guard('close-wiki', () => { setWikiTargetSection(''); closeWiki() }),
-            t, tt,
-          }),
-          // 记忆页签：条目列表（状态徽章）与单条原文浏览（Phase 4）
-          tab === 'memory' && h(MemoryPanel, {
-            entries: memories,
-            selected: memorySelected,
-            onSelect: guard('open-memory', (entry) => openMemory(entry)),
-            onClose: guard('close-memory', () => closeMemory()),
-            t, tt,
-          }),
-        ),
-        // 总览模式：每行一个工作区的生成状态（切片 2）
-        overview && h(OverviewPanel, {
-          rows: overviewRows, status: overviewStatus, t, tt,
-          onOpen: guard('open-workspace', (workspaceId) => {
+          onCloseDetail: closeDetail,
+          wikiMeta, wikiSelected, wikiQuery, onWikiQuery: setWikiQuery,
+          wikiTargetSection, onWikiTargetSection: setWikiTargetSection,
+          onOpenWikiEntry: openWikiEntry, onCloseWiki: closeWiki,
+          memorySelected, onOpenMemory: openMemory, onCloseMemory: closeMemory,
+          overviewRows, overviewStatus,
+          onOpenWorkspace: guard('open-workspace', (workspaceId) => {
             setSelected(workspaceId)
             setOverview(false)
           }),
         }),
-
-        message && h('p', {
-          role: 'status', 'aria-live': 'polite',
-          style: { margin: '12px 0 0', fontSize: 14, color: 'var(--dsw-alias-label-primary, #111827)' },
-        }, message),
-        notice,
-        ),
       ),
       )
     }
