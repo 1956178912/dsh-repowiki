@@ -95,6 +95,59 @@ test('DOM 集成：真实 click 事件打开卡片详情（用户动作的端到
   assert.ok(!regionText.includes('"schemaVersion"'), '详情不应残留 frontmatter JSON')
 })
 
+test('DOM 集成：CRLF 语料下卡片与 Wiki 正文正常渲染（Windows 检出回归）', async () => {
+  // 回归 v0.355：Windows runner（autocrlf）把语料以 CRLF 检出时——
+  // ① parseCardText 的 `^---\n` 边界失效 → 全部卡片被丢弃、瓦片退化为 pending；
+  // ② renderMarkdown 里 `# 标题\r` 不匹配任何块级分支（JS 的 `.` 不含 \r、
+  //    无 /m 时 `$` 不在 \r 前断言），跌进不推进行号的段落兜底 → 死循环至堆 OOM。
+  // 两处入口统一归一化 LF 后恢复。
+  const { container } = await mountLoaded({
+    Page,
+    wrapRead: (read) => async (sessionId, rel, range, signal) => {
+      const res = await read(sessionId, rel, range, signal)
+      if (!res.ok) return res
+      // 把分页文本统一改成 CRLF（模拟 Windows 检出；只替换无 \r 前缀的 \n）
+      const crlf = res.value.text.replace(/(?<!\r)\n/g, '\r\n')
+      return { ...res, value: { ...res.value, text: crlf } }
+    },
+  })
+  // ① 已生成卡片不应被丢弃：卡片标题以 ｜ 分隔（fixture 知识卡形态）
+  const cardTile = cardTilesOf(container)
+    .find((b) => b.getAttribute('aria-label').includes('｜'))
+  assert.ok(cardTile, 'CRLF 语料下已生成卡片不应因 frontmatter 解析失败被丢弃')
+  await act(async () => {
+    cardTile.click()
+    await new Promise((r) => setTimeout(r, 30))
+  })
+  const detail = container.querySelector('[role="region"]')
+  assert.ok(detail, 'CRLF 下卡片详情应渲染')
+  assert.ok(!detail.textContent.includes('"schemaVersion"'), 'CRLF 下 frontmatter 也应被剥离')
+
+  // ② Wiki 页面正文渲染（旧版本在此死循环直至堆 OOM）
+  await act(async () => {
+    document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  const wikiTab = [...container.querySelectorAll('button')]
+    .find((b) => b.textContent.startsWith('viewWiki'))
+  await act(async () => {
+    wikiTab.click()
+    await new Promise((r) => setTimeout(r, 30))
+  })
+  const wikiEntry = [...container.querySelectorAll('button[aria-label]')]
+    .find((b) => b.getAttribute('aria-label') === '资产目录与配置管理')
+  assert.ok(wikiEntry, 'Wiki 列表应按 frontmatter 标题渲染条目（CRLF 下标题解析也失效过）')
+  await act(async () => {
+    wikiEntry.click()
+    await new Promise((r) => setTimeout(r, 30))
+  })
+  const back = [...container.querySelectorAll('button[aria-label]')]
+    .find((b) => b.getAttribute('aria-label') === 'wikiBack')
+  assert.ok(back, 'CRLF 下 Wiki 页面详情应渲染（旧版本死循环/OOM）')
+  assert.ok([...container.querySelectorAll('h2')]
+    .some((h) => h.textContent === '资产目录与配置管理'), 'Wiki 正文标题应渲染为标题元素')
+  assert.ok(!container.textContent.includes('actionFailed'), '不应出现事件兜底错误')
+})
+
 test('DOM 集成：详情展示 import 级反向引用（真实语料 edges）', async () => {
   const { container } = await mountLoaded({ Page })
   const schemaTile = cardTilesOf(container).find(b => b.textContent.includes('src/schema.js'))

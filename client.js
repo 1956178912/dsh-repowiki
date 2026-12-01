@@ -585,7 +585,9 @@ window.__ModuleLoader__.load({
      * @returns {{meta:object, body:string}|null} 失败返回 null。
      */
     function parseCardText(text) {
-      const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text)
+      // 统一 LF：CRLF 文本（Windows 检出/手写编辑器）会让 `^---\n` 边界失效，
+      // frontmatter 解析失败 → 整张卡片被丢弃（瓦片退化为 pending）。
+      const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(String(text ?? '').replace(/\r\n?/g, '\n'))
       if (!m) return null
       try {
         const meta = JSON.parse(m[1])
@@ -1340,7 +1342,9 @@ window.__ModuleLoader__.load({
             const text = await readFileText(wf, sessionId, childRel, signal)
             let title = entry.name.replace(/\.md$/, '')
             let generatedAt = ''
-            const m = /^---\n([\s\S]*?)\n---\n/.exec(text)
+            // frontmatter 解析在归一化 LF 的副本上进行：CRLF 检出下原始文本的
+            // `---\n` 边界不成立，标题/时间戳会误退化为文件名。
+            const m = /^---\n([\s\S]*?)\n---\n/.exec(text.replace(/\r\n?/g, '\n'))
             if (m) {
               try {
                 const meta = JSON.parse(m[1])
@@ -4363,7 +4367,11 @@ window.__ModuleLoader__.load({
      * @returns {Array} React 元素数组。
      */
     function renderMarkdown(md) {
-      const lines = md.split('\n')
+      // 统一换行为 LF：Windows 检出（autocrlf）会把语料 .md 变成 CRLF，
+      // 此时 `.` 不匹配 \r、无 /m 时 `$` 不在 \r 前断言，导致 `# 标题\r`
+      // 之类行无法被任何块级分支识别而跌进空段落兜底——该兜底不推进行号，
+      // 会死循环耗尽内存。入口处归一化后各行解析逻辑无需逐处兼容 \r。
+      const lines = String(md ?? '').replace(/\r\n?/g, '\n').split('\n')
       const blocks = []
       // 标题锚点计数：与目录链接（#锚点）一致，重名标题追加序号
       const headingAnchors = new Map()
@@ -4500,6 +4508,10 @@ window.__ModuleLoader__.load({
           && !/^(#{1,6}\s|```|-{3,}$|>\s|[-*]\s|\d+\.\s|\s*([-*]|\d+\.)\s)/.test(lines[i])) {
           paraLines.push(lines[i]); i++
         }
+        // 兜底必须推进行号：只要本行既非空又没被段落收集器吃掉（例如
+        // 段落终止正则命中但无块级分支认领），说明该行形态超出解析器覆盖面；
+        // 不推进会让外层 while 永远重访同一行——死循环、内存无界增长。
+        if (paraLines.length === 0) i++
         blocks.push(h('p', { key: key++, style: paragraphStyle },
           ...inlineText(paraLines.join(' '))))
       }
