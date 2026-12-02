@@ -2263,6 +2263,35 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 卡片行的生成状态匹配（all/generated/pending/stale 四态）。
+     * generated 留有卡片的行、pending 留无卡片的行、stale 留已生成且
+     * 摘要已陈旧的行（staleSet 为 digest 比对结果）。
+     * @param {object} row - 卡片行。
+     * @param {string} filter - 生成状态筛选值。
+     * @param {Set<string>} staleSet - 陈旧卡片路径集合。
+     * @returns {boolean} 通过为 true。
+     */
+    function cardStatusMatches(row, filter, staleSet) {
+      if (filter === 'generated' && !row.card) return false
+      if (filter === 'pending' && row.card) return false
+      if (filter === 'stale' && !(row.card && staleSet.has(row.path))) return false
+      return true
+    }
+
+    /**
+     * 卡片行的语言与标签匹配（未启用对应筛选时恒通过）。
+     * @param {object} row - 卡片行。
+     * @param {string} langFilter - 语言筛选值（空串为未启用）。
+     * @param {string} tagFilter - 标签筛选值（空串为未启用）。
+     * @returns {boolean} 通过为 true。
+     */
+    function cardMetaMatches(row, langFilter, tagFilter) {
+      if (langFilter && row.lang !== langFilter) return false
+      if (tagFilter && !(row.card?.tags ?? []).includes(tagFilter)) return false
+      return true
+    }
+
+    /**
      * 过滤卡片行：按生成状态/语言/标签筛 + 词元评分命中，未启用词元时计 0 分。
      * @param {Array<object>} rows - 卡片行（buildCardRows 输出）。
      * @param {object} opts - { deferredQuery, filter, tagFilter, langFilter, staleSet, sortBy }。
@@ -2273,11 +2302,8 @@ window.__ModuleLoader__.load({
       const tokens = tokenizeClient(q)
       const matched = []
       for (const row of rows) {
-        if (filter === 'generated' && !row.card) continue
-        if (filter === 'pending' && row.card) continue
-        if (filter === 'stale' && !(row.card && staleSet.has(row.path))) continue
-        if (langFilter && row.lang !== langFilter) continue
-        if (tagFilter && !(row.card?.tags ?? []).includes(tagFilter)) continue
+        if (!cardStatusMatches(row, filter, staleSet)) continue
+        if (!cardMetaMatches(row, langFilter, tagFilter)) continue
         if (tokens.length > 0) {
           const score = scoreCard(row, tokens)
           if (score <= 0) continue
@@ -2738,6 +2764,35 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Escape 键处理器：卡片详情与记忆详情任一打开时关闭（共用一通道）。
+     * @param {object} deps - { detail, memorySelected, closeDetail, closeMemory }。
+     * @returns {(e:object)=>void} keydown 处理器。
+     */
+    function makeEscapeHandler({ detail, memorySelected, closeDetail, closeMemory }) {
+      return (e) => {
+        if (e.key !== 'Escape') return
+        if (detail) closeDetail()
+        if (memorySelected) closeMemory()
+      }
+    }
+
+    /**
+     * `/` 键处理器：卡片页签下聚焦搜索框（修饰键不触发，输入控件内不拦截）。
+     * @param {object} deps - { tab, searchRef }。
+     * @returns {(e:object)=>void} keydown 处理器。
+     */
+    function makeSearchShortcutHandler({ tab, searchRef }) {
+      return (e) => {
+        if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
+        if (tab !== 'cards') return
+        const tag = String(e.target?.tagName ?? '').toLowerCase()
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return
+        e.preventDefault()
+        searchRef.current?.focus?.()
+      }
+    }
+
+    /**
      * 键盘快捷键：Escape 关闭详情（卡片/记忆共用），卡片页按 `/` 聚焦搜索框。
      * 两个 effect 的依赖数组（[detail, memorySelected] / [tab]）与拆分前一致，
      * 成员函数沿用调用方传入的闭包（保持原有的陈旧闭包语义）。
@@ -2748,25 +2803,14 @@ window.__ModuleLoader__.load({
       // Escape 关闭详情（卡片详情与记忆详情共用）
       useEffect(() => {
         if (!detail && !memorySelected) return
-        const onKey = (e) => {
-          if (e.key !== 'Escape') return
-          if (detail) closeDetail()
-          if (memorySelected) closeMemory()
-        }
+        const onKey = makeEscapeHandler({ detail, memorySelected, closeDetail, closeMemory })
         document.addEventListener('keydown', onKey)
         return () => document.removeEventListener('keydown', onKey)
       }, [detail, memorySelected])
 
       // `/` 聚焦搜索框（输入控件内不拦截）
       useEffect(() => {
-        const onKey = (e) => {
-          if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
-          if (tab !== 'cards') return
-          const tag = String(e.target?.tagName ?? '').toLowerCase()
-          if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return
-          e.preventDefault()
-          searchRef.current?.focus?.()
-        }
+        const onKey = makeSearchShortcutHandler({ tab, searchRef })
         document.addEventListener('keydown', onKey)
         return () => document.removeEventListener('keydown', onKey)
       }, [tab])
