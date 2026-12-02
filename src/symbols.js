@@ -1805,6 +1805,103 @@ function scalaHeaderTerminator(lines, startIdx) {
 }
 
 /**
+ * 登记 Scala class/trait/object/enum 声明：解析可跨行的声明头，
+ * 按花括号块或 Scala 3 冒号缩进体计算块结束行并推入 ranges。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @param {string} kind - 声明种类（class/trait/object/enum）。
+ * @param {string} name - 声明名。
+ */
+function scalaPushTypeDecl(symbols, ranges, lines, i, trimmed, kind, name) {
+  const header = scalaHeaderTerminator(lines, i)
+  const blockEnd = header?.kind === 'brace'
+    ? findBlockEnd(lines, header.index)
+    : header?.kind === 'colon' ? scalaIndentBlockEnd(lines, header.index) : i + 1
+  symbols.push({
+    name,
+    kind: kind === 'trait' ? 'interface' : kind === 'enum' ? 'type' : 'class',
+    line: i + 1,
+    endLine: blockEnd,
+    exported: !/\b(?:private|protected)\b/.test(trimmed),
+  })
+  if (blockEnd > i + 1) ranges.push({ name, end: blockEnd })
+}
+
+/**
+ * 登记 Scala 3 extension 块的归属范围：不产出符号，仅把接收者类型名
+ * 作为后续 def 的 parent 推入 ranges。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - extension 行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @param {string} recv - 接收者参数文本。
+ */
+function scalaPushExtension(ranges, lines, i, trimmed, recv) {
+  const blockEnd = trimmed.includes('{') ? findBlockEnd(lines, i) : scalaIndentBlockEnd(lines, i)
+  if (blockEnd > i + 1) ranges.push({ name: scalaExtensionType(recv), end: blockEnd })
+}
+
+/**
+ * 登记 Scala 3 given 实例：花括号体 / `with`-`=` 缩进体 / 单行赋值，
+ * 匿名实例用类型名登记。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - given 行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @param {string} givenName - 登记名（显式名或类型名末段）。
+ */
+function scalaPushGiven(symbols, ranges, lines, i, trimmed, givenName) {
+  const blockEnd = trimmed.includes('{')
+    ? findBlockEnd(lines, i)
+    : /(?:with|=)\s*$/.test(trimmed) ? scalaIndentBlockEnd(lines, i) : i + 1
+  symbols.push({
+    name: givenName,
+    kind: 'variable',
+    line: i + 1,
+    endLine: blockEnd,
+    exported: !/\b(?:private|protected)\b/.test(trimmed),
+  })
+  if (blockEnd > i + 1) ranges.push({ name: givenName, end: blockEnd })
+}
+
+/**
+ * 登记 Scala def：按声明头种类计算结束行（花括号体 / 表达式体 /
+ * Scala 3 缩进体），在类或 given 范围内记为 method 并带 parent。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - def 行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @param {string} name - 方法名。
+ */
+function scalaPushDef(symbols, ranges, lines, i, trimmed, name) {
+  const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
+  // 花括号体 / 表达式体 / Scala 3 缩进体；声明头可跨行
+  const header = scalaHeaderTerminator(lines, i)
+  let endLine
+  if (header?.kind === 'brace') endLine = findBlockEnd(lines, header.index)
+  else if (header?.kind === 'assign') {
+    endLine = String(header.rest ?? '').trim() === ''
+      ? scalaIndentBlockEnd(lines, header.index)
+      : header.index + 1
+  } else {
+    endLine = i + 1
+  }
+  symbols.push({
+    name,
+    kind: parent ? 'method' : 'function',
+    line: i + 1,
+    endLine,
+    exported: !/\b(?:private|protected)\b/.test(trimmed),
+    ...(parent ? { parent } : {}),
+  })
+}
+
+/**
  * 提取 Scala 符号：class / case class / trait / object / enum / given 与 def。
  * object 记为 class（单例容器），trait 记为 interface，enum 记为 type，
  * given 实例记为 variable。支持 Scala 3 缩进语法：类型声明以 `:` 结尾、
@@ -1825,72 +1922,26 @@ function extractScala(lines) {
     const tm = new RegExp(`^${SCALA_MODIFIERS}(?<kind>class|trait|object|enum)\\s+(?<name>[A-Za-z_]\\w*)`).exec(trimmed)
     if (tm) {
       // 花括号块 / Scala 3 冒号模板；声明头可跨行（参数逐行书写）
-      const header = scalaHeaderTerminator(lines, i)
-      const blockEnd = header?.kind === 'brace'
-        ? findBlockEnd(lines, header.index)
-        : header?.kind === 'colon' ? scalaIndentBlockEnd(lines, header.index) : i + 1
-      const rawKind = tm.groups.kind
-      const name = tm.groups.name
-      symbols.push({
-        name,
-        kind: rawKind === 'trait' ? 'interface' : rawKind === 'enum' ? 'type' : 'class',
-        line: i + 1,
-        endLine: blockEnd,
-        exported: !/\b(?:private|protected)\b/.test(trimmed),
-      })
-      if (blockEnd > i + 1) ranges.push({ name, end: blockEnd })
+      scalaPushTypeDecl(symbols, ranges, lines, i, trimmed, tm.groups.kind, tm.groups.name)
       continue
     }
 
     // Scala 3 extension (s: String)：不产出符号，只作为方法归属范围
     const em = new RegExp(`^${SCALA_MODIFIERS}extension\\s*\\((?<recv>[^)]*)\\)`).exec(trimmed)
     if (em) {
-      const blockEnd = trimmed.includes('{') ? findBlockEnd(lines, i) : scalaIndentBlockEnd(lines, i)
-      if (blockEnd > i + 1) ranges.push({ name: scalaExtensionType(em.groups.recv), end: blockEnd })
+      scalaPushExtension(ranges, lines, i, trimmed, em.groups.recv)
       continue
     }
 
     // Scala 3 given [Name]: Type with / 单行赋值：匿名实例用类型名登记
     const gm = new RegExp(`^${SCALA_MODIFIERS}given\\s+(?:(?<name>[A-Za-z_]\\w*)\\s*:\\s*)?(?<type>[A-Za-z_][\\w.]*)`).exec(trimmed)
     if (gm) {
-      const givenName = gm.groups.name || gm.groups.type.split('.').pop()
-      const blockEnd = trimmed.includes('{')
-        ? findBlockEnd(lines, i)
-        : /(?:with|=)\s*$/.test(trimmed) ? scalaIndentBlockEnd(lines, i) : i + 1
-      symbols.push({
-        name: givenName,
-        kind: 'variable',
-        line: i + 1,
-        endLine: blockEnd,
-        exported: !/\b(?:private|protected)\b/.test(trimmed),
-      })
-      if (blockEnd > i + 1) ranges.push({ name: givenName, end: blockEnd })
+      scalaPushGiven(symbols, ranges, lines, i, trimmed, gm.groups.name || gm.groups.type.split('.').pop())
       continue
     }
 
     const fm = new RegExp(`^${SCALA_MODIFIERS}def\\s+(?<name>[A-Za-z_$][\\w$]*)`).exec(trimmed)
-    if (fm && fm.groups.name !== 'this') {
-      const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
-      // 花括号体 / 表达式体 / Scala 3 缩进体；声明头可跨行
-      const header = scalaHeaderTerminator(lines, i)
-      let endLine
-      if (header?.kind === 'brace') endLine = findBlockEnd(lines, header.index)
-      else if (header?.kind === 'assign') {
-        endLine = String(header.rest ?? '').trim() === ''
-          ? scalaIndentBlockEnd(lines, header.index)
-          : header.index + 1
-      } else {
-        endLine = i + 1
-      }
-      symbols.push({
-        name: fm.groups.name,
-        kind: parent ? 'method' : 'function',
-        line: i + 1,
-        endLine,
-        exported: !/\b(?:private|protected)\b/.test(trimmed),
-        ...(parent ? { parent } : {}),
-      })
-    }
+    if (fm && fm.groups.name !== 'this') scalaPushDef(symbols, ranges, lines, i, trimmed, fm.groups.name)
   }
   return symbols
 }
@@ -2937,6 +2988,111 @@ function rParenEnd(codeLines, startIdx) {
   return opened ? codeLines.length : startIdx + 1
 }
 
+/** R 顶层函数赋值：`name <- function(` / `name <<- function(` / `name = function(` */
+const R_FN_ASSIGN_RE = /^([A-Za-z_.][\w.]*)\s*(?:<<-|<-|=)\s*function\s*\(/
+/** R S4 / R6 类声明：setClass("Name" / setRefClass( / R6Class("Name" */
+const R_CLASS_DECL_RE = /(?:setClass|setRefClass|R6Class)\s*\(\s*["']([A-Za-z_.][\w.]*)["']/
+/** R S4 泛型声明：setGeneric("Name" */
+const R_GENERIC_RE = /setGeneric\s*\(\s*["']([A-Za-z_.][\w.]*)["']/
+/** R S4 方法：setMethod("name", "Class" / signature("Class" / c("Class" */
+const R_S4_METHOD_RE = /setMethod\s*\(\s*["']([A-Za-z_.][\w.]*)["']\s*,\s*(?:signature\s*\(\s*|c\s*\(\s*)?["']([A-Za-z_.][\w.]*)["']/
+/** R6/S4 类调用体内的方法赋值：`initialize = function(` */
+const R_CLASS_METHOD_RE = /^([A-Za-z_.][\w.]*)\s*=\s*function\s*\(/
+
+/**
+ * 登记 R6/S4 类调用体内的方法（`initialize = function(...)`）：归属类名，
+ * 不当作顶层函数。命中时写入 symbols 与 methodEnds（方法体结束行），
+ * 让主循环跳过方法体内部的赋值。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} codeLines - 已去注释与字符串内容的代码行。
+ * @param {number} i - 当前行索引（0-based）。
+ * @param {Array<{name:string, end:number}>} classRanges - 当前类范围栈。
+ * @param {number[]} methodEnds - 已登记方法的结束行栈。
+ * @returns {boolean} 命中类内方法赋值返回 true。
+ */
+function rPushClassMethod(symbols, codeLines, i, classRanges, methodEnds) {
+  if (classRanges.length === 0 || methodEnds.length !== 0) return false
+  const method = R_CLASS_METHOD_RE.exec(codeLines[i].trim())
+  if (!method) return false
+  const end = rFunctionEnd(codeLines, i)
+  symbols.push({
+    name: method[1],
+    kind: 'method',
+    line: i + 1,
+    endLine: end,
+    exported: false,
+    parent: classRanges[classRanges.length - 1].name,
+  })
+  if (end > i + 1) methodEnds.push(end)
+  return true
+}
+
+/**
+ * 登记 R 顶层声明：函数赋值、S4/R6 类（同时推入 classRanges）、
+ * S4 泛型与 S4 方法。类名在字符串字面量里，故 classRe/genericRe/
+ * s4MethodRe 读原始行（注释行 codeLines 为空，已被前置空行检查排除）。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} codeLines - 已去注释与字符串内容的代码行。
+ * @param {string[]} lines - 原始代码行。
+ * @param {number} i - 当前行索引（0-based）。
+ * @param {Array<{name:string, end:number}>} classRanges - 当前类范围栈。
+ * @param {number} depth - 当前顶层花括号深度。
+ * @returns {boolean} 命中任一顶层声明返回 true。
+ */
+function rPushTopLevelDecl(symbols, codeLines, lines, i, classRanges, depth) {
+  if (classRanges.length !== 0 || depth !== 0) return false
+  const line = codeLines[i].trim()
+  if (line === '') return false
+  const fn = R_FN_ASSIGN_RE.exec(line)
+  if (fn) {
+    symbols.push({
+      name: fn[1],
+      kind: 'function',
+      line: i + 1,
+      endLine: rFunctionEnd(codeLines, i),
+      exported: !fn[1].startsWith('.'),
+    })
+    return true
+  }
+  const cls = R_CLASS_DECL_RE.exec(lines[i])
+  if (cls) {
+    const end = rParenEnd(codeLines, i)
+    symbols.push({
+      name: cls[1],
+      kind: 'class',
+      line: i + 1,
+      endLine: end,
+      exported: !cls[1].startsWith('.'),
+    })
+    classRanges.push({ name: cls[1], end })
+    return true
+  }
+  const generic = R_GENERIC_RE.exec(lines[i])
+  if (generic) {
+    symbols.push({
+      name: generic[1],
+      kind: 'function',
+      line: i + 1,
+      endLine: rParenEnd(codeLines, i),
+      exported: !generic[1].startsWith('.'),
+    })
+    return true
+  }
+  const s4Method = R_S4_METHOD_RE.exec(lines[i])
+  if (s4Method) {
+    symbols.push({
+      name: s4Method[1],
+      kind: 'method',
+      line: i + 1,
+      endLine: rParenEnd(codeLines, i),
+      exported: false,
+      parent: s4Method[2],
+    })
+    return true
+  }
+  return false
+}
+
 /**
  * 提取 R 符号：`name <- function(...)` / `name = function(...)`（含
  * `<<-`）与 `setClass("Name", ...)` / `R6Class("Name", ...)` 类声明。
@@ -2948,11 +3104,6 @@ function rParenEnd(codeLines, startIdx) {
 function extractR(lines) {
   const codeLines = rCodeLines(lines)
   const symbols = []
-  const fnRe = /^([A-Za-z_.][\w.]*)\s*(?:<<-|<-|=)\s*function\s*\(/
-  const classRe = /(?:setClass|setRefClass|R6Class)\s*\(\s*["']([A-Za-z_.][\w.]*)["']/
-  const genericRe = /setGeneric\s*\(\s*["']([A-Za-z_.][\w.]*)["']/
-  const s4MethodRe = /setMethod\s*\(\s*["']([A-Za-z_.][\w.]*)["']\s*,\s*(?:signature\s*\(\s*|c\s*\(\s*)?["']([A-Za-z_.][\w.]*)["']/
-  const methodRe = /^([A-Za-z_.][\w.]*)\s*=\s*function\s*\(/
   /** @type {Array<{name:string, end:number}>} 类调用范围 */
   const classRanges = []
   /** @type {number[]} 已登记方法的结束行（跳过方法体内部的赋值） */
@@ -2965,81 +3116,14 @@ function extractR(lines) {
     while (methodEnds.length > 0 && methodEnds[methodEnds.length - 1] <= i + 1) {
       methodEnds.pop()
     }
-    const line = codeLines[i].trim()
     const inClass = classRanges.length > 0
-    if (line !== '' && inClass && methodEnds.length === 0) {
-      // R6/S4 类调用体内的方法（`initialize = function...`）：归属类名，
-      // 不当作顶层函数；`public = list(` 等非函数赋值不匹配
-      const method = methodRe.exec(line)
-      if (method) {
-        const end = rFunctionEnd(codeLines, i)
-        symbols.push({
-          name: method[1],
-          kind: 'method',
-          line: i + 1,
-          endLine: end,
-          exported: false,
-          parent: classRanges[classRanges.length - 1].name,
-        })
-        if (end > i + 1) methodEnds.push(end)
-        depth += rBraceDelta(codeLines[i])
-        continue
-      }
+    if (inClass && rPushClassMethod(symbols, codeLines, i, classRanges, methodEnds)) {
+      depth += rBraceDelta(codeLines[i])
+      continue
     }
-    if (!inClass && depth === 0 && line !== '') {
-      const fn = fnRe.exec(line)
-      if (fn) {
-        symbols.push({
-          name: fn[1],
-          kind: 'function',
-          line: i + 1,
-          endLine: rFunctionEnd(codeLines, i),
-          exported: !fn[1].startsWith('.'),
-        })
-        depth += rBraceDelta(codeLines[i])
-        continue
-      }
-      // 类名在字符串字面量里：codeLines 已清空字符串内容，这里读原始行
-      // （注释行 codeLines 为空，不会进入本分支）
-      const cls = classRe.exec(lines[i])
-      if (cls) {
-        const end = rParenEnd(codeLines, i)
-        symbols.push({
-          name: cls[1],
-          kind: 'class',
-          line: i + 1,
-          endLine: end,
-          exported: !cls[1].startsWith('.'),
-        })
-        classRanges.push({ name: cls[1], end })
-        depth += rBraceDelta(codeLines[i])
-        continue
-      }
-      const generic = genericRe.exec(lines[i])
-      if (generic) {
-        symbols.push({
-          name: generic[1],
-          kind: 'function',
-          line: i + 1,
-          endLine: rParenEnd(codeLines, i),
-          exported: !generic[1].startsWith('.'),
-        })
-        depth += rBraceDelta(codeLines[i])
-        continue
-      }
-      const s4Method = s4MethodRe.exec(lines[i])
-      if (s4Method) {
-        symbols.push({
-          name: s4Method[1],
-          kind: 'method',
-          line: i + 1,
-          endLine: rParenEnd(codeLines, i),
-          exported: false,
-          parent: s4Method[2],
-        })
-        depth += rBraceDelta(codeLines[i])
-        continue
-      }
+    if (!inClass && rPushTopLevelDecl(symbols, codeLines, lines, i, classRanges, depth)) {
+      depth += rBraceDelta(codeLines[i])
+      continue
     }
     depth += rBraceDelta(codeLines[i])
   }
