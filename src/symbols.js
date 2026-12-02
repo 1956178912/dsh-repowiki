@@ -3131,6 +3131,100 @@ function extractR(lines) {
 }
 
 /**
+ * 可嵌套块注释段掩码（Julia `#= … =#` / Nim `#[ … ]#` 通用）：开符计深、
+ * 闭符计浅，深度归零即交还调用方续扫代码模式。块注释内容只累加 masked
+ * （code 视图不收——依赖提取不读块注释，两语言原实现即如此）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @param {number} blockDepth - 进入段时的块注释深度（> 0）。
+ * @param {string} open - 块注释开符（2 字符）。
+ * @param {string} close - 块注释闭符（2 字符）。
+ * @returns {{nextI:number, masked:string, blockDepth:number}} 段结果与剩余深度。
+ */
+function maskNestedBlock(raw, i, blockDepth, open, close) {
+  let masked = ''
+  while (i < raw.length && blockDepth > 0) {
+    if (raw.startsWith(open, i)) { blockDepth++; i += open.length; masked += '  '; continue }
+    if (raw.startsWith(close, i)) { blockDepth--; i += close.length; masked += '  '; continue }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, blockDepth }
+}
+
+/**
+ * 三引号字符串段扫描（Julia/Nim 通用）：内容保留原文于 code、masked 置空，
+ * 直到闭合的 `"""`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function maskTripleQuote(raw, i) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    if (raw.startsWith('"""', i)) return { nextI: i + 3, code: code + '"""', masked: masked + '   ', closed: true }
+    code += raw[i]
+    masked += ' '
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * 普通字符串段扫描（Julia/Nim 通用）：反斜杠转义成对跳过（code 保留原文、
+ * masked 置空），未转义闭引号结束（闭引号字符保留进 masked，与两语言
+ * 原实现的配平口径一致）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 开引号后一位置。
+ * @param {string} quote - 引号字符（`"` 或 `'`）。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function maskQuote(raw, i, quote) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    code += ch
+    if (ch === '\\' && i + 1 < raw.length) {
+      code += raw[i + 1]
+      masked += '  '
+      i += 2
+      continue
+    }
+    if (ch === quote) return { nextI: i + 1, code, masked: masked + ch, closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * 代码模式段扫描（Julia/Nim 通用）：blockOpen 开块注释、`#` 行注释截断、
+ * `"""`/`"`/`'` 开字符串；返回段双视图与切换目标模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @param {string} blockOpen - 块注释开符（2 字符，`#=` 或 `#[`）。
+ * @returns {{nextI:number, code:string, masked:string,
+ *   mode:'code'|'comment'|'block'|'triple'|'quote', quoteChar?:string}} 段结果。
+ */
+function maskCodeMode(raw, i, blockOpen) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (raw.startsWith(blockOpen, i)) return { nextI: i + 2, code, masked: masked + '  ', mode: 'block' }
+    if (ch === '#') return { nextI: raw.length, code, masked, mode: 'comment' }
+    if (raw.startsWith('"""', i)) return { nextI: i + 3, code: code + '"""', masked: masked + '   ', mode: 'triple' }
+    if (ch === '"' || ch === "'") return { nextI: i + 1, code: code + ch, masked: masked + ch, mode: 'quote', quoteChar: ch }
+    code += ch
+    masked += ch
+    i++
+  }
+  return { nextI: i, code, masked, mode: 'code' }
+}
+
+/**
  * 扫描 Julia 源码行：去除 `#` 行注释与可嵌套的 `#= … =#` 块注释，
  * 并把字符串内容（含跨行 `"` 与三引号 `"""`）替换为空格。返回保留字符串
  * 内容的 `code` 与掩码行 `masked`（列位置对齐），依赖提取读路径用前者。
@@ -3140,54 +3234,39 @@ function extractR(lines) {
 export function juliaScan(lines) {
   const out = []
   let blockDepth = 0
+  /** @type {string|null} */
   let quote = null
   for (const raw of lines) {
     let code = ''
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
+    let i = 0
+    while (i < raw.length) {
       if (blockDepth > 0) {
-        if (raw.startsWith('#=', i)) { blockDepth++; masked += '  '; i++; continue }
-        if (raw.startsWith('=#', i)) { blockDepth--; masked += '  '; i++; continue }
-        masked += ' '
-        continue
+        const seg = maskNestedBlock(raw, i, blockDepth, '#=', '=#')
+        masked += seg.masked
+        blockDepth = seg.blockDepth
+        i = seg.nextI
+      } else if (quote === '"""') {
+        const seg = maskTripleQuote(raw, i)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else if (quote) {
+        const seg = maskQuote(raw, i, quote)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = maskCodeMode(raw, i, '#=')
+        code += seg.code
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'block') blockDepth = 1
+        else if (seg.mode === 'triple') quote = '"""'
+        else if (seg.mode === 'quote') quote = seg.quoteChar
       }
-      if (quote === '"""') {
-        if (raw.startsWith('"""', i)) {
-          quote = null
-          code += '"""'
-          masked += '   '
-          i += 2
-          continue
-        }
-        code += ch
-        masked += ' '
-        continue
-      }
-      if (quote) {
-        code += ch
-        if (ch === '\\' && i + 1 < raw.length) {
-          code += raw[i + 1]
-          masked += '  '
-          i++
-          continue
-        }
-        if (ch === quote) { quote = null; masked += ch; continue }
-        masked += ' '
-        continue
-      }
-      if (raw.startsWith('#=', i)) { blockDepth = 1; masked += '  '; i++; continue }
-      if (ch === '#') break
-      if (raw.startsWith('"""', i)) {
-        quote = '"""'
-        code += '"""'
-        masked += '   '
-        i += 2
-        continue
-      }
-      if (ch === '"' || ch === "'") { quote = ch; code += ch; masked += ch; continue }
-      code += ch
-      masked += ch
     }
     out.push({ code, masked })
   }
@@ -3420,54 +3499,39 @@ function extractJulia(lines) {
 export function nimScan(lines) {
   const out = []
   let blockDepth = 0
+  /** @type {string|null} */
   let quote = null
   for (const raw of lines) {
     let code = ''
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
+    let i = 0
+    while (i < raw.length) {
       if (blockDepth > 0) {
-        if (raw.startsWith('#[', i)) { blockDepth++; masked += '  '; i++; continue }
-        if (raw.startsWith(']#', i)) { blockDepth--; masked += '  '; i++; continue }
-        masked += ' '
-        continue
+        const seg = maskNestedBlock(raw, i, blockDepth, '#[', ']#')
+        masked += seg.masked
+        blockDepth = seg.blockDepth
+        i = seg.nextI
+      } else if (quote === '"""') {
+        const seg = maskTripleQuote(raw, i)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else if (quote) {
+        const seg = maskQuote(raw, i, quote)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = maskCodeMode(raw, i, '#[')
+        code += seg.code
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'block') blockDepth = 1
+        else if (seg.mode === 'triple') quote = '"""'
+        else if (seg.mode === 'quote') quote = seg.quoteChar
       }
-      if (quote === '"""') {
-        if (raw.startsWith('"""', i)) {
-          quote = null
-          code += '"""'
-          masked += '   '
-          i += 2
-          continue
-        }
-        code += ch
-        masked += ' '
-        continue
-      }
-      if (quote) {
-        code += ch
-        if (ch === '\\' && i + 1 < raw.length) {
-          code += raw[i + 1]
-          masked += '  '
-          i++
-          continue
-        }
-        if (ch === quote) { quote = null; masked += ch; continue }
-        masked += ' '
-        continue
-      }
-      if (raw.startsWith('#[', i)) { blockDepth = 1; masked += '  '; i++; continue }
-      if (ch === '#') break
-      if (raw.startsWith('"""', i)) {
-        quote = '"""'
-        code += '"""'
-        masked += '   '
-        i += 2
-        continue
-      }
-      if (ch === '"' || ch === "'") { quote = ch; code += ch; masked += ch; continue }
-      code += ch
-      masked += ch
     }
     out.push({ code, masked })
   }
@@ -4777,6 +4841,74 @@ function extractHcl(lines) {
 }
 
 /**
+ * Groovy 块注释段掩码（不可嵌套）：内容置空，直到闭合的 `*\/`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function groovyMaskBlock(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    if (raw[i] === '*' && raw[i + 1] === '/') return { nextI: i + 2, masked: masked + '  ', closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * Groovy 字符串段掩码：三引号串直到闭合三引号（masked 保留引号字符）；
+ * 普通串反斜杠转义成对跳过、未转义闭引号结束（闭引号保留进 masked）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 开引号后一位置。
+ * @param {string} quote - 引号字符或三引号字符串（`"`、`'`、`"""`、`'''`）。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function groovyMaskQuote(raw, i, quote) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (quote.length === 3) {
+      if (raw.startsWith(quote, i)) return { nextI: i + 3, masked: masked + quote, closed: true }
+      masked += ' '
+      i++
+      continue
+    }
+    if (ch === '\\') { i += 2; masked += '  '; continue }
+    if (ch === quote) return { nextI: i + 1, masked: masked + ch, closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * Groovy 代码模式段扫描：`//` 行注释截断、`/*` 开块注释、`"`/`'` 开
+ * 字符串（同行三引号优先）；返回段掩码与切换目标模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string,
+ *   mode:'code'|'comment'|'block'|'quote', quoteChar?:string}} 段结果。
+ */
+function groovyScanCodeMode(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    const next = raw[i + 1]
+    if (ch === '/' && next === '/') return { nextI: raw.length, masked, mode: 'comment' }
+    if (ch === '/' && next === '*') return { nextI: i + 2, masked: masked + '  ', mode: 'block' }
+    if (ch === '"' || ch === "'") {
+      const triple = ch.repeat(3)
+      if (raw.startsWith(triple, i)) return { nextI: i + 3, masked: masked + triple, mode: 'quote', quoteChar: triple }
+      return { nextI: i + 1, masked: masked + ch, mode: 'quote', quoteChar: ch }
+    }
+    masked += ch
+    i++
+  }
+  return { nextI: i, masked, mode: 'code' }
+}
+
+/**
  * 扫描 Groovy 源码行：`//` 行注释截断、`/* … *\/` 块注释与单/双引号
  * 字符串（含三引号）内容替换为空格。
  * @param {string[]} lines - 源码行。
@@ -4785,38 +4917,29 @@ function extractHcl(lines) {
 export function groovyScan(lines) {
   const out = []
   let inBlock = false
+  /** @type {string|null} */
   let quote = null
   for (const raw of lines) {
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (inBlock) {
-        if (ch === '*' && next === '/') { inBlock = false; i++; masked += '  ' }
-        else masked += ' '
-        continue
+        const seg = groovyMaskBlock(raw, i)
+        masked += seg.masked
+        inBlock = !seg.closed
+        i = seg.nextI
+      } else if (quote) {
+        const seg = groovyMaskQuote(raw, i, quote)
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = groovyScanCodeMode(raw, i)
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'block') inBlock = true
+        else if (seg.mode === 'quote') quote = seg.quoteChar
       }
-      if (quote) {
-        if (quote.length === 3) {
-          if (raw.startsWith(quote, i)) { masked += quote; i += 2; quote = null; continue }
-          masked += ' '
-          continue
-        }
-        if (ch === '\\') { i++; masked += '  ' }
-        else if (ch === quote) { quote = null; masked += ch }
-        else masked += ' '
-        continue
-      }
-      if (ch === '/' && next === '/') break
-      if (ch === '/' && next === '*') { inBlock = true; i++; masked += '  '; continue }
-      if (ch === '"' || ch === "'") {
-        const triple = ch.repeat(3)
-        if (raw.startsWith(triple, i)) { quote = triple; masked += triple; i += 2; continue }
-        quote = ch
-        masked += ch
-        continue
-      }
-      masked += ch
     }
     out.push(masked)
   }
