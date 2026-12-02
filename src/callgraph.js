@@ -1099,6 +1099,121 @@ export function extractReceiverOrigins(lines, symbols, lang = '', receiverNames 
 }
 
 /**
+ * 筛选可调用符号（函数/方法，且行号区间完整）。
+ * @param {object[]} symbols - 文件符号。
+ * @returns {object[]} 可调用符号。
+ */
+function callableSymbols(symbols) {
+  return (Array.isArray(symbols) ? symbols : []).filter(sym =>
+    sym && CALLABLE_KINDS.has(sym.kind) && typeof sym.name === 'string'
+    && Number.isInteger(sym.line) && Number.isInteger(sym.endLine))
+}
+
+/**
+ * 定位行号所属的最近（起始行最大）可调用符号：嵌套闭包归属到内层。
+ * @param {object[]} callables - 可调用符号。
+ * @param {number} ownerLine - 当前行号（1-based）。
+ * @returns {{owner:string|null, ownerParent:string}} 归属符号名与父类名。
+ */
+function ownerOfLine(callables, ownerLine) {
+  let owner = null
+  let ownerParent = ''
+  let ownerStart = -1
+  for (const sym of callables) {
+    if (sym.line <= ownerLine && ownerLine <= sym.endLine && sym.line > ownerStart) {
+      owner = sym.name
+      ownerParent = typeof sym.parent === 'string' ? sym.parent : ''
+      ownerStart = sym.line
+    }
+  }
+  return { owner, ownerParent }
+}
+
+/**
+ * 提取单行的全部调用点：捕获可选限定符（`name(`、`recv.name(`、
+ * `a.b.c.name(`），receiver 保持末段（兼容既有语义），多段（≥2）时
+ * 额外记完整链 receiverChain 供归因层降级到链根查来源；关键字与
+ * 定义行上的签名不计。达到单文件调用点上限即停。
+ * @param {string} line - 遮蔽后的源码行。
+ * @param {number} ownerLine - 当前行号（1-based）。
+ * @param {string|null} owner - 归属符号名。
+ * @param {string} ownerParent - 归属父类名。
+ * @param {Set<string>} definedHere - 本行定义的符号名（签名，不是调用）。
+ * @param {Set<string>} keywords - 非调用的关键字集合。
+ * @param {Map<string, string>} receiverTypes - receiver → 推断类型。
+ * @param {object[]} sites - 调用点收集表（就地追加）。
+ * @returns {void}
+ */
+function matchSitesForLine(line, ownerLine, owner, ownerParent, definedHere, keywords, receiverTypes, sites) {
+  const pattern = /\b((?:[A-Za-z_$][\w$]*\s*\.\s*)+)?([A-Za-z_$][\w$]*)\s*\(/g
+  let match = pattern.exec(line)
+  while (match !== null) {
+    const qual = match[1] ?? ''
+    const name = match[2]
+    const segs = qual.length > 0 ? qual.split('.').map(seg => seg.trim()).filter(Boolean) : []
+    const receiver = segs.length > 0 ? segs[segs.length - 1] : ''
+    const receiverChain = segs.length > 1 ? segs.join('.') : undefined
+    if (!keywords.has(name) && !definedHere.has(name)) {
+      sites.push({
+        name, line: ownerLine, owner, ownerParent, receiver,
+        ...(receiverChain ? { receiverChain } : {}),
+        ...(receiver && receiverTypes.has(receiver) ? { receiverType: receiverTypes.get(receiver) } : {}),
+      })
+      if (sites.length >= MAX_CALL_SITES_PER_FILE) return
+    }
+    match = pattern.exec(line)
+  }
+}
+
+/**
+ * 遮蔽后的源码逐行提取调用点（总数不超过单文件上限）。
+ * @param {string[]} masked - 遮蔽后的源码行。
+ * @param {Set<string>} keywords - 非调用的关键字集合。
+ * @param {object[]} callables - 可调用符号。
+ * @param {Map<string, string>} receiverTypes - receiver → 推断类型。
+ * @returns {Array<{name:string, line:number, owner:string|null,
+ *   ownerParent:string, receiver:string, receiverType?:string}>} 调用点。
+ */
+function collectCallSites(masked, keywords, callables, receiverTypes) {
+  const sites = []
+  for (let i = 0; i < masked.length && sites.length < MAX_CALL_SITES_PER_FILE; i += 1) {
+    const ownerLine = i + 1
+    // 最近（起始行最大）的包含函数：嵌套闭包归属到内层
+    const { owner, ownerParent } = ownerOfLine(callables, ownerLine)
+    // 定义行上的 `name(` 是签名，不是调用
+    const definedHere = new Set(callables.filter(sym => sym.line === ownerLine).map(sym => sym.name))
+    matchSitesForLine(masked[i], ownerLine, owner, ownerParent, definedHere, keywords, receiverTypes, sites)
+  }
+  return sites
+}
+
+/**
+ * 汇总站点里真正用作 receiver 的名字（全局集合 + 按作用域分组），
+ * 供来源提取限定范围，避免把无关局部分配写进索引。
+ * @param {Array<{receiver:string, owner:string|null}>} sites - 调用点。
+ * @returns {{receivers:Set<string>, receiversByOwner:Map<string, Set<string>>}}
+ *   全局 receiver 名与 作用域名 → 该作用域用作 receiver 的名字。
+ */
+function receiversFromSites(sites) {
+  const receivers = new Set()
+  /** @type {Map<string, Set<string>>} 作用域名 → 该作用域里用作 receiver 的名字 */
+  const receiversByOwner = new Map()
+  for (const site of sites) {
+    if (!site.receiver) continue
+    receivers.add(site.receiver)
+    const owner = typeof site.owner === 'string' ? site.owner : ''
+    if (!owner) continue
+    let names = receiversByOwner.get(owner)
+    if (!names) {
+      names = new Set()
+      receiversByOwner.set(owner, names)
+    }
+    names.add(site.receiver)
+  }
+  return { receivers, receiversByOwner }
+}
+
+/**
  * 从源码文本提取调用点与 receiver 赋值来源（单次遮蔽，供索引一次落盘）。
  * @param {string} text - 源码全文。
  * @param {object[]} symbols - 该文件已提取的符号（含 line/endLine/kind/parent）。
@@ -1119,64 +1234,8 @@ export function extractCalls(text, symbols, lang = '') {
     ? shellScan(text.split('\n')).map(line => line.masked)
     : maskSources(text, lang)
   const receiverTypes = extractReceiverTypes(masked)
-  const callables = (Array.isArray(symbols) ? symbols : []).filter(sym =>
-    sym && CALLABLE_KINDS.has(sym.kind) && typeof sym.name === 'string'
-    && Number.isInteger(sym.line) && Number.isInteger(sym.endLine))
-  const sites = []
-  for (let i = 0; i < masked.length && sites.length < MAX_CALL_SITES_PER_FILE; i += 1) {
-    const ownerLine = i + 1
-    // 最近（起始行最大）的包含函数：嵌套闭包归属到内层
-    let owner = null
-    let ownerParent = ''
-    let ownerStart = -1
-    for (const sym of callables) {
-      if (sym.line <= ownerLine && ownerLine <= sym.endLine && sym.line > ownerStart) {
-        owner = sym.name
-        ownerParent = typeof sym.parent === 'string' ? sym.parent : ''
-        ownerStart = sym.line
-      }
-    }
-    // 定义行上的 `name(` 是签名，不是调用
-    const definedHere = new Set(callables.filter(sym => sym.line === ownerLine).map(sym => sym.name))
-    // 捕获可选限定符：`name(`、`recv.name(`、`a.b.c.name(`。
-    // 限定符按点分段：receiver 保持末段（兼容既有语义）；多段（≥2）时
-    // 额外记完整链 receiverChain（`path.posix`、`mock.patch`），供归因层
-    // 在末级无证据时降级到链根（path / mock）查来源或外部表
-    const pattern = /\b((?:[A-Za-z_$][\w$]*\s*\.\s*)+)?([A-Za-z_$][\w$]*)\s*\(/g
-    let match = pattern.exec(masked[i])
-    while (match !== null) {
-      const qual = match[1] ?? ''
-      const name = match[2]
-      const segs = qual.length > 0 ? qual.split('.').map(seg => seg.trim()).filter(Boolean) : []
-      const receiver = segs.length > 0 ? segs[segs.length - 1] : ''
-      const receiverChain = segs.length > 1 ? segs.join('.') : undefined
-      if (!keywords.has(name) && !definedHere.has(name)) {
-        sites.push({
-          name, line: ownerLine, owner, ownerParent, receiver,
-          ...(receiverChain ? { receiverChain } : {}),
-          ...(receiver && receiverTypes.has(receiver) ? { receiverType: receiverTypes.get(receiver) } : {}),
-        })
-        if (sites.length >= MAX_CALL_SITES_PER_FILE) break
-      }
-      match = pattern.exec(masked[i])
-    }
-  }
-  // 只为本文件真正用作 receiver 的名字提取来源，避免把无关局部分配写进索引
-  const receivers = new Set()
-  /** @type {Map<string, Set<string>>} 作用域名 → 该作用域里用作 receiver 的名字 */
-  const receiversByOwner = new Map()
-  for (const site of sites) {
-    if (!site.receiver) continue
-    receivers.add(site.receiver)
-    const owner = typeof site.owner === 'string' ? site.owner : ''
-    if (!owner) continue
-    let names = receiversByOwner.get(owner)
-    if (!names) {
-      names = new Set()
-      receiversByOwner.set(owner, names)
-    }
-    names.add(site.receiver)
-  }
+  const sites = collectCallSites(masked, keywords, callableSymbols(symbols), receiverTypes)
+  const { receivers, receiversByOwner } = receiversFromSites(sites)
   const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receivers, receiversByOwner)
   return { sites, receiverOrigins }
 }
@@ -1498,6 +1557,86 @@ function receiverChainRoot(site) {
 }
 
 /**
+ * 构造再导出来源解析器（带缓存）：无文件清单时一律返回空。
+ * @param {Array<object>} edges - 索引的文件级依赖边。
+ * @param {Array<object>} [files] - 索引文件，提供再导出链解析所需的符号表。
+ * @returns {(barrel:string, name:string)=>Array<{path:string, name:string}>}
+ *   `barrel 导出名` → 真实定义来源列表。
+ */
+function makeOriginResolver(edges, files = []) {
+  const list = Array.isArray(files) ? files : []
+  const maps = list.length > 0 ? buildReexportMaps(edges, list) : null
+  const definitions = list.length > 0 ? exportedNamesByFile(list) : null
+  /** @type {Map<string, Array<{path:string, name:string}>>} */
+  const originCache = new Map()
+  /** @param {string} barrel @param {string} name */
+  return (barrel, name) => {
+    if (!maps || !definitions) return []
+    const key = `${barrel}\u0000${name}`
+    if (originCache.has(key)) return originCache.get(key)
+    const origins = resolveReexportOrigins(barrel, name, maps, definitions)
+    originCache.set(key, origins)
+    return origins
+  }
+}
+
+/**
+ * 登记一条本地导入绑定：本地名无效（空、`*`、`default:` 前缀）时跳过；
+ * 唯一再导出来源时采用真实定义（barrel 仅是通道），多来源或解析失败时
+ * 保留边目标与原名，不扩大候选。
+ * @param {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} bindings
+ *   导入绑定总表。
+ * @param {{from:string, to:string}} edge - 导入边。
+ * @param {string} local - 本地绑定名。
+ * @param {string} original - 目标模块的原始导出名。
+ * @param {(barrel:string, name:string)=>Array<{path:string, name:string}>} originsFor
+ *   再导出来源解析器。
+ * @returns {void}
+ */
+function addImportBinding(bindings, edge, local, original, originsFor) {
+  if (typeof local !== 'string' || !local || local === '*' || local.startsWith('default:')) return
+  let locals = bindings.get(edge.from)
+  if (!locals) {
+    locals = new Map()
+    bindings.set(edge.from, locals)
+  }
+  const entry = locals.get(local) ?? { paths: new Set(), names: new Set() }
+  const origins = originsFor(edge.to, original)
+  if (origins.length === 1) {
+    // 唯一来源：barrel 仅是通道，真正定义可能位于下游文件
+    entry.paths.add(origins[0].path)
+    entry.names.add(origins[0].name)
+  } else {
+    // 多来源/解析失败：保留边目标与原名，不扩大候选
+    entry.paths.add(edge.to)
+    entry.names.add(original)
+  }
+  locals.set(local, entry)
+}
+
+/**
+ * 登记一条导入边的全部本地绑定：`import { foo as bar }` 只把 bar 作为
+ * 本地绑定（原名 foo 不是本文件可用名，若一并登记会为 foo 造出第二条
+ * 目标、把同一个调用判成歧义）。
+ * @param {{from:string, to:string, symbols?:string[],
+ *   aliases?:Array<{from?:string, to?:string}>}} edge - 导入边。
+ * @param {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} bindings
+ *   导入绑定总表。
+ * @param {(barrel:string, name:string)=>Array<{path:string, name:string}>} originsFor
+ *   再导出来源解析器。
+ * @returns {void}
+ */
+function collectEdgeSymbols(edge, bindings, originsFor) {
+  const aliases = Array.isArray(edge.aliases) ? edge.aliases : []
+  for (const name of Array.isArray(edge.symbols) ? edge.symbols : []) {
+    if (typeof name !== 'string' || !name || name === '*' || name.startsWith('default:')) continue
+    const renamed = aliases.filter(alias => alias && alias.from === name)
+    if (renamed.length === 0) addImportBinding(bindings, edge, name, name, originsFor)
+    for (const alias of renamed) addImportBinding(bindings, edge, alias.to, name, originsFor)
+  }
+}
+
+/**
  * 用文件级依赖边建立「调用方文件 → 本地绑定名 → 可能的目标文件」映射。
  *
  * 只取显式的具名导入与别名（`import { foo as bar }`、`use Foo as Bar`、
@@ -1518,54 +1657,12 @@ function receiverChainRoot(site) {
 export function buildImportBindings(edges, files = []) {
   /** @type {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} */
   const bindings = new Map()
-  const list = Array.isArray(files) ? files : []
-  const maps = list.length > 0 ? buildReexportMaps(edges, list) : null
-  const definitions = list.length > 0 ? exportedNamesByFile(list) : null
-  /** @type {Map<string, Array<{path:string, name:string}>>} */
-  const originCache = new Map()
-  /** @param {string} barrel @param {string} name */
-  const originsFor = (barrel, name) => {
-    if (!maps || !definitions) return []
-    const key = `${barrel}\u0000${name}`
-    if (originCache.has(key)) return originCache.get(key)
-    const origins = resolveReexportOrigins(barrel, name, maps, definitions)
-    originCache.set(key, origins)
-    return origins
-  }
+  const originsFor = makeOriginResolver(edges, files)
   for (const edge of Array.isArray(edges) ? edges : []) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     // 再导出边的 aliases 描述 barrel 的导出名，不是本文件的调用绑定
     if (edge.kind === 'export-from' || edge.kind === 'reexport') continue
-    let locals = bindings.get(edge.from)
-    /** @param {unknown} local @param {string} original */
-    const add = (local, original) => {
-      if (typeof local !== 'string' || !local || local === '*' || local.startsWith('default:')) return
-      if (!locals) {
-        locals = new Map()
-        bindings.set(edge.from, locals)
-      }
-      const entry = locals.get(local) ?? { paths: new Set(), names: new Set() }
-      const origins = originsFor(edge.to, original)
-      if (origins.length === 1) {
-        // 唯一来源：barrel 仅是通道，真正定义可能位于下游文件
-        entry.paths.add(origins[0].path)
-        entry.names.add(origins[0].name)
-      } else {
-        // 多来源/解析失败：保留边目标与原名，不扩大候选
-        entry.paths.add(edge.to)
-        entry.names.add(original)
-      }
-      locals.set(local, entry)
-    }
-    const aliases = Array.isArray(edge.aliases) ? edge.aliases : []
-    for (const name of Array.isArray(edge.symbols) ? edge.symbols : []) {
-      if (typeof name !== 'string' || !name || name === '*' || name.startsWith('default:')) continue
-      // `import { foo as bar }` 只把 bar 作为本地绑定：原名 foo 不是本文件可用名，
-      // 若一并登记会为 foo 造出第二条目标、把同一个调用判成歧义
-      const renamed = aliases.filter(alias => alias && alias.from === name)
-      if (renamed.length === 0) add(name, name)
-      for (const alias of renamed) add(alias.to, name)
-    }
+    collectEdgeSymbols(edge, bindings, originsFor)
   }
   return bindings
 }
