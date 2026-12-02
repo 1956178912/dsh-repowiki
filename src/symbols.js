@@ -3688,51 +3688,103 @@ function extractNim(lines) {
  * @param {string[]} lines - 源码行。
  * @returns {string[]} 等长掩码行。
  */
+/**
+ * OCaml 原始字符串段掩码（`{id| … |id}`）：内容置空，直到闭合的
+ * `|id}`（终止符连同定界符保留进 masked，与原实现配平口径一致）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @param {string} rawId - 原始字符串标识符（开符 `{id|` 的 id 部分）。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function ocamlMaskRawId(raw, i, rawId) {
+  let masked = ''
+  const token = `|${rawId}}`
+  while (i < raw.length) {
+    if (raw.startsWith(token, i)) return { nextI: i + token.length, masked: masked + token, closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * OCaml 字符串段掩码：反斜杠转义成对跳过，直到未转义 `"`（闭引号
+ * 保留进 masked）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 开引号后一位置。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function ocamlMaskString(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '\\') { i += 2; masked += '  '; continue }
+    if (ch === '"') return { nextI: i + 1, masked: masked + '"', closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * OCaml 代码模式段扫描：`(*` 开块注释、`{id|` 开原始字符串（标识符为
+ * 小写/下划线，可为空）、`"` 开字符串（开引号保留进 masked）；返回段
+ * 掩码与切换目标模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string,
+ *   mode:'code'|'comment'|'rawId'|'string', rawId?:string}} 段结果。
+ */
+function ocamlScanCodeMode(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    const next = raw[i + 1]
+    if (ch === '(' && next === '*') return { nextI: i + 2, masked: masked + '  ', mode: 'comment' }
+    if (ch === '{') {
+      const open = /^\{([a-z_]*)\|/.exec(raw.slice(i))
+      if (open) return { nextI: i + open[0].length, masked: masked + open[0], mode: 'rawId', rawId: open[1] }
+    }
+    if (ch === '"') return { nextI: i + 1, masked: masked + '"', mode: 'string' }
+    masked += ch
+    i++
+  }
+  return { nextI: i, masked, mode: 'code' }
+}
+
 export function ocamlScan(lines) {
   const out = []
   let commentDepth = 0
   let inString = false
+  /** @type {string|null} */
   let rawId = null
   for (const raw of lines) {
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (rawId !== null) {
-        const token = `|${rawId}}`
-        if (raw.startsWith(token, i)) {
-          masked += token
-          i += token.length - 1
-          rawId = null
-        } else {
-          masked += ' '
-        }
-        continue
+        const seg = ocamlMaskRawId(raw, i, rawId)
+        masked += seg.masked
+        rawId = seg.closed ? null : rawId
+        i = seg.nextI
+      } else if (commentDepth > 0) {
+        const seg = maskNestedBlock(raw, i, commentDepth, '(*', '*)')
+        masked += seg.masked
+        commentDepth = seg.blockDepth
+        i = seg.nextI
+      } else if (inString) {
+        const seg = ocamlMaskString(raw, i)
+        masked += seg.masked
+        inString = !seg.closed
+        i = seg.nextI
+      } else {
+        const seg = ocamlScanCodeMode(raw, i)
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'comment') commentDepth = 1
+        else if (seg.mode === 'rawId') rawId = seg.rawId
+        else if (seg.mode === 'string') inString = true
       }
-      if (commentDepth > 0) {
-        if (ch === '(' && next === '*') { commentDepth++; i++; masked += '  ' }
-        else if (ch === '*' && next === ')') { commentDepth--; i++; masked += '  ' }
-        else masked += ' '
-        continue
-      }
-      if (inString) {
-        if (ch === '\\') { i++; masked += '  ' }
-        else if (ch === '"') { inString = false; masked += '"' }
-        else masked += ' '
-        continue
-      }
-      if (ch === '(' && next === '*') { commentDepth = 1; i++; masked += '  '; continue }
-      if (ch === '{') {
-        const open = /^\{([a-z_]*)\|/.exec(raw.slice(i))
-        if (open) {
-          masked += open[0]
-          i += open[0].length - 1
-          rawId = open[1]
-          continue
-        }
-      }
-      if (ch === '"') { inString = true; masked += '"'; continue }
-      masked += ch
     }
     out.push(masked)
   }
@@ -4484,37 +4536,62 @@ function extractErlang(lines) {
  * @param {string[]} lines - 源码行。
  * @returns {Array<{code:string, masked:string}>} 双视图行。
  */
+/**
+ * C 风格代码模式段扫描（Solidity/HCL 通用）：行注释起始串（Solidity
+ * 仅 `//`；HCL 额外 `#`）截断行、`/*` 开块注释、参数化引号字符
+ * （Solidity `"`/`'`；HCL 仅 `"`）开字符串；返回段双视图与切换目标模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @param {string[]} lineCommentStarts - 行注释起始串列表。
+ * @param {string} quoteChars - 可开字符串的引号字符集合。
+ * @returns {{nextI:number, code:string, masked:string,
+ *   mode:'code'|'comment'|'block'|'quote', quoteChar?:string}} 段结果。
+ */
+function maskCCodeMode(raw, i, lineCommentStarts, quoteChars) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    const next = raw[i + 1]
+    if (lineCommentStarts.some((s) => raw.startsWith(s, i))) return { nextI: raw.length, code, masked, mode: 'comment' }
+    if (ch === '/' && next === '*') return { nextI: i + 2, code, masked: masked + '  ', mode: 'block' }
+    if (quoteChars.includes(ch)) return { nextI: i + 1, code: code + ch, masked: masked + ch, mode: 'quote', quoteChar: ch }
+    code += ch
+    masked += ch
+    i++
+  }
+  return { nextI: i, code, masked, mode: 'code' }
+}
+
 export function solidityScan(lines) {
   const out = []
   let inBlock = false
+  /** @type {string|null} */
   let quote = null
   for (const raw of lines) {
     let code = ''
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (inBlock) {
-        if (ch === '*' && next === '/') { inBlock = false; i++; masked += '  ' }
-        else masked += ' '
-        continue
+        const seg = maskStarBlock(raw, i)
+        masked += seg.masked
+        inBlock = !seg.closed
+        i = seg.nextI
+      } else if (quote) {
+        const seg = maskQuote(raw, i, quote)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = maskCCodeMode(raw, i, ['//'], '"\'')
+        code += seg.code
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'block') inBlock = true
+        else if (seg.mode === 'quote') quote = seg.quoteChar
       }
-      if (quote) {
-        code += ch
-        if (ch === '\\') {
-          if (i + 1 < raw.length) { code += raw[i + 1]; masked += '  '; i++ }
-          else masked += ' '
-          continue
-        }
-        if (ch === quote) { quote = null; masked += ch; continue }
-        masked += ' '
-        continue
-      }
-      if (ch === '/' && next === '/') break
-      if (ch === '/' && next === '*') { inBlock = true; i++; masked += '  '; continue }
-      if (ch === '"' || ch === "'") { quote = ch; code += ch; masked += ch; continue }
-      code += ch
-      masked += ch
     }
     out.push({ code, masked })
   }
@@ -4751,34 +4828,32 @@ function extractClojure(lines) {
 export function hclScan(lines) {
   const out = []
   let inBlock = false
+  /** @type {string|null} */
   let quote = null
   for (const raw of lines) {
     let code = ''
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (inBlock) {
-        if (ch === '*' && next === '/') { inBlock = false; i++; masked += '  ' }
-        else masked += ' '
-        continue
+        const seg = maskStarBlock(raw, i)
+        masked += seg.masked
+        inBlock = !seg.closed
+        i = seg.nextI
+      } else if (quote) {
+        const seg = maskQuote(raw, i, quote)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = maskCCodeMode(raw, i, ['#', '//'], '"')
+        code += seg.code
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'block') inBlock = true
+        else if (seg.mode === 'quote') quote = seg.quoteChar
       }
-      if (quote) {
-        code += ch
-        if (ch === '\\') {
-          if (i + 1 < raw.length) { code += raw[i + 1]; masked += '  '; i++ }
-          else masked += ' '
-          continue
-        }
-        if (ch === quote) { quote = null; masked += ch; continue }
-        masked += ' '
-        continue
-      }
-      if (ch === '#' || (ch === '/' && next === '/')) break
-      if (ch === '/' && next === '*') { inBlock = true; i++; masked += '  '; continue }
-      if (ch === '"') { quote = ch; code += ch; masked += ch; continue }
-      code += ch
-      masked += ch
     }
     out.push({ code, masked })
   }
@@ -4841,12 +4916,13 @@ function extractHcl(lines) {
 }
 
 /**
- * Groovy 块注释段掩码（不可嵌套）：内容置空，直到闭合的 `*\/`。
+ * C 风格块注释段掩码（Groovy/Solidity/HCL 通用，不可嵌套）：内容置空，
+ * 直到闭合的 `*\/`。
  * @param {string} raw - 当前行。
  * @param {number} i - 段起始下标。
  * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
  */
-function groovyMaskBlock(raw, i) {
+function maskStarBlock(raw, i) {
   let masked = ''
   while (i < raw.length) {
     if (raw[i] === '*' && raw[i + 1] === '/') return { nextI: i + 2, masked: masked + '  ', closed: true }
@@ -4924,7 +5000,7 @@ export function groovyScan(lines) {
     let i = 0
     while (i < raw.length) {
       if (inBlock) {
-        const seg = groovyMaskBlock(raw, i)
+        const seg = maskStarBlock(raw, i)
         masked += seg.masked
         inBlock = !seg.closed
         i = seg.nextI
