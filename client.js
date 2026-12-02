@@ -821,15 +821,12 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 单库视图的核心文件：静态 import 图上的 PageRank（前三）。
-     * 与 src/graph-rank.js 同参数（阻尼 0.85、收敛阈值 1e-6、迭代上限 50、
-     * 边去重、忽略自引用、dangling 权重均分），只统计出现在依赖边里的文件；
-     * 同分按路径升序，保证渲染稳定。
+     * 收集静态 import 图的邻接表与节点集合（坏边与自引用一律忽略）。
+     * 只统计出现在依赖边里的文件，与 src/graph-rank.js 的入口口径一致。
      * @param {object|null} index - 工作区 index.json。
-     * @param {number} [limit] - 返回条目上限（默认 3）。
-     * @returns {Array<{path:string, score:number}>} 按分数降序。
+     * @returns {{out:Map<string, Set<string>>, nodes:Set<string>}} 邻接表与节点集合。
      */
-    function coreFilesFor(index, limit = 3) {
+    function collectImportEdges(index) {
       /** @type {Map<string, Set<string>>} */
       const out = new Map()
       const nodes = new Set()
@@ -845,8 +842,17 @@ window.__ModuleLoader__.load({
         }
         targets.add(edge.to)
       }
-      const paths = [...nodes].sort()
-      if (paths.length === 0) return []
+      return { out, nodes }
+    }
+
+    /**
+     * 静态 import 图的 PageRank 迭代（阻尼 0.85、收敛阈值 1e-6、迭代上限
+     * 50、dangling 权重均分、边已去重）。与 src/graph-rank.js 同参数。
+     * @param {string[]} paths - 参与排序的节点（确定顺序）。
+     * @param {Map<string, Set<string>>} out - 邻接表。
+     * @returns {Map<string, number>} 节点 → 最终权重。
+     */
+    function pageRankIterations(paths, out) {
       const total = paths.length
       const damping = 0.85
       /** @type {Map<string, number>} */
@@ -868,10 +874,87 @@ window.__ModuleLoader__.load({
         rank = next
         if (delta < 1e-6) break
       }
+      return rank
+    }
+
+    /**
+     * 核心文件排序：分数降序，并列按路径升序（保证渲染稳定）。
+     * @param {{path:string, score:number}} a - 条目。
+     * @param {{path:string, score:number}} b - 条目。
+     * @returns {number} 排序比较值。
+     */
+    function rankByScoreThenPath(a, b) {
+      return b.score - a.score || a.path.localeCompare(b.path)
+    }
+
+    /**
+     * 单库视图的核心文件：静态 import 图上的 PageRank（前三）。
+     * 与 src/graph-rank.js 同参数（阻尼 0.85、收敛阈值 1e-6、迭代上限 50、
+     * 边去重、忽略自引用、dangling 权重均分），只统计出现在依赖边里的文件；
+     * 同分按路径升序，保证渲染稳定。
+     * @param {object|null} index - 工作区 index.json。
+     * @param {number} [limit] - 返回条目上限（默认 3）。
+     * @returns {Array<{path:string, score:number}>} 按分数降序。
+     */
+    function coreFilesFor(index, limit = 3) {
+      const { out, nodes } = collectImportEdges(index)
+      const paths = [...nodes].sort()
+      if (paths.length === 0) return []
+      const rank = pageRankIterations(paths, out)
       return paths
         .map(path => ({ path, score: Math.round((rank.get(path) ?? 0) * 1e6) / 1e6 }))
-        .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+        .sort(rankByScoreThenPath)
         .slice(0, Math.max(1, Math.floor(limit)))
+    }
+
+    /**
+     * 分量内从 start 做 BFS，记录每个首次到达节点的父节点。
+     * 仅在分量成员内传播（跨分量节点不可达，不计入）。
+     * @param {string} start - 起点（组内字典序最小的文件）。
+     * @param {Map<string, string[]>} graph - 全图邻接表。
+     * @param {Set<string>} members - 当前分量成员。
+     * @returns {Map<string, string|null>} 节点 → 父节点（start 映射为 null）。
+     */
+    function bfsParents(start, graph, members) {
+      /** @type {Map<string, string|null>} */
+      const parent = new Map([[start, null]])
+      const queue = [start]
+      for (let head = 0; head < queue.length; head++) {
+        const current = queue[head]
+        for (const next of graph.get(current) ?? []) {
+          if (next === start || !members.has(next) || parent.has(next)) continue
+          parent.set(next, current)
+          queue.push(next)
+        }
+      }
+      return parent
+    }
+
+    /**
+     * 沿父节点链回溯出 start → member 的路径（含两端）。
+     * @param {string} member - 终点（分量成员）。
+     * @param {Map<string, string|null>} parent - BFS 父节点表。
+     * @returns {string[]} 路径（首为 start、尾为 member）。
+     */
+    function parentChainPath(member, parent) {
+      const path = []
+      let cursor = member
+      while (cursor !== null) {
+        path.push(cursor)
+        cursor = parent.get(cursor) ?? null
+      }
+      return path.reverse()
+    }
+
+    /**
+     * 候选环是否优先于当前最优（更短；并列按路径字典序）。
+     * @param {string[]|null} best - 当前最优（null 表示尚无候选）。
+     * @param {string[]} candidate - 候选路径（首尾均为 start）。
+     * @returns {boolean} 应采用候选为 true。
+     */
+    function preferCycleCandidate(best, candidate) {
+      if (!best || candidate.length < best.length) return true
+      return candidate.length === best.length && candidate.join('\u0000') < best.join('\u0000')
     }
 
     /**
@@ -884,35 +967,14 @@ window.__ModuleLoader__.load({
      * @returns {string[]} 环路径（首尾均为 start）；无短环时为空。
      */
     function shortestCycleFrom(start, graph, members) {
-      /** @type {Map<string, string|null>} */
-      const parent = new Map([[start, null]])
-      const queue = [start]
-      for (let head = 0; head < queue.length; head++) {
-        const current = queue[head]
-        for (const next of graph.get(current) ?? []) {
-          if (next === start || !members.has(next) || parent.has(next)) continue
-          parent.set(next, current)
-          queue.push(next)
-        }
-      }
+      const parent = bfsParents(start, graph, members)
       /** @type {string[]|null} */
       let best = null
       for (const member of members) {
         if (member === start || !parent.has(member)) continue
         if (!(graph.get(member) ?? []).includes(start)) continue
-        const path = []
-        let cursor = member
-        while (cursor !== null) {
-          path.push(cursor)
-          cursor = parent.get(cursor) ?? null
-        }
-        path.reverse()
-        const candidate = [...path, start]
-        if (!best
-          || candidate.length < best.length
-          || (candidate.length === best.length && candidate.join('\u0000') < best.join('\u0000'))) {
-          best = candidate
-        }
+        const candidate = [...parentChainPath(member, parent), start]
+        if (preferCycleCandidate(best, candidate)) best = candidate
       }
       if (!best || best.length > 13) return []
       return best
