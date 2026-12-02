@@ -5534,42 +5534,132 @@ function extractPerl(lines) {
  * @param {string[]} lines - 源码行。
  * @returns {{code:string[], masked:string[]}} 双视图（行注释后截断）。
  */
+/**
+ * Pascal 花括号注释段掩码（不可嵌套）：`{ … }` 内容双视图各置空，
+ * 遇 `}` 交还调用方续扫代码模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function pascalMaskBrace(raw, i) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    code += ' '
+    masked += ' '
+    if (raw[i] === '}') return { nextI: i + 1, code, masked, closed: true }
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * Pascal 圆括号星块注释段掩码（不可嵌套）：`(* … *)` 内容双视图各置空，
+ * 遇 `*)` 交还调用方续扫代码模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function pascalMaskParen(raw, i) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    if (raw[i] === '*' && raw[i + 1] === ')') return { nextI: i + 2, code: code + '  ', masked: masked + '  ', closed: true }
+    code += ' '
+    masked += ' '
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * Pascal 单引号字符串段扫描：`''` 为转义引号成对跳过（code 保留原文、
+ * masked 置 2 空格），未转义 `'` 闭合（闭引号字符保留进 masked 的原
+ * 配平口径——符号提取的花括号配平不因闭引号错位）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 开引号后一位置。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function pascalMaskQuote(raw, i) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === "'") {
+      if (raw[i + 1] === "'") { code += "''"; masked += '  '; i += 2; continue }
+      return { nextI: i + 1, code: code + ch, masked: masked + ch, closed: true }
+    }
+    code += ch
+    masked += ' '
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * Pascal 代码模式段扫描：`//` 行注释截断、`{` 开花括号注释、`(*` 开
+ * 圆括号块注释、`'` 开字符串；返回段双视图与切换目标模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, code:string, masked:string,
+ *   mode:'code'|'comment'|'brace'|'paren'|'quote'}} 段结果。
+ */
+function pascalScanCodeMode(raw, i) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    const next = raw[i + 1]
+    if (ch === '/' && next === '/') return { nextI: raw.length, code, masked, mode: 'comment' }
+    if (ch === '{') return { nextI: i + 1, code: code + ' ', masked: masked + ' ', mode: 'brace' }
+    if (ch === '(' && next === '*') return { nextI: i + 2, code: code + '  ', masked: masked + '  ', mode: 'paren' }
+    if (ch === "'") return { nextI: i + 1, code: code + ch, masked: masked + ch, mode: 'quote' }
+    code += ch
+    masked += ch
+    i++
+  }
+  return { nextI: i, code, masked, mode: 'code' }
+}
+
 export function pascalScan(lines) {
   const codeOut = []
   const maskedOut = []
   let inBrace = false
   let inParen = false
+  /** @type {string|null} */
   let quote = null
   for (const raw of lines) {
     let code = ''
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (inBrace) {
-        code += ' '
-        masked += ' '
-        if (ch === '}') inBrace = false
-        continue
+        const seg = pascalMaskBrace(raw, i)
+        code += seg.code
+        masked += seg.masked
+        inBrace = !seg.closed
+        i = seg.nextI
+      } else if (inParen) {
+        const seg = pascalMaskParen(raw, i)
+        code += seg.code
+        masked += seg.masked
+        inParen = !seg.closed
+        i = seg.nextI
+      } else if (quote) {
+        const seg = pascalMaskQuote(raw, i)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = pascalScanCodeMode(raw, i)
+        code += seg.code
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'brace') inBrace = true
+        else if (seg.mode === 'paren') inParen = true
+        else if (seg.mode === 'quote') quote = "'"
       }
-      if (inParen) {
-        if (ch === '*' && next === ')') { inParen = false; i++; code += '  '; masked += '  ' }
-        else { code += ' '; masked += ' ' }
-        continue
-      }
-      if (quote) {
-        if (ch === "'") {
-          if (raw[i + 1] === "'") { i++; code += "''"; masked += '  ' }
-          else { quote = null; code += ch; masked += ch }
-        } else { code += ch; masked += ' ' }
-        continue
-      }
-      if (ch === '/' && next === '/') break
-      if (ch === '{') { inBrace = true; code += ' '; masked += ' '; continue }
-      if (ch === '(' && next === '*') { inParen = true; i++; code += '  '; masked += '  '; continue }
-      if (ch === "'") { quote = ch; code += ch; masked += ch; continue }
-      code += ch
-      masked += ch
     }
     codeOut.push(code)
     maskedOut.push(masked)
@@ -7656,6 +7746,67 @@ const MATLAB_BLOCK_KEYWORDS = /^(?:classdef|properties|methods|events|enumeratio
  * @param {string[]} lines - 源码行。
  * @returns {string[]} 等长掩码行（行注释后截断）。
  */
+/**
+ * MATLAB 单引号转置运算符判定：单引号既可能是字符串起始也可能是转置
+ * 运算符，按前一非空白字符判定——标识符、数字、`)`/`]`/`}`/`.` 之后
+ * 视为转置（`a'`、`x(1)'`），其余视为字符串起始。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 单引号位置。
+ * @returns {boolean} 视为转置运算符返回 true。
+ */
+function matlabIsTranspose(raw, i) {
+  for (let j = i - 1; j >= 0; j--) {
+    const c = raw[j]
+    if (c !== ' ' && c !== '\t') return /[A-Za-z0-9_)\]}.]/.test(c)
+  }
+  return false
+}
+
+/**
+ * MATLAB 字符串段掩码：双写引号（`''`/`""`）为转义引号成对跳过，
+ * 未转义同引号闭合（闭合置 1 空格）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 开引号后一位置。
+ * @param {string} quote - 引号字符（`'` 或 `"`）。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function matlabMaskQuote(raw, i, quote) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === quote) {
+      if (raw[i + 1] === quote) { masked += '  '; i += 2; continue }
+      return { nextI: i + 1, masked: masked + ' ', closed: true }
+    }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * MATLAB 代码模式段扫描：`%` 行注释截断、`'`/`"` 开字符串（单引号先
+ * 判转置——转置字符保留进 masked、开引号置 1 空格）；返回段掩码与
+ * 切换目标模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, mode:'code'|'comment'|'quote', quoteChar?:string}} 段结果。
+ */
+function matlabScanCodeMode(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '%') return { nextI: raw.length, masked, mode: 'comment' }
+    if (ch === "'" || ch === '"') {
+      if (ch === "'" && matlabIsTranspose(raw, i)) { masked += ch; i++; continue }
+      return { nextI: i + 1, masked: masked + ' ', mode: 'quote', quoteChar: ch }
+    }
+    masked += ch
+    i++
+  }
+  return { nextI: i, masked, mode: 'code' }
+}
+
 export function matlabScan(lines) {
   const out = []
   let blockComment = false
@@ -7672,28 +7823,21 @@ export function matlabScan(lines) {
       continue
     }
     let masked = ''
+    /** @type {string|null} */
     let quote = null
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
+    let i = 0
+    while (i < raw.length) {
       if (quote) {
-        if (ch === quote) {
-          if (raw[i + 1] === quote) { i++; masked += '  ' }
-          else { quote = null; masked += ' ' }
-        } else masked += ' '
-        continue
+        const seg = matlabMaskQuote(raw, i, quote)
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = matlabScanCodeMode(raw, i)
+        masked += seg.masked
+        i = seg.nextI
+        if (seg.mode === 'quote') quote = seg.quoteChar
       }
-      if (ch === '%') break
-      if (ch === "'" || ch === '"') {
-        let prev = ''
-        for (let j = i - 1; j >= 0; j--) {
-          if (raw[j] !== ' ' && raw[j] !== '\t') { prev = raw[j]; break }
-        }
-        if (ch === "'" && /[A-Za-z0-9_)\]}.]/.test(prev)) { masked += ch; continue }
-        quote = ch
-        masked += ' '
-        continue
-      }
-      masked += ch
     }
     out.push(masked)
   }
