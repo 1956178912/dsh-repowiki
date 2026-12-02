@@ -238,27 +238,100 @@ function matchDartCallable(line, re) {
 }
 
 /**
+/**
+ * Dart 类体成员扫描：构造器（`Name(` / `Name.named(`）与带返回类型的
+ * 成员方法/getter。只看直接位于类型体内的一层（方法体内部不扫描：
+ * memberDepth 跟踪），`memberDepth < 0` 表示已越过类体结束。
+ * @param {string[]} lines - 全部代码行。
+ * @param {number} startIdx - 类声明行索引（0-based）。
+ * @param {number} endLine - 类块结束行（1-based）。
+ * @param {string} typeName - 类名（构造器匹配与 parent 归属）。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @returns {void}
+ */
+function dartScanMembers(lines, startIdx, endLine, typeName, symbols) {
+  // 成员必须有返回类型（构造器另行匹配），避免把枚举常量调用 red(1) 误判为方法
+  const memberRe = /^(?:(?:static|external|abstract|covariant)\s+)*(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/
+  const memberGetterRe = /^(?:(?:static|external|abstract|covariant)\s+)*(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+get\s+([A-Za-z_$][\w$]*)\b/
+  let memberDepth = 0
+  for (let j = startIdx + 1; j < Math.min(endLine, lines.length); j++) {
+    const memberLine = lines[j].trim()
+    if (memberDepth === 0 && memberLine && !memberLine.startsWith('//')
+      && !memberLine.startsWith('*')) {
+      const ctorRe = new RegExp(`^(?:const\\s+|factory\\s+)*(${typeName})(?:\\.([A-Za-z_$][\\w$]*))?\\s*\\(`)
+      const ctor = matchDartCallable(memberLine, ctorRe)
+      if (ctor) {
+        const ctorName = ctor[2] ? `${typeName}.${ctor[2]}` : typeName
+        symbols.push({
+          name: ctorName,
+          kind: 'method',
+          line: j + 1,
+          endLine: memberLine.includes('{') ? findBlockEnd(lines, j) : j + 1,
+          exported: !ctorName.includes('._'),
+          parent: typeName,
+        })
+      } else {
+        const method = matchDartCallable(memberLine, memberRe)
+        const getter = method ? null : memberGetterRe.exec(memberLine)
+        if (method || getter) {
+          const name = method ? method[1] : getter[1]
+          symbols.push({
+            name,
+            kind: 'method',
+            line: j + 1,
+            endLine: memberLine.includes('{') ? findBlockEnd(lines, j) : j + 1,
+            exported: !name.startsWith('_'),
+            parent: typeName,
+          })
+        }
+      }
+    }
+    memberDepth += dartBraceDelta(lines[j])
+    if (memberDepth < 0) break
+  }
+}
+
+/**
+ * 按序执行正则链，取首个命中（等价 `??` 短链）。
+ * @param {RegExp[]} resList - 正则列表（顺序即优先级）。
+ * @param {string} line - 当前行（已 trim）。
+ * @returns {RegExpExecArray|null} 首个命中或 null。
+ */
+function dartExecFirst(resList, line) {
+  for (const re of resList) {
+    const m = re.exec(line)
+    if (m) return m
+  }
+  return null
+}
+
+/** Dart 类型声明头正则（class 系 / mixin / enum / extension 系）。 */
+const DART_TYPE_RES = [
+  /^(?:(?:abstract|base|final|sealed|interface|mixin|augment)\s+)*class\s+([A-Za-z_$][\w$]*)/,
+  /^(?:(?:base|abstract)\s+)?mixin\s+(?!class\b)([A-Za-z_$][\w$]*)/,
+  /^(?:(?:base|final|interface)\s+)?enum\s+([A-Za-z_$][\w$]*)/,
+  /^extension\s+(?!type\b|on\b)([A-Za-z_$][\w$]*)/,
+  /^extension\s+type\s+([A-Za-z_$][\w$]*)/,
+]
+/** Dart typedef 声明头正则。 */
+const DART_TYPEDEF_RE = /^typedef\s+([A-Za-z_$][\w$]*)/
+/** Dart 顶层函数头正则（允许省略返回类型——Dart 允许 main() {}）。 */
+const DART_TOPFN_RE = /^(?:(?:external|static)\s+)*(?:[A-Za-z_$][\w$<>?,[\].]*\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/
+/** Dart 顶层 getter 头正则。 */
+const DART_TOPGETTER_RE = /^(?:external\s+)?(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+get\s+([A-Za-z_$][\w$]*)\b/
+/** Dart 顶层变量声明头正则（final/const/var 与显式类型两形态）。 */
+const DART_VAR_RES = [
+  /^(?:late\s+)?(?:final|const|var)\s+(?:[A-Za-z_$][\w$<>?,[\].]*\s+)?([A-Za-z_$][\w$]*)\s*(?:=|;)/,
+  /^(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+([A-Za-z_$][\w$]*)\s*(?:=|;)/,
+]
+
+/**
  * 提取 Dart 符号（class/mixin/enum/extension/typedef、顶层函数/变量、成员方法）。
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
  */
 function extractDart(lines) {
   const symbols = []
-  const typeRe = /^(?:(?:abstract|base|final|sealed|interface|mixin|augment)\s+)*class\s+([A-Za-z_$][\w$]*)/
-  const mixinRe = /^(?:(?:base|abstract)\s+)?mixin\s+(?!class\b)([A-Za-z_$][\w$]*)/
-  const enumRe = /^(?:(?:base|final|interface)\s+)?enum\s+([A-Za-z_$][\w$]*)/
-  const extensionRe = /^extension\s+(?!type\b|on\b)([A-Za-z_$][\w$]*)/
-  const extensionTypeRe = /^extension\s+type\s+([A-Za-z_$][\w$]*)/
-  const typedefRe = /^typedef\s+([A-Za-z_$][\w$]*)/
-  // 成员必须有返回类型（构造器另行匹配），避免把枚举常量调用 red(1) 误判为方法
-  const memberRe = /^(?:(?:static|external|abstract|covariant)\s+)*(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/
-  const memberGetterRe = /^(?:(?:static|external|abstract|covariant)\s+)*(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+get\s+([A-Za-z_$][\w$]*)\b/
-  // 顶层函数允许省略返回类型（Dart 允许 main() {}），但仍排除字段初始化
-  const topFnRe = /^(?:(?:external|static)\s+)*(?:[A-Za-z_$][\w$<>?,[\].]*\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/
-  const topGetterRe = /^(?:external\s+)?(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+get\s+([A-Za-z_$][\w$]*)\b/
-  const varRe = /^(?:late\s+)?(?:final|const|var)\s+(?:[A-Za-z_$][\w$<>?,[\].]*\s+)?([A-Za-z_$][\w$]*)\s*(?:=|;)/
-  const typedVarRe = /^(?:[A-Za-z_$][\w$<>?,[\].]*\s+)+([A-Za-z_$][\w$]*)\s*(?:=|;)/
-
   let depth = 0
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]
@@ -269,8 +342,7 @@ function extractDart(lines) {
     }
     const atTop = depth === 0
     if (atTop) {
-      const typeMatch = typeRe.exec(line) ?? mixinRe.exec(line)
-        ?? enumRe.exec(line) ?? extensionRe.exec(line) ?? extensionTypeRe.exec(line)
+      const typeMatch = dartExecFirst(DART_TYPE_RES, line)
       if (typeMatch) {
         const name = typeMatch[1]
         const endLine = findBlockEnd(lines, i)
@@ -281,47 +353,11 @@ function extractDart(lines) {
           endLine,
           exported: !name.startsWith('_'),
         })
-        // 类体成员：只看直接位于类型体内的一层（方法体内部不扫描）
-        let memberDepth = 0
-        for (let j = i + 1; j < Math.min(endLine, lines.length); j++) {
-          const memberLine = lines[j].trim()
-          if (memberDepth === 0 && memberLine && !memberLine.startsWith('//')
-            && !memberLine.startsWith('*')) {
-            const ctorRe = new RegExp(`^(?:const\\s+|factory\\s+)*(${name})(?:\\.([A-Za-z_$][\\w$]*))?\\s*\\(`)
-            const ctor = matchDartCallable(memberLine, ctorRe)
-            if (ctor) {
-              const ctorName = ctor[2] ? `${name}.${ctor[2]}` : name
-              symbols.push({
-                name: ctorName,
-                kind: 'method',
-                line: j + 1,
-                endLine: memberLine.includes('{') ? findBlockEnd(lines, j) : j + 1,
-                exported: !ctorName.includes('._'),
-                parent: name,
-              })
-            } else {
-              const method = matchDartCallable(memberLine, memberRe)
-              const getter = method ? null : memberGetterRe.exec(memberLine)
-              if (method || getter) {
-                const name = method ? method[1] : getter[1]
-                symbols.push({
-                  name,
-                  kind: 'method',
-                  line: j + 1,
-                  endLine: memberLine.includes('{') ? findBlockEnd(lines, j) : j + 1,
-                  exported: !name.startsWith('_'),
-                  parent: typeMatch[1],
-                })
-              }
-            }
-          }
-          memberDepth += dartBraceDelta(lines[j])
-          if (memberDepth < 0) break
-        }
+        dartScanMembers(lines, i, endLine, name, symbols)
         depth += dartBraceDelta(raw)
         continue
       }
-      const typeDef = typedefRe.exec(line)
+      const typeDef = DART_TYPEDEF_RE.exec(line)
       if (typeDef) {
         symbols.push({
           name: typeDef[1],
@@ -333,7 +369,7 @@ function extractDart(lines) {
         depth += dartBraceDelta(raw)
         continue
       }
-      const fn = matchDartCallable(line, topFnRe)
+      const fn = matchDartCallable(line, DART_TOPFN_RE)
       if (fn) {
         symbols.push({
           name: fn[1],
@@ -345,7 +381,7 @@ function extractDart(lines) {
         depth += dartBraceDelta(raw)
         continue
       }
-      const getter = topGetterRe.exec(line)
+      const getter = DART_TOPGETTER_RE.exec(line)
       if (getter) {
         symbols.push({
           name: getter[1],
@@ -357,7 +393,7 @@ function extractDart(lines) {
         depth += dartBraceDelta(raw)
         continue
       }
-      const variable = varRe.exec(line) ?? typedVarRe.exec(line)
+      const variable = dartExecFirst(DART_VAR_RES, line)
       if (variable && !DART_KEYWORDS.has(variable[1])) {
         symbols.push({
           name: variable[1],
@@ -4635,9 +4671,78 @@ function extractGroovy(lines) {
 }
 
 /**
- * 扫描 PowerShell 源码行：`#` 行注释、`<# … #>` 块注释、单/双引号字符串
- * （`` ` `` 转义与 `''` 双写转义）以及 here-string（`@'…'@` / `@"…"@`，
- * 起始标记须在行尾、结束标记须在行首）内容替换为空格。
+/**
+ * PowerShell here-string 结束行判定：结束标记须在行首（前导空白允许），
+ * 且其后只允许空白。
+ * @param {string} raw - 当前行。
+ * @param {string} here - 结束标记（`'@` 或 `"@`）。
+ * @returns {boolean} 结束行返回 true。
+ */
+function powershellHereEnded(raw, here) {
+  const trimmed = raw.trimStart()
+  return trimmed.startsWith(here) && trimmed.slice(here.length).trim() === ''
+}
+
+/**
+ * PowerShell here-string 起始判定：`@'` 或 `@"` 且其后至行尾全为空白。
+ * @param {string} raw - 当前行。
+ * @param {number} i - `@` 的位置。
+ * @returns {string|null} 结束标记（`'@` / `"@`）或 null。
+ */
+function powershellHereStart(raw, i) {
+  const next = raw[i + 1]
+  if ((next === "'" || next === '"') && raw.slice(i + 2).trim() === '') return `${next}@`
+  return null
+}
+
+/**
+ * PowerShell 块注释段掩码：直到 `#>` 闭合（未闭合吃到行尾）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function powershellMaskBlock(raw, i) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    if (raw[i] === '#' && raw[i + 1] === '>') return { nextI: i + 2, code: code + '  ', masked: masked + '  ', closed: true }
+    code += ' '
+    masked += ' '
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * PowerShell 引号字符串段扫描：反引号转义仅双引号内、单引号串的 `''`
+ * 是转义引号（保留原文到 code、掩码成空格）；返回段结果与闭合状态。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 开引号位置。
+ * @param {string} quote - 引号字符。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function powershellScanQuote(raw, i, quote) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '`' && quote === '"') { i += 2; code += raw.slice(i - 2, i); masked += '  '; continue }
+    if (ch === quote) {
+      // PowerShell 单引号字符串用 `''` 表示一个引号
+      if (raw[i + 1] === quote) { i += 2; code += raw.slice(i - 2, i); masked += '  '; continue }
+      return { nextI: i + 1, code: code + ch, masked: masked + ch, closed: true }
+    }
+    code += ch
+    masked += ' '
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * 扫描 PowerShell 源码行：`#` 行注释、`<# … #>` 块注释、单/双引号
+ * 字符串与 here-string（`@'…'@` / `@"…"@`，起始标记须在行尾、结束标记
+ * 须在行首）内容替换为空格。
  *
  * 返回双视图：`masked` 供符号提取配平（字符串/注释全屏蔽）；`code`
  * 保留字符串原文、仅屏蔽注释，供依赖提取读取 `using module` /
@@ -4654,42 +4759,44 @@ export function powershellScan(lines) {
   let here = null
   for (const raw of lines) {
     if (here) {
-      const trimmed = raw.trimStart()
-      if (trimmed.startsWith(here) && trimmed.slice(here.length).trim() === '') here = null
+      if (powershellHereEnded(raw, here)) here = null
       codeOut.push(' '.repeat(raw.length))
       maskedOut.push(' '.repeat(raw.length))
       continue
     }
     let code = ''
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (inBlock) {
-        if (ch === '#' && next === '>') { inBlock = false; i++; code += '  '; masked += '  ' }
-        else { code += ' '; masked += ' ' }
-        continue
+        const seg = powershellMaskBlock(raw, i)
+        code += seg.code
+        masked += seg.masked
+        inBlock = !seg.closed
+        i = seg.nextI
+      } else if (quote) {
+        const seg = powershellScanQuote(raw, i, quote)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const ch = raw[i]
+        const next = raw[i + 1]
+        const hereEnd = powershellHereStart(raw, i)
+        if (hereEnd) {
+          here = hereEnd
+          code += ' '.repeat(raw.length - i)
+          masked += ' '.repeat(raw.length - i)
+          break
+        }
+        if (ch === '<' && next === '#') { inBlock = true; i += 2; code += '  '; masked += '  '; continue }
+        if (ch === '#') break
+        if (ch === "'" || ch === '"') { quote = ch; i++; code += ch; masked += ch; continue }
+        code += ch
+        masked += ch
+        i++
       }
-      if (quote) {
-        if (ch === '`' && quote === '"') { i++; code += raw.slice(i - 1, i + 1); masked += '  ' }
-        else if (ch === quote) {
-          // PowerShell 单引号字符串用 `''` 表示一个引号
-          if (raw[i + 1] === quote) { i++; code += raw.slice(i - 1, i + 1); masked += '  ' }
-          else { quote = null; code += ch; masked += ch }
-        } else { code += ch; masked += ' ' }
-        continue
-      }
-      if (ch === '@' && (next === "'" || next === '"') && raw.slice(i + 2).trim() === '') {
-        here = `${next}@`
-        code += ' '.repeat(raw.length - i)
-        masked += ' '.repeat(raw.length - i)
-        break
-      }
-      if (ch === '<' && next === '#') { inBlock = true; i++; code += '  '; masked += '  '; continue }
-      if (ch === '#') break
-      if (ch === "'" || ch === '"') { quote = ch; code += ch; masked += ch; continue }
-      code += ch
-      masked += ch
     }
     codeOut.push(code)
     maskedOut.push(masked)
