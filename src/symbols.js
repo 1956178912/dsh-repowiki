@@ -914,6 +914,75 @@ function goReceiverName(receiver) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
  */
+/**
+ * 登记 Go func：有接收者（`(r *T)`）记为 method 并带 parent，
+ * 否则记为 function；导出按首字母大写判定。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {RegExpExecArray} fm - 方法签名匹配结果。
+ */
+function goPushFunc(symbols, lines, i, fm) {
+  const parent = fm.groups.recv ? goReceiverName(fm.groups.recv) : undefined
+  symbols.push({
+    name: fm.groups.name,
+    kind: parent ? 'method' : 'function',
+    line: i + 1,
+    endLine: findBlockEnd(lines, i),
+    exported: /^[A-Z]/.test(fm.groups.name),
+    ...(parent ? { parent } : {}),
+  })
+}
+
+/**
+ * 登记 Go type：struct 记为 class、interface 记为 interface、其余
+ * （别名/函数类型）记为 type；struct/interface 走花括号配平，其余单行。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {RegExpExecArray} tm - 类型声明匹配结果。
+ */
+function goPushType(symbols, lines, i, tm) {
+  const what = tm.groups.what
+  const kind = what === 'struct' ? 'class' : what === 'interface' ? 'interface' : 'type'
+  symbols.push({
+    name: tm.groups.name,
+    kind,
+    line: i + 1,
+    // 别名/函数类型通常单行；struct/interface 走花括号配平
+    endLine: what === 'struct' || what === 'interface' ? findBlockEnd(lines, i) : i + 1,
+    exported: /^[A-Z]/.test(tm.groups.name),
+  })
+}
+
+/**
+ * 登记 Go 分组 const/var（`const ( … )`）：逐个导出名登记，
+ * 闭合 `)` 为止。返回是否命中分组语法。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 分组起始行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @returns {boolean} 命中分组 const/var 语法返回 true。
+ */
+function goPushGroupedVars(symbols, lines, i, trimmed) {
+  if (!/^(?:const|var)\s*\(\s*$/.test(trimmed)) return false
+  for (let j = i + 1; j < lines.length; j++) {
+    const inner = lines[j].trim()
+    if (inner === ')') break
+    const gm = /^(?<name>[A-Za-z_]\w*)\b/.exec(inner)
+    if (gm && /^[A-Z]/.test(gm.groups.name)) {
+      symbols.push({
+        name: gm.groups.name,
+        kind: 'variable',
+        line: j + 1,
+        endLine: j + 1,
+        exported: true,
+      })
+    }
+  }
+  return true
+}
+
 function extractGo(lines) {
   const symbols = []
   for (let i = 0; i < lines.length; i++) {
@@ -923,31 +992,14 @@ function extractGo(lines) {
     // func Name(  /  func (r *Receiver) Name(
     const fm = /^func\s+(?:\((?<recv>[^)]*)\)\s*)?(?<name>[A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(/.exec(trimmed)
     if (fm) {
-      const parent = fm.groups.recv ? goReceiverName(fm.groups.recv) : undefined
-      symbols.push({
-        name: fm.groups.name,
-        kind: parent ? 'method' : 'function',
-        line: i + 1,
-        endLine: findBlockEnd(lines, i),
-        exported: /^[A-Z]/.test(fm.groups.name),
-        ...(parent ? { parent } : {}),
-      })
+      goPushFunc(symbols, lines, i, fm)
       continue
     }
 
     // type Name struct / interface / 别名 / 函数类型
     const tm = /^type\s+(?<name>[A-Za-z_]\w*)\s+(?<what>struct|interface|=|func|[A-Za-z_]\w*)/.exec(trimmed)
     if (tm) {
-      const what = tm.groups.what
-      const kind = what === 'struct' ? 'class' : what === 'interface' ? 'interface' : 'type'
-      symbols.push({
-        name: tm.groups.name,
-        kind,
-        line: i + 1,
-        // 别名/函数类型通常单行；struct/interface 走花括号配平
-        endLine: what === 'struct' || what === 'interface' ? findBlockEnd(lines, i) : i + 1,
-        exported: /^[A-Z]/.test(tm.groups.name),
-      })
+      goPushType(symbols, lines, i, tm)
       continue
     }
 
@@ -965,22 +1017,7 @@ function extractGo(lines) {
     }
 
     // 分组 const ( ... ) / var ( ... )：逐个导出名登记
-    if (/^(?:const|var)\s*\(\s*$/.test(trimmed)) {
-      for (let j = i + 1; j < lines.length; j++) {
-        const inner = lines[j].trim()
-        if (inner === ')') break
-        const gm = /^(?<name>[A-Za-z_]\w*)\b/.exec(inner)
-        if (gm && /^[A-Z]/.test(gm.groups.name)) {
-          symbols.push({
-            name: gm.groups.name,
-            kind: 'variable',
-            line: j + 1,
-            endLine: j + 1,
-            exported: true,
-          })
-        }
-      }
-    }
+    goPushGroupedVars(symbols, lines, i, trimmed)
   }
   return symbols
 }
@@ -1380,6 +1417,70 @@ function phpMethod(line) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
  */
+/**
+ * 登记 PHP 类型声明（class/interface/trait/enum）：interface 记为
+ * interface、enum 记为 type、其余记为 class；花括号体推入 ranges
+ * 供成员归属。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @param {RegExpExecArray} tm - 类型声明匹配结果。
+ */
+function phpPushClass(symbols, ranges, lines, i, trimmed, tm) {
+  const kind = tm.groups.kind === 'interface' ? 'interface' : tm.groups.kind === 'enum' ? 'type' : 'class'
+  const end = trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1
+  symbols.push({
+    name: tm.groups.name,
+    kind,
+    line: i + 1,
+    endLine: end,
+    // PHP 无 export 关键字；类默认对自动加载可见
+    exported: true,
+  })
+  if (trimmed.includes('{')) ranges.push({ name: tm.groups.name, end })
+}
+
+/**
+ * 登记 PHP 方法或文件级函数：类体内的 `phpMethod` 匹配记为 method
+ * （endLine 钳制在类范围内），其余 `function name(` 记为 function。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @returns {boolean} 命中方法或函数登记返回 true。
+ */
+function phpPushDeclaration(symbols, ranges, lines, i, trimmed) {
+  const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
+  if (parent) {
+    const member = phpMethod(trimmed)
+    if (member) {
+      symbols.push({
+        name: member.name,
+        kind: 'method',
+        line: i + 1,
+        endLine: trimmed.includes('{') ? Math.min(findBlockEnd(lines, i), ranges[ranges.length - 1].end) : i + 1,
+        exported: member.exported,
+        parent,
+      })
+      return true
+    }
+  }
+  const fm = /^(?:(?:public|protected|private|static|abstract|final)\s+)*function\s+&?\s*(?<name>[A-Za-z_]\w*)\s*\(/.exec(trimmed)
+  if (fm) {
+    symbols.push({
+      name: fm.groups.name,
+      kind: 'function',
+      line: i + 1,
+      endLine: trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1,
+      exported: !/\b(?:private|protected)\b/.test(trimmed),
+    })
+  }
+  return false
+}
+
 function extractPhp(lines) {
   const symbols = []
   /** @type {Array<{name:string, end:number}>} */
@@ -1391,45 +1492,11 @@ function extractPhp(lines) {
 
     const tm = /^(?:(?:abstract|final|readonly|public|private|protected|static)\s+)*(?<kind>class|interface|trait|enum)\s+(?<name>[A-Za-z_]\w*)/.exec(trimmed)
     if (tm) {
-      const kind = tm.groups.kind === 'interface' ? 'interface' : tm.groups.kind === 'enum' ? 'type' : 'class'
-      const end = trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1
-      symbols.push({
-        name: tm.groups.name,
-        kind,
-        line: i + 1,
-        endLine: end,
-        // PHP 无 export 关键字；类默认对自动加载可见
-        exported: true,
-      })
-      if (trimmed.includes('{')) ranges.push({ name: tm.groups.name, end })
+      phpPushClass(symbols, ranges, lines, i, trimmed, tm)
       continue
     }
 
-    const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
-    if (parent) {
-      const member = phpMethod(trimmed)
-      if (member) {
-        symbols.push({
-          name: member.name,
-          kind: 'method',
-          line: i + 1,
-          endLine: trimmed.includes('{') ? Math.min(findBlockEnd(lines, i), ranges[ranges.length - 1].end) : i + 1,
-          exported: member.exported,
-          parent,
-        })
-        continue
-      }
-    }
-    const fm = /^(?:(?:public|protected|private|static|abstract|final)\s+)*function\s+&?\s*(?<name>[A-Za-z_]\w*)\s*\(/.exec(trimmed)
-    if (fm) {
-      symbols.push({
-        name: fm.groups.name,
-        kind: 'function',
-        line: i + 1,
-        endLine: trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1,
-        exported: !/\b(?:private|protected)\b/.test(trimmed),
-      })
-    }
+    phpPushDeclaration(symbols, ranges, lines, i, trimmed)
   }
   return symbols
 }
@@ -1674,6 +1741,76 @@ const SWIFT_MODIFIERS = '(?:(?:@\\w+(?:\\([^)]*\\))?|public|private|fileprivate|
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
  */
+/**
+ * 登记 Swift 类型声明（class/struct/enum/protocol/actor）：protocol
+ * 记为 interface、enum 记为 type、其余记为 class；extension 只作为
+ * 方法归属范围推入 ranges，不产出类型符号。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @param {string} kind - 声明种类。
+ * @param {string} name - 类型名。
+ */
+function swiftPushType(symbols, ranges, lines, i, trimmed, kind, name) {
+  const end = trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1
+  if (kind !== 'extension') {
+    symbols.push({
+      name,
+      kind: kind === 'protocol' ? 'interface' : kind === 'enum' ? 'type' : 'class',
+      line: i + 1,
+      endLine: end,
+      exported: !/\b(?:private|fileprivate)\b/.test(trimmed),
+    })
+  }
+  if (end > i + 1) ranges.push({ name, end })
+}
+
+/**
+ * 登记 Swift func：在类型/extension 范围内记为 method 并带 parent，
+ * 否则记为 function。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ * @param {string} name - 方法名。
+ */
+function swiftPushFunc(symbols, ranges, lines, i, trimmed, name) {
+  const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
+  symbols.push({
+    name,
+    kind: parent ? 'method' : 'function',
+    line: i + 1,
+    endLine: trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1,
+    exported: !/\b(?:private|fileprivate)\b/.test(trimmed),
+    ...(parent ? { parent } : {}),
+  })
+}
+
+/**
+ * 登记 Swift 初始化器（init / init? / init!）：构造器记为 method，
+ * endLine 钳制在所属类型范围内；无归属范围时不登记。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ */
+function swiftPushInit(symbols, ranges, lines, i, trimmed) {
+  const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
+  if (!parent) return
+  symbols.push({
+    name: 'init',
+    kind: 'method',
+    line: i + 1,
+    endLine: trimmed.includes('{') ? Math.min(findBlockEnd(lines, i), ranges[ranges.length - 1].end) : i + 1,
+    exported: !/\b(?:private|fileprivate)\b/.test(trimmed),
+    parent,
+  })
+}
+
 function extractSwift(lines) {
   const symbols = []
   /** @type {Array<{name:string, end:number}>} */
@@ -1685,20 +1822,7 @@ function extractSwift(lines) {
 
     const tm = new RegExp(`^${SWIFT_MODIFIERS}(?<kind>class|struct|enum|protocol|extension|actor)\\s+(?!(?:func|var|let|subscript|init|typealias)\\b)(?<name>[A-Za-z_]\\w*)`).exec(trimmed)
     if (tm) {
-      const end = trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1
-      const rawKind = tm.groups.kind
-      const name = tm.groups.name
-      if (rawKind !== 'extension') {
-        const kind = rawKind === 'protocol' ? 'interface' : rawKind === 'enum' ? 'type' : 'class'
-        symbols.push({
-          name,
-          kind,
-          line: i + 1,
-          endLine: end,
-          exported: !/\b(?:private|fileprivate)\b/.test(trimmed),
-        })
-      }
-      if (end > i + 1) ranges.push({ name, end })
+      swiftPushType(symbols, ranges, lines, i, trimmed, tm.groups.kind, tm.groups.name)
       continue
     }
 
@@ -1713,33 +1837,13 @@ function extractSwift(lines) {
 
     const fm = new RegExp(`^${SWIFT_MODIFIERS}func\\s+(?<name>[A-Za-z_]\\w*)`).exec(trimmed)
     if (fm) {
-      const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
-      symbols.push({
-        name: fm.groups.name,
-        kind: parent ? 'method' : 'function',
-        line: i + 1,
-        endLine: trimmed.includes('{') ? findBlockEnd(lines, i) : i + 1,
-        exported: !/\b(?:private|fileprivate)\b/.test(trimmed),
-        ...(parent ? { parent } : {}),
-      })
+      swiftPushFunc(symbols, ranges, lines, i, trimmed, fm.groups.name)
       continue
     }
 
     // 初始化器：init / init? / init!（构造器记为 method，与 Java/Kotlin 一致）
     const im = new RegExp(`^${SWIFT_MODIFIERS}init[?!]?\\s*(?:<[^>]*>)?\\s*\\(`).exec(trimmed)
-    if (im) {
-      const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
-      if (parent) {
-        symbols.push({
-          name: 'init',
-          kind: 'method',
-          line: i + 1,
-          endLine: trimmed.includes('{') ? Math.min(findBlockEnd(lines, i), ranges[ranges.length - 1].end) : i + 1,
-          exported: !/\b(?:private|fileprivate)\b/.test(trimmed),
-          parent,
-        })
-      }
-    }
+    if (im) swiftPushInit(symbols, ranges, lines, i, trimmed)
   }
   return symbols
 }
@@ -4705,6 +4809,67 @@ function solidityMemberEnd(masked, startIdx, line) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
  */
+/**
+ * 登记 Solidity 成员符号（统一形状）。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} name - 成员名。
+ * @param {string} kind - 符号种类。
+ * @param {number} endLine - 结束行（1-based）。
+ * @param {boolean} exported - 是否导出。
+ * @param {string} parent - 归属合约名。
+ */
+function solidityPushMember(symbols, i, name, kind, endLine, exported, parent) {
+  symbols.push({ name, kind, line: i + 1, endLine, exported, parent })
+}
+
+/**
+ * Solidity 合约体成员分派（depth===1 时调用）：function（method）、
+ * constructor/receive/fallback（method）、modifier（method）、
+ * event/error（type）、struct/enum（class）、`type X is …` 用户定义
+ * 值类型（type）；命中任一登记返回 true。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} masked - 掩码行数组。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} line - 当前行（已 trim 的掩码行）。
+ * @param {boolean} exported - 按行 private/internal 判定的导出性。
+ * @param {string} parent - 归属合约名。
+ * @returns {boolean} 命中任一成员登记返回 true。
+ */
+function solidityPushContractMember(symbols, masked, i, line, exported, parent) {
+  const fn = /^function\s+([A-Za-z_$][\w$]*)\s*\(/.exec(line)
+  if (fn) {
+    solidityPushMember(symbols, i, fn[1], 'method', solidityMemberEnd(masked, i, line), exported, parent)
+    return true
+  }
+  const special = /^(constructor|receive|fallback)\s*\(/.exec(line)
+  if (special) {
+    solidityPushMember(symbols, i, special[1], 'method', solidityMemberEnd(masked, i, line), exported, parent)
+    return true
+  }
+  const modifier = /^modifier\s+([A-Za-z_$][\w$]*)/.exec(line)
+  if (modifier) {
+    solidityPushMember(symbols, i, modifier[1], 'method', solidityMemberEnd(masked, i, line), exported, parent)
+    return true
+  }
+  const event = /^(?:event|error)\s+([A-Za-z_$][\w$]*)/.exec(line)
+  if (event) {
+    solidityPushMember(symbols, i, event[1], 'type', solidityMemberEnd(masked, i, line), exported, parent)
+    return true
+  }
+  const struct = /^(?:struct|enum)\s+([A-Za-z_$][\w$]*)/.exec(line)
+  if (struct) {
+    solidityPushMember(symbols, i, struct[1], 'class', solidityMemberEnd(masked, i, line), exported, parent)
+    return true
+  }
+  const udvt = /^type\s+([A-Za-z_$][\w$]*)\s+is\s+/.exec(line)
+  if (udvt) {
+    solidityPushMember(symbols, i, udvt[1], 'type', i + 1, exported, parent)
+    return true
+  }
+  return false
+}
+
 function extractSolidity(lines) {
   const masked = solidityScan(lines).map(row => row.masked)
   const symbols = []
@@ -4738,56 +4903,7 @@ function extractSolidity(lines) {
         continue
       }
     } else if (depth === 1 && parent) {
-      const fn = /^function\s+([A-Za-z_$][\w$]*)\s*\(/.exec(line)
-      if (fn) {
-        symbols.push({
-          name: fn[1], kind: 'method', line: i + 1,
-          endLine: solidityMemberEnd(masked, i, line), exported, parent,
-        })
-        depth += braceDeltaOf(rawLine)
-        continue
-      }
-      const special = /^(constructor|receive|fallback)\s*\(/.exec(line)
-      if (special) {
-        symbols.push({
-          name: special[1], kind: 'method', line: i + 1,
-          endLine: solidityMemberEnd(masked, i, line), exported, parent,
-        })
-        depth += braceDeltaOf(rawLine)
-        continue
-      }
-      const modifier = /^modifier\s+([A-Za-z_$][\w$]*)/.exec(line)
-      if (modifier) {
-        symbols.push({
-          name: modifier[1], kind: 'method', line: i + 1,
-          endLine: solidityMemberEnd(masked, i, line), exported, parent,
-        })
-        depth += braceDeltaOf(rawLine)
-        continue
-      }
-      const event = /^(?:event|error)\s+([A-Za-z_$][\w$]*)/.exec(line)
-      if (event) {
-        symbols.push({
-          name: event[1], kind: 'type', line: i + 1,
-          endLine: solidityMemberEnd(masked, i, line), exported, parent,
-        })
-        depth += braceDeltaOf(rawLine)
-        continue
-      }
-      const struct = /^(?:struct|enum)\s+([A-Za-z_$][\w$]*)/.exec(line)
-      if (struct) {
-        symbols.push({
-          name: struct[1], kind: 'class', line: i + 1,
-          endLine: solidityMemberEnd(masked, i, line), exported, parent,
-        })
-        depth += braceDeltaOf(rawLine)
-        continue
-      }
-      const udvt = /^type\s+([A-Za-z_$][\w$]*)\s+is\s+/.exec(line)
-      if (udvt) {
-        symbols.push({
-          name: udvt[1], kind: 'type', line: i + 1, endLine: i + 1, exported, parent,
-        })
+      if (solidityPushContractMember(symbols, masked, i, line, exported, parent)) {
         depth += braceDeltaOf(rawLine)
         continue
       }
