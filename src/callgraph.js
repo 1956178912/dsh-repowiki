@@ -1485,6 +1485,52 @@ export function buildImportBindings(edges, files = []) {
 }
 
 /**
+ * 判定 receiver 是否为自引用调用（this/super/self——由继承链处理，
+ * 不走导入收窄）。
+ * @param {string} receiver - 调用点的 receiver（空串表示 bare call）。
+ * @returns {boolean} 自引用为 true。
+ */
+function isSelfReceiver(receiver) {
+  return receiver === 'this' || receiver === 'super' || receiver === 'self'
+}
+
+/**
+ * 收窄提示词：限定调用用 receiverType（缺省回退 receiver 本身），
+ * bare call 用被调用名。
+ * @param {{name?:string, receiverType?:string}} site - 调用点。
+ * @param {string} receiver - 调用点的 receiver。
+ * @returns {string[]} 提示词列表（单元素）。
+ */
+function narrowingHints(site, receiver) {
+  return receiver
+    ? [typeof site.receiverType === 'string' && site.receiverType ? site.receiverType : receiver]
+    : [site.name]
+}
+
+/**
+ * 按单个提示词收窄候选：bare call 只按导入目标路径过滤；限定调用还要求
+ * 类确实在导入目标文件中声明（避免把 barrel 的间接再导出误判成定义）。
+ * @param {Array<{path:string, line:number, parent?:string, name?:string}>} candidates
+ *   同名定义候选。
+ * @param {string} hint - 收窄提示词（receiver/类型名或被调用名）。
+ * @param {{paths:Set<string>, names:Set<string>}} entry - 该提示词的导入绑定。
+ * @param {string} receiver - 调用点的 receiver（空串表示 bare call）。
+ * @param {Map<string, Set<string>>} classPaths - 类名 → 声明文件集合。
+ * @returns {Array<{path:string, line:number, parent?:string, name?:string}>|null}
+ *   收窄后的候选；提示词不适用（类未本地声明/无交集）时返回 null。
+ */
+function candidatesByHint(candidates, hint, entry, receiver, classPaths) {
+  if (!receiver) {
+    return candidates.filter(candidate => entry.paths.has(candidate.path))
+  }
+  const declared = classPaths.get(hint)
+  if (!declared) return null
+  const allowed = new Set([...entry.paths].filter(target => declared.has(target)))
+  if (allowed.size === 0) return null
+  return candidates.filter(candidate => candidate.parent === hint && allowed.has(candidate.path))
+}
+
+/**
  * 按导入来源收窄同名候选：bare call 用被调用名，限定调用用 receiver 类型或
  * receiver 本身对应的类。收窄失败一律保留原候选，由歧义规则拒绝建边。
  * @param {Array<{path:string, line:number, parent?:string, name?:string}>} candidates - 同名定义。
@@ -1497,27 +1543,13 @@ export function buildImportBindings(edges, files = []) {
 function narrowByImports(candidates, site, bindings, classPaths) {
   if (!bindings || bindings.size === 0) return candidates
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
-  const selfCall = receiver === 'this' || receiver === 'super' || receiver === 'self'
   // this/super/self 由继承链处理；命名空间/外部对象调用也没有可靠的导入绑定名
-  if (selfCall) return candidates
-  const hints = receiver
-    ? [typeof site.receiverType === 'string' && site.receiverType ? site.receiverType : receiver]
-    : [site.name]
-  for (const hint of hints) {
+  if (isSelfReceiver(receiver)) return candidates
+  for (const hint of narrowingHints(site, receiver)) {
     const entry = bindings.get(hint)
     if (!entry || entry.paths.size === 0) continue
-    let narrowed
-    if (!receiver) {
-      narrowed = candidates.filter(candidate => entry.paths.has(candidate.path))
-    } else {
-      // 类必须确实在导入目标文件中声明，避免把 barrel 的间接再导出误判成定义
-      const declared = classPaths.get(hint)
-      if (!declared) continue
-      const allowed = new Set([...entry.paths].filter(target => declared.has(target)))
-      if (allowed.size === 0) continue
-      narrowed = candidates.filter(candidate => candidate.parent === hint && allowed.has(candidate.path))
-    }
-    if (narrowed.length > 0 && narrowed.length < candidates.length) return narrowed
+    const narrowed = candidatesByHint(candidates, hint, entry, receiver, classPaths)
+    if (narrowed && narrowed.length > 0 && narrowed.length < candidates.length) return narrowed
   }
   return candidates
 }
@@ -1554,15 +1586,13 @@ function buildCallDefinitions(entries) {
 }
 
 /**
- * 建造继承收窄三表：本地继承图（只收同名类恰好一条声明且基类在仓库内有
+ * 收集继承声明的候选基类表：只收同名类恰好一条声明且基类在仓库内有
  * class 定义的条目——带点基类一律不进本地收窄，避免与仓库内同名类串线；
- * 外部接口/第三方基类没有本地方法可归因，当祖先只会制造误报）、类名集合
- * 与类名 → 声明文件集合（供构造归因与导入收窄共用）。
+ * 外部接口/第三方基类没有本地方法可归因，当祖先只会制造误报。
  * @param {object[]} entries - 索引文件条目。
- * @returns {{inheritance:Map<string, string>, classNames:Set<string>,
- *   classPaths:Map<string, Set<string>>}} 继承图、类名集合、类路径表。
+ * @returns {Map<string, string[]>} 类名 → 基类候选列表。
  */
-function buildInheritanceTables(entries) {
+function collectInheritanceCandidates(entries) {
   /** @type {Map<string, string[]>} */
   const inheritanceCandidates = new Map()
   for (const file of entries) {
@@ -1577,6 +1607,16 @@ function buildInheritanceTables(entries) {
       inheritanceCandidates.set(rel.name, list)
     }
   }
+  return inheritanceCandidates
+}
+
+/**
+ * 收集类名集合与类名 → 声明文件集合（供构造归因与导入收窄共用）。
+ * @param {object[]} entries - 索引文件条目。
+ * @returns {{classNames:Set<string>, classPaths:Map<string, Set<string>>}}
+ *   类名集合与类路径表。
+ */
+function collectClassNamesAndPaths(entries) {
   const classNames = new Set()
   /** @type {Map<string, Set<string>>} */
   const classPaths = new Map()
@@ -1590,11 +1630,38 @@ function buildInheritanceTables(entries) {
       }
     }
   }
+  return { classNames, classPaths }
+}
+
+/**
+ * 由候选基类表与类名集合解析本地继承图：基类唯一且确实在仓库内声明
+ * 才建边。
+ * @param {Map<string, string[]>} inheritanceCandidates - 类名 → 基类候选。
+ * @param {Set<string>} classNames - 仓库内的类名集合。
+ * @returns {Map<string, string>} 本地继承图（类名 → 基类名）。
+ */
+function resolveLocalInheritance(inheritanceCandidates, classNames) {
   /** @type {Map<string, string>} */
   const inheritance = new Map()
   for (const [name, bases] of inheritanceCandidates) {
     if (bases.length === 1 && classNames.has(bases[0])) inheritance.set(name, bases[0])
   }
+  return inheritance
+}
+
+/**
+ * 建造继承收窄三表：本地继承图（只收同名类恰好一条声明且基类在仓库内有
+ * class 定义的条目——带点基类一律不进本地收窄，避免与仓库内同名类串线；
+ * 外部接口/第三方基类没有本地方法可归因，当祖先只会制造误报）、类名集合
+ * 与类名 → 声明文件集合（供构造归因与导入收窄共用）。
+ * @param {object[]} entries - 索引文件条目。
+ * @returns {{inheritance:Map<string, string>, classNames:Set<string>,
+ *   classPaths:Map<string, Set<string>>}} 继承图、类名集合、类路径表。
+ */
+function buildInheritanceTables(entries) {
+  const inheritanceCandidates = collectInheritanceCandidates(entries)
+  const { classNames, classPaths } = collectClassNamesAndPaths(entries)
+  const inheritance = resolveLocalInheritance(inheritanceCandidates, classNames)
   return { inheritance, classNames, classPaths }
 }
 
