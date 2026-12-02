@@ -932,10 +932,14 @@ window.__ModuleLoader__.load({
      * @returns {{infos:Map<string, {size:number, sample:string[]}>, groups:string[][]}}
      *   文件级信息与循环组列表。
      */
-    function cycleAnalysisFor(index) {
-      if (!index || typeof index !== 'object') return { infos: new Map(), groups: [] }
-      const cached = CYCLE_ANALYSIS_CACHE.get(index)
-      if (cached) return cached
+    /**
+     * 从索引边构建有向图（邻接表，目标排序保证遍历确定性）。
+     * 防御性守卫：坏边（非对象/缺 from/to）、自引用边跳过；目标节点
+     * 无出边时也登记为键（空数组），保证 SCC 遍历覆盖孤立节点。
+     * @param {object|null} index - 工作区 index.json。
+     * @returns {Map<string, string[]>} 节点 → 目标列表（按字典序）。
+     */
+    function buildDirectedGraph(index) {
       /** @type {Map<string, Set<string>>} */
       const edgesByFrom = new Map()
       for (const edge of Array.isArray(index?.edges) ? index.edges : []) {
@@ -948,6 +952,33 @@ window.__ModuleLoader__.load({
       /** @type {Map<string, string[]>} */
       const graph = new Map()
       for (const [node, targets] of edgesByFrom) graph.set(node, [...targets].sort())
+      return graph
+    }
+
+    /**
+     * 从栈顶弹出一个 SCC 分组（直到回到帧节点；防御性对空栈退出）。
+     * @param {string[]} stack - Tarjan 运行栈。
+     * @param {Set<string>} onStack - 在栈标记集合（随弹出移除）。
+     * @param {string} frameNode - 分组根节点。
+     * @returns {string[]} 分组成员（弹出序，未排序）。
+     */
+    function popCycleGroup(stack, onStack, frameNode) {
+      const group = []
+      for (;;) {
+        const member = stack.pop()
+        if (member === undefined) break // 防御性退出
+        onStack.delete(member)
+        group.push(member)
+        if (member === frameNode) break
+      }
+      return group
+    }
+
+    function cycleAnalysisFor(index) {
+      if (!index || typeof index !== 'object') return { infos: new Map(), groups: [] }
+      const cached = CYCLE_ANALYSIS_CACHE.get(index)
+      if (cached) return cached
+      const graph = buildDirectedGraph(index)
 
       const discovery = new Map()
       const lowLink = new Map()
@@ -988,14 +1019,7 @@ window.__ModuleLoader__.load({
             lowLink.set(parent, Math.min(lowLink.get(parent) ?? 0, lowLink.get(frame.node) ?? 0))
           }
           if (lowLink.get(frame.node) === discovery.get(frame.node)) {
-            const group = []
-            for (;;) {
-              const member = stack.pop()
-              if (member === undefined) break // 防御性退出
-              onStack.delete(member)
-              group.push(member)
-              if (member === frame.node) break
-            }
+            const group = popCycleGroup(stack, onStack, frame.node)
             if (group.length > 1) {
               group.sort()
               groups.push(group)
@@ -4720,6 +4744,144 @@ window.__ModuleLoader__.load({
      * @param {string} md - Markdown 文本。
      * @returns {Array} React 元素数组。
      */
+    /**
+     * 收集代码围栏内容行（遇到闭合 ``` 为止）。
+     * @param {string[]} lines - 归一化 LF 后的行。
+     * @param {number} i - 围栏开头行索引（0-based）。
+     * @returns {{codeLines:string[], nextI:number}} 内容行与下一行索引。
+     */
+    function collectCodeFenceLines(lines, i) {
+      const codeLines = []
+      let at = i + 1
+      while (at < lines.length && !lines[at].startsWith('```')) {
+        codeLines.push(lines[at]); at++
+      }
+      return { codeLines, nextI: at + 1 } // 越过闭合围栏
+    }
+
+    /**
+     * 判断一行是否与下一行构成 GFM 表格起始（含分隔行判定）。
+     * @param {string} line - 当前行。
+     * @param {string|undefined} nextLine - 下一行。
+     * @returns {boolean} 表格起始返回 true。
+     */
+    function isMarkdownTableStart(line, nextLine) {
+      return line.includes('|') && nextLine !== undefined && isTableDelimiter(nextLine)
+    }
+
+    /**
+     * 收集表格正文行（到空行、块级起始或无 `|` 为止）。
+     * @param {string[]} lines - 归一化 LF 后的行。
+     * @param {number} i - 首个数据行索引（0-based）。
+     * @returns {{rows:string[][], nextI:number}} 单元格行与下一行索引。
+     */
+    function collectTableRowLines(lines, i) {
+      const rows = []
+      let at = i
+      while (at < lines.length && lines[at].trim() !== '' && lines[at].includes('|')
+        && !/^(#{1,6}\s|```|>\s|\s*([-*]|\d+\.)\s)/.test(lines[at])) {
+        rows.push(splitTableRow(lines[at]))
+        at++
+      }
+      return { rows, nextI: at }
+    }
+
+    /**
+     * 收集引用块行（`> ` 前缀的连续行，已剥前缀）。
+     * @param {string[]} lines - 归一化 LF 后的行。
+     * @param {number} i - 引用首行索引（0-based）。
+     * @returns {{quoteLines:string[], nextI:number}} 引用文本与下一行索引。
+     */
+    function collectQuoteLines(lines, i) {
+      const quoteLines = []
+      let at = i
+      while (at < lines.length && lines[at].startsWith('> ')) {
+        quoteLines.push(lines[at].slice(2)); at++
+      }
+      return { quoteLines, nextI: at }
+    }
+
+    /**
+     * 收集段落行（到空行或任一块级起始为止）。返回空数组时调用方须
+     * 自行推进行号——否则外层 while 会重访同一行造成死循环。
+     * @param {string[]} lines - 归一化 LF 后的行。
+     * @param {number} i - 段落首行索引（0-based）。
+     * @returns {{paraLines:string[], nextI:number}} 段落文本与下一行索引。
+     */
+    function collectParagraphLines(lines, i) {
+      const paraLines = []
+      let at = i
+      while (at < lines.length && lines[at].trim() !== ''
+        && !/^(#{1,6}\s|```|-{3,}$|>\s|[-*]\s|\d+\.\s|\s*([-*]|\d+\.)\s)/.test(lines[at])) {
+        paraLines.push(lines[at]); at++
+      }
+      return { paraLines, nextI: at }
+    }
+
+    /**
+     * 渲染代码围栏原文块（mermaid 不可识别 / 非 mermaid 语言的兜底）。
+     * @param {string} codeText - 围栏内容（已 join）。
+     * @param {number} key - 元素 key。
+     * @returns {object} pre 元素。
+     */
+    function renderCodeFenceBlock(codeText, key) {
+      return h('pre', {
+        key,
+        style: {
+          padding: 12, borderRadius: 'var(--dsw-radius-sm, 8px)', fontSize: 12, lineHeight: 1.5,
+          overflow: 'auto', margin: '0 0 10px',
+          background: 'var(--dsw-alias-bg-layer-2, #f3f4f6)',
+          border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
+        },
+      }, codeText)
+    }
+
+    /**
+     * 渲染 GFM 表格（表头与对齐来自分隔行，单元格参与行内格式）。
+     * @param {string[]} headers - 表头单元格。
+     * @param {string[]} aligns - 每列对齐（left/center/right）。
+     * @param {string[][]} rows - 数据行。
+     * @param {number} key - 元素 key。
+     * @returns {object} 表格容器元素。
+     */
+    function renderMarkdownTable(headers, aligns, rows, key) {
+      const cellStyle = align => ({
+        border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
+        padding: '4px 8px',
+        textAlign: align,
+      })
+      return h('div', {
+        key, style: { overflowX: 'auto', margin: '0 0 10px' },
+      }, h('table', {
+        style: { borderCollapse: 'collapse', fontSize: 12, lineHeight: 1.5 },
+      },
+      h('thead', null, h('tr', null, ...headers.map((text, column) => h('th', {
+        key: column,
+        scope: 'col',
+        style: {
+          ...cellStyle(aligns[column]),
+          background: 'var(--dsw-alias-bg-layer-2, #f3f4f6)',
+          fontWeight: 600,
+        },
+      }, ...inlineText(text))))),
+      rows.length > 0 ? h('tbody', null, ...rows.map((cells, row) => h('tr', { key: row },
+        ...headers.map((_, column) => h('td', {
+          key: column, style: cellStyle(aligns[column]),
+        }, ...inlineText(cells[column] ?? '')))))) : null))
+    }
+
+    /**
+     * 返回 frontmatter（首行 `---` 到下一个 `---`）结束之后的起始行索引；
+     * 无 frontmatter 或无闭合 `---` 时返回 0（首行将按普通块解析）。
+     * @param {string[]} lines - 归一化 LF 后的行。
+     * @returns {number} 解析起始索引（0-based）。
+     */
+    function skipMarkdownFrontmatter(lines) {
+      if (lines[0] !== '---') return 0
+      const end = lines.indexOf('---', 1)
+      return end > 0 ? end + 1 : 0
+    }
+
     function renderMarkdown(md) {
       // 统一换行为 LF：Windows 检出（autocrlf）会把语料 .md 变成 CRLF，
       // 此时 `.` 不匹配 \r、无 /m 时 `$` 不在 \r 前断言，导致 `# 标题\r`
@@ -4729,7 +4891,9 @@ window.__ModuleLoader__.load({
       const blocks = []
       // 标题锚点计数：与目录链接（#锚点）一致，重名标题追加序号
       const headingAnchors = new Map()
-      let i = 0
+      // frontmatter（首行 --- 到下一个 ---）跳过不渲染：i 恒从 0 起始，
+      // 一次性判定与在循环内按 i === 0 检查等价
+      let i = skipMarkdownFrontmatter(lines)
       let key = 0
       const headingStyle = (level) => ({
         margin: level === 1 ? '0 0 10px' : '14px 0 6px',
@@ -4740,37 +4904,20 @@ window.__ModuleLoader__.load({
       const paragraphStyle = { margin: '0 0 10px', fontSize: 13, lineHeight: 1.6 }
       while (i < lines.length) {
         const line = lines[i]
-        // frontmatter（首行 --- 到下一个 ---）跳过不渲染
-        if (line === '---' && i === 0) {
-          const end = lines.indexOf('---', 1)
-          if (end > 0) { i = end + 1; continue }
-        }
         // 代码围栏：mermaid 尝试画成 SVG，其余（或无法识别）保持原文
         if (line.startsWith('```')) {
           const fenceLang = line.slice(3).trim().toLowerCase()
-          const codeLines = []
-          i++
-          while (i < lines.length && !lines[i].startsWith('```')) {
-            codeLines.push(lines[i]); i++
-          }
-          i++ // 闭合围栏
+          const fence = collectCodeFenceLines(lines, i)
+          i = fence.nextI
           if (fenceLang === 'mermaid') {
-            const diagram = renderMermaidDiagram(codeLines.join('\n'), key)
+            const diagram = renderMermaidDiagram(fence.codeLines.join('\n'), key)
             if (diagram) {
               key++
               blocks.push(diagram)
               continue
             }
           }
-          blocks.push(h('pre', {
-            key: key++,
-            style: {
-              padding: 12, borderRadius: 'var(--dsw-radius-sm, 8px)', fontSize: 12, lineHeight: 1.5,
-              overflow: 'auto', margin: '0 0 10px',
-              background: 'var(--dsw-alias-bg-layer-2, #f3f4f6)',
-              border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
-            },
-          }, codeLines.join('\n')))
+          blocks.push(renderCodeFenceBlock(fence.codeLines.join('\n'), key++))
           continue
         }
         // 标题（# ~ ######）：带锚点 id，供自动目录链接页内跳转
@@ -4795,10 +4942,8 @@ window.__ModuleLoader__.load({
         }
         // 引用
         if (line.startsWith('> ')) {
-          const quoteLines = []
-          while (i < lines.length && lines[i].startsWith('> ')) {
-            quoteLines.push(lines[i].slice(2)); i++
-          }
+          const quote = collectQuoteLines(lines, i)
+          i = quote.nextI
           blocks.push(h('blockquote', {
             key: key++,
             style: {
@@ -4806,7 +4951,7 @@ window.__ModuleLoader__.load({
               borderLeft: `3px solid var(--dsw-alias-border-l2, #d1d5db)`,
               color: 'var(--dsw-alias-label-secondary, #6b7280)', fontSize: 13,
             },
-          }, ...quoteLines.map((t, k) => h('div', { key: k }, ...inlineText(t)))))
+          }, ...quote.quoteLines.map((t, k) => h('div', { key: k }, ...inlineText(t)))))
           continue
         }
         // 无序/有序列表（可缩进嵌套）：按缩进构建树后递归渲染
@@ -4817,57 +4962,28 @@ window.__ModuleLoader__.load({
           continue
         }
         // GFM 表格：表头行 + 分隔行（| --- | :--: |），单元格参与行内格式
-        if (line.includes('|') && i + 1 < lines.length && isTableDelimiter(lines[i + 1])) {
+        if (isMarkdownTableStart(line, i + 1 < lines.length ? lines[i + 1] : undefined)) {
           const headers = splitTableRow(line)
           const aligns = splitTableRow(lines[i + 1]).map(tableAlignment)
           if (headers.length > 0 && headers.length === aligns.length) {
             i += 2
-            const rows = []
-            while (i < lines.length && lines[i].trim() !== '' && lines[i].includes('|')
-              && !/^(#{1,6}\s|```|>\s|\s*([-*]|\d+\.)\s)/.test(lines[i])) {
-              rows.push(splitTableRow(lines[i]))
-              i++
-            }
-            const cellStyle = align => ({
-              border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
-              padding: '4px 8px',
-              textAlign: align,
-            })
-            blocks.push(h('div', {
-              key: key++, style: { overflowX: 'auto', margin: '0 0 10px' },
-            }, h('table', {
-              style: { borderCollapse: 'collapse', fontSize: 12, lineHeight: 1.5 },
-            },
-            h('thead', null, h('tr', null, ...headers.map((text, column) => h('th', {
-              key: column,
-              scope: 'col',
-              style: {
-                ...cellStyle(aligns[column]),
-                background: 'var(--dsw-alias-bg-layer-2, #f3f4f6)',
-                fontWeight: 600,
-              },
-            }, ...inlineText(text))))),
-            rows.length > 0 ? h('tbody', null, ...rows.map((cells, row) => h('tr', { key: row },
-              ...headers.map((_, column) => h('td', {
-                key: column, style: cellStyle(aligns[column]),
-              }, ...inlineText(cells[column] ?? '')))))) : null)))
+            const tableRows = collectTableRowLines(lines, i)
+            i = tableRows.nextI
+            blocks.push(renderMarkdownTable(headers, aligns, tableRows.rows, key++))
             continue
           }
         }
         // 空行
         if (line.trim() === '') { i++; continue }
         // 段落：连继行直到空行或块级起始
-        const paraLines = []
-        while (i < lines.length && lines[i].trim() !== ''
-          && !/^(#{1,6}\s|```|-{3,}$|>\s|[-*]\s|\d+\.\s|\s*([-*]|\d+\.)\s)/.test(lines[i])) {
-          paraLines.push(lines[i]); i++
-        }
+        const para = collectParagraphLines(lines, i)
+        i = para.nextI
         // 兜底必须推进行号：只要本行既非空又没被段落收集器吃掉（例如
         // 段落终止正则命中但无块级分支认领），说明该行形态超出解析器覆盖面；
         // 不推进会让外层 while 永远重访同一行——死循环、内存无界增长。
-        if (paraLines.length === 0) i++
+        if (para.paraLines.length === 0) i++
         blocks.push(h('p', { key: key++, style: paragraphStyle },
-          ...inlineText(paraLines.join(' '))))
+          ...inlineText(para.paraLines.join(' '))))
       }
       return blocks
     }
