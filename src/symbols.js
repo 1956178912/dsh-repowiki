@@ -3755,6 +3755,84 @@ function extractOcaml(lines) {
 }
 
 /**
+ * Haskell 块注释段掩码（可嵌套 `{- … -}`，含 `{-# … #-}` pragma）：
+ * 深度参数带入带出，归零即交还调用方续扫代码模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @param {number} blockDepth - 进入段时的块注释深度（> 0）。
+ * @returns {{nextI:number, masked:string, blockDepth:number}} 段结果与剩余深度。
+ */
+function haskellMaskBlock(raw, i, blockDepth) {
+  let masked = ''
+  while (i < raw.length && blockDepth > 0) {
+    if (raw[i] === '{' && raw[i + 1] === '-') { blockDepth++; i += 2; masked += '  '; continue }
+    if (raw[i] === '-' && raw[i + 1] === '}') { blockDepth--; i += 2; masked += '  '; continue }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, blockDepth }
+}
+
+/**
+ * Haskell 双引号字符串段掩码：反斜杠转义成对跳过，直到未转义 `"`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function haskellMaskString(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '\\') { i += 2; masked += '  '; continue }
+    if (ch === '"') return { nextI: i + 1, masked: masked + '"', closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * Haskell 字符字面量段掩码：直到未转义 `'`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function haskellMaskChar(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '\\') { i += 2; masked += '  '; continue }
+    if (ch === "'") return { nextI: i + 1, masked: masked + "'", closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * Haskell 代码模式段扫描：`{-` 开块注释、`--` 行注释截断（含其自身）、
+ * `"` 开字符串、`'` 开字符字面量（须后随转义或闭合单引号——类型变量
+ * `'a` 与 Template Haskell 引号不进入字符状态）；返回段掩码与切换模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, mode:'code'|'comment'|'block'|'string'|'char'}} 段结果。
+ */
+function haskellMaskCodeMode(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    const next = raw[i + 1]
+    if (ch === '{' && next === '-') return { nextI: i + 2, masked: masked + '  ', mode: 'block' }
+    if (ch === '-' && next === '-') return { nextI: raw.length, masked: masked + ' '.repeat(raw.length - i), mode: 'comment' }
+    if (ch === '"') return { nextI: i + 1, masked: masked + '"', mode: 'string' }
+    if (ch === "'" && (raw[i + 1] === '\\' || raw[i + 2] === "'")) return { nextI: i + 1, masked: masked + "'", mode: 'char' }
+    masked += ch
+    i++
+  }
+  return { nextI: i, masked, mode: 'code' }
+}
+
+/**
  * 扫描 Haskell 源码行：`--` 行注释、可嵌套 `{- … -}` 块注释（含
  * `{-# … #-}` pragma）与字符串/字符字面量替换为空格，保留行数与列位。
  * 类型变量（`'a`）与 Template Haskell 引号不进入字符状态。
@@ -3768,36 +3846,32 @@ export function haskellScan(lines) {
   let inChar = false
   for (const raw of lines) {
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (blockDepth > 0) {
-        if (ch === '{' && next === '-') { blockDepth++; i++; masked += '  ' }
-        else if (ch === '-' && next === '}') { blockDepth--; i++; masked += '  ' }
-        else masked += ' '
-        continue
+        const seg = haskellMaskBlock(raw, i, blockDepth)
+        masked += seg.masked
+        blockDepth = seg.blockDepth
+        i = seg.nextI
+      } else if (inString) {
+        const seg = haskellMaskString(raw, i)
+        masked += seg.masked
+        inString = !seg.closed
+        i = seg.nextI
+      } else if (inChar) {
+        const seg = haskellMaskChar(raw, i)
+        masked += seg.masked
+        inChar = !seg.closed
+        i = seg.nextI
+      } else {
+        const seg = haskellMaskCodeMode(raw, i)
+        masked += seg.masked
+        if (seg.mode === 'block') { blockDepth = 1; i = seg.nextI; continue }
+        if (seg.mode === 'string') { inString = true; i = seg.nextI; continue }
+        if (seg.mode === 'char') { inChar = true; i = seg.nextI; continue }
+        if (seg.mode === 'comment') break
+        i = seg.nextI
       }
-      if (inString) {
-        if (ch === '\\') { i++; masked += '  ' }
-        else if (ch === '"') { inString = false; masked += '"' }
-        else masked += ' '
-        continue
-      }
-      if (inChar) {
-        if (ch === '\\') { i++; masked += '  ' }
-        else if (ch === "'") { inChar = false; masked += "'" }
-        else masked += ' '
-        continue
-      }
-      if (ch === '{' && next === '-') { blockDepth = 1; i++; masked += '  '; continue }
-      if (ch === '-' && next === '-') { masked += ' '.repeat(raw.length - i); break }
-      if (ch === '"') { inString = true; masked += '"'; continue }
-      if (ch === "'" && (raw[i + 1] === '\\' || raw[i + 2] === "'")) {
-        inChar = true
-        masked += "'"
-        continue
-      }
-      masked += ch
     }
     out.push(masked)
   }
@@ -4149,23 +4223,27 @@ function erlangClauseEnd(masked, startIdx) {
 }
 
 /**
- * 提取 Erlang 符号：`-module`、`-record`、`-type`/`-opaque`、`-define`
- * 宏与顶层函数（含多子句）。只识别缩进 0 的行；函数体内部与匿名函数
- * 不登记。`exported` 由 `-export([f/1, …])` 决定（Erlang 默认私有），
- * `-module` 自身视为公开；同名不同 arity 合并为一个符号。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
+ * 收集 Erlang `-export([f/1, …])` 导出名字（同名不同 arity 合并）。
+ * @param {string} text - 掩码后的全文。
+ * @returns {Set<string>} 导出原子名集合。
  */
-function extractErlang(lines) {
-  const rows = erlangScan(lines)
-  const masked = rows.map(row => row.masked)
+function erlangCollectExports(text) {
   const exportedNames = new Set()
-  const text = masked.join('\n')
   for (const m of text.matchAll(/-export\s*\(\s*\[([\s\S]*?)\]\s*\)/g)) {
     for (const item of m[1].matchAll(/([a-z][\w@]*|'[^']*')\s*\/\s*\d+/g)) {
       exportedNames.add(erlangAtom(item[1]))
     }
   }
+  return exportedNames
+}
+
+/**
+ * 扫描 Erlang 顶层声明（缩进 0）：`-module`/`-record`/`-type`/`-opaque`
+ * /`-define`/函数头（须后随 `->`，允许下一行续）。
+ * @param {string[]} masked - 掩码行。
+ * @returns {Array<{name:string, kind:string, index:number, endIndex:number, moduleDecl?:boolean}>} 声明列表。
+ */
+function erlangScanDecls(masked) {
   /** @type {Array<{name:string, kind:string, index:number, endIndex:number, moduleDecl?:boolean}>} */
   const decls = []
   for (let i = 0; i < masked.length; i++) {
@@ -4205,6 +4283,17 @@ function extractErlang(lines) {
       endIndex: erlangClauseEnd(masked, i),
     })
   }
+  return decls
+}
+
+/**
+ * 按名字合并 Erlang 声明：同名不同 arity 的多子句取最大结束行，
+ * exported 取并集（`-module` 声明与 `-export` 名字判公开）。
+ * @param {Array<{name:string, kind:string, index:number, endIndex:number, moduleDecl?:boolean}>} decls - 声明列表。
+ * @param {Set<string>} exportedNames - 导出名字集合。
+ * @returns {SymbolInfo[]} 合并后的符号列表。
+ */
+function erlangMergeDecls(decls, exportedNames) {
   const byName = new Map()
   for (const decl of decls) {
     const endLine = decl.endIndex + 1
@@ -4223,6 +4312,21 @@ function extractErlang(lines) {
     }
   }
   return [...byName.values()]
+}
+
+/**
+ * 提取 Erlang 符号：`-module`、`-record`、`-type`/`-opaque`、`-define`
+ * 宏与顶层函数（含多子句）。只识别缩进 0 的行；函数体内部与匿名函数
+ * 不登记。`exported` 由 `-export([f/1, …])` 决定（Erlang 默认私有），
+ * `-module` 自身视为公开；同名不同 arity 合并为一个符号。
+ * @param {string[]} lines - 代码行。
+ * @returns {SymbolInfo[]} 符号列表。
+ */
+function extractErlang(lines) {
+  const rows = erlangScan(lines)
+  const masked = rows.map(row => row.masked)
+  const exportedNames = erlangCollectExports(masked.join('\n'))
+  return erlangMergeDecls(erlangScanDecls(masked), exportedNames)
 }
 
 /**
@@ -5035,6 +5139,63 @@ function extractFortran(lines) {
 }
 
 /**
+ * Perl 引号字符串段扫描：反斜杠转义成对跳过（code 保留原文、masked
+ * 置空），直到未转义闭引号。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 开引号位置。
+ * @param {string} quote - 引号字符。
+ * @returns {{nextI:number, code:string, masked:string, closed:boolean}} 段结果。
+ */
+function perlScanQuote(raw, i, quote) {
+  let code = ''
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '\\') { i += 2; code += raw.slice(i - 2, i); masked += '  '; continue }
+    if (ch === quote) return { nextI: i + 1, code: code + ch, masked: masked + ch, closed: true }
+    code += ch
+    masked += ' '
+    i++
+  }
+  return { nextI: i, code, masked, closed: false }
+}
+
+/**
+ * Perl 代码模式段扫描：`#` 行注释截断（`$#array` 除外）、`<<EOF`/
+ * `<<~EOF`/`<<'EOF'` heredoc 起始（其同行尾巴保留原文后截断）、引号开启；
+ * 返回段双视图与切换模式（heredoc 时带结束标识符）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, code:string, masked:string, heredocTag:string|null,
+ *   mode:'code'|'comment'|'heredoc'|'quote', quoteChar?:string}} 段结果。
+ */
+function perlScanCodeMode(raw, i) {
+  let code = ''
+  let masked = ''
+  /** @type {string|null} */
+  let heredocTag = null
+  while (i < raw.length) {
+    const ch = raw[i]
+    const next = raw[i + 1]
+    if (ch === '#' && raw[i - 1] !== '$') return { nextI: raw.length, code, masked, heredocTag, mode: 'comment' }
+    if (ch === '<' && next === '<' && !heredocTag) {
+      const m = /^<<~?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(raw.slice(i))
+      if (m) {
+        heredocTag = m[2]
+        code += raw.slice(i)
+        masked += raw.slice(i)
+        return { nextI: raw.length, code, masked, heredocTag, mode: 'heredoc' }
+      }
+    }
+    if (ch === "'" || ch === '"') return { nextI: i + 1, code: code + ch, masked: masked + ch, heredocTag, mode: 'quote', quoteChar: ch }
+    code += ch
+    masked += ch
+    i++
+  }
+  return { nextI: i, code, masked, heredocTag, mode: 'code' }
+}
+
+/**
  * 扫描 Perl 源码行：`#` 行注释（`$#array` 除外）、行首 `=pod`…`=cut`
  * POD 块、`<<'EOF'`/`<<"EOF"`/`<<EOF`/`<<~EOF` heredoc 内容与单/双引号
  * 字符串（反斜杠转义）替换为空格。
@@ -5073,30 +5234,25 @@ export function perlScan(lines) {
     }
     let code = ''
     let masked = ''
-    /** @type {string|null} */
+    let i = 0
     let heredocTag = null
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    while (i < raw.length) {
       if (quote) {
-        if (ch === '\\') { i++; code += raw.slice(i - 1, i + 1); masked += '  ' }
-        else if (ch === quote) { quote = null; code += ch; masked += ch }
-        else { code += ch; masked += ' ' }
-        continue
+        const seg = perlScanQuote(raw, i, quote)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = perlScanCodeMode(raw, i)
+        code += seg.code
+        masked += seg.masked
+        heredocTag = seg.heredocTag
+        if (seg.mode === 'comment') break
+        if (seg.mode === 'heredoc') break
+        if (seg.mode === 'quote') { quote = seg.quoteChar; i = seg.nextI; continue }
+        i = seg.nextI
       }
-      if (ch === '#' && raw[i - 1] !== '$') break
-      if (ch === '<' && next === '<' && !heredocTag) {
-        const m = /^<<~?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(raw.slice(i))
-        if (m) {
-          heredocTag = m[2]
-          code += raw.slice(i)
-          masked += raw.slice(i)
-          break
-        }
-      }
-      if (ch === "'" || ch === '"') { quote = ch; code += ch; masked += ch; continue }
-      code += ch
-      masked += ch
     }
     if (heredocTag) heredoc = heredocTag
     codeOut.push(code)
