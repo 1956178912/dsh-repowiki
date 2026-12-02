@@ -1547,6 +1547,85 @@ function rubyBlockEnd(lines, startIdx, inert) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
  */
+/**
+ * 登记 Ruby class/module：module 记为 type（命名空间容器）以区别于
+ * class；块跨多行时推入范围栈供成员归属。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {boolean[]} inert - heredoc/=begin 块注释的惰性行标记。
+ * @param {string} kind - 声明种类（class/module）。
+ * @param {string} name - 符号名。
+ */
+function rubyPushContainer(symbols, ranges, lines, i, inert, kind, name) {
+  const end = rubyBlockEnd(lines, i, inert)
+  symbols.push({
+    name,
+    // module 更像命名空间容器，记为 type 以区别于 class
+    kind: kind === 'module' ? 'type' : 'class',
+    line: i + 1,
+    endLine: end,
+    exported: true,
+  })
+  if (end > i + 1) ranges.push({ name, end })
+}
+
+/**
+ * 登记 Ruby attr_ 访问器的每个符号名（`attr_reader :a, :b`）。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} names - 逗号分隔的名字列表原文。
+ */
+function rubyPushAttrs(symbols, i, names) {
+  for (const part of names.split(',')) {
+    const nm = /:([A-Za-z_]\w*[?!=]?)/.exec(part)
+    if (nm) {
+      symbols.push({
+        name: nm[1], kind: 'variable', line: i + 1, endLine: i + 1, exported: true,
+      })
+    }
+  }
+}
+
+/**
+ * 登记 Ruby def：在 class/module 范围内记为 method 并带 parent；
+ * endless def（`def foo = expr`）止于本行，其余按块结束推导。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} ranges - 当前归属范围栈。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {boolean[]} inert - heredoc/=begin 块注释的惰性行标记。
+ * @param {string} name - 方法名。
+ */
+function rubyPushDef(symbols, ranges, lines, i, inert, name) {
+  const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
+  const endLine = isRubyEndlessDef(lines[i]) ? i + 1 : rubyBlockEnd(lines, i, inert)
+  symbols.push({
+    name,
+    kind: parent ? 'method' : 'function',
+    line: i + 1,
+    endLine,
+    exported: true,
+    ...(parent ? { parent } : {}),
+  })
+}
+
+/**
+ * 登记 Ruby 常量（`FOO =` / `FOO ||=`）：记为 variable，便于检索入口配置。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string} trimmed - 当前行去除首尾空白。
+ */
+function rubyPushConst(symbols, i, trimmed) {
+  const cm = /^(?<name>[A-Z][A-Z0-9_]*)\s*(?:\|\||&&)?=/.exec(trimmed)
+  if (cm) {
+    symbols.push({
+      name: cm.groups.name, kind: 'variable', line: i + 1, endLine: i + 1, exported: true,
+    })
+  }
+}
+
 function extractRuby(lines) {
   const symbols = []
   const inert = rubyInertLines(lines)
@@ -1562,57 +1641,26 @@ function extractRuby(lines) {
     // class Foo / class Foo < Bar / module A::B / class << self（后者不匹配）
     const tm = /^(?<kind>class|module)\s+(?<name>[A-Z]\w*(?:::[A-Z]\w*)*)/.exec(trimmed)
     if (tm) {
-      const end = rubyBlockEnd(lines, i, inert)
-      const name = tm.groups.name
-      symbols.push({
-        name,
-        // module 更像命名空间容器，记为 type 以区别于 class
-        kind: tm.groups.kind === 'module' ? 'type' : 'class',
-        line: i + 1,
-        endLine: end,
-        exported: true,
-      })
-      if (end > i + 1) ranges.push({ name, end })
+      rubyPushContainer(symbols, ranges, lines, i, inert, tm.groups.kind, tm.groups.name)
       continue
     }
 
     // attr_reader :a, :b / attr_accessor :x
     const am = /^attr_(?:reader|writer|accessor)\s+(?<names>.+)$/.exec(trimmed)
     if (am) {
-      for (const part of am.groups.names.split(',')) {
-        const nm = /:([A-Za-z_]\w*[?!=]?)/.exec(part)
-        if (nm) {
-          symbols.push({
-            name: nm[1], kind: 'variable', line: i + 1, endLine: i + 1, exported: true,
-          })
-        }
-      }
+      rubyPushAttrs(symbols, i, am.groups.names)
       continue
     }
 
     // def foo / def self.foo / def foo? / def foo=(v)
     const dm = /^def\s+(?:(?:self|[A-Z]\w*(?:::[A-Z]\w*)*)\.)?(?<name>[A-Za-z_]\w*[?!=]?)/.exec(trimmed)
     if (dm) {
-      const parent = ranges.length > 0 ? ranges[ranges.length - 1].name : undefined
-      const endLine = isRubyEndlessDef(lines[i]) ? i + 1 : rubyBlockEnd(lines, i, inert)
-      symbols.push({
-        name: dm.groups.name,
-        kind: parent ? 'method' : 'function',
-        line: i + 1,
-        endLine,
-        exported: true,
-        ...(parent ? { parent } : {}),
-      })
+      rubyPushDef(symbols, ranges, lines, i, inert, dm.groups.name)
       continue
     }
 
     // 常量（FOO = / FOO ||=）：记为 variable，便于检索入口配置
-    const cm = /^(?<name>[A-Z][A-Z0-9_]*)\s*(?:\|\||&&)?=/.exec(trimmed)
-    if (cm) {
-      symbols.push({
-        name: cm.groups.name, kind: 'variable', line: i + 1, endLine: i + 1, exported: true,
-      })
-    }
+    rubyPushConst(symbols, i, trimmed)
   }
   return symbols
 }
@@ -6464,6 +6512,56 @@ function fsharpTypeEnd(masked, startIdx, indent) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表。
  */
+/**
+ * 登记 F# 符号；在容器（namespace/module/type）内时附带 parent。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string} name - 符号名。
+ * @param {string} kind - 符号种类。
+ * @param {number} line - 起始行（1-based）。
+ * @param {number} endLine - 结束行（1-based）。
+ * @param {string|undefined} parent - 归属容器名（无则 undefined）。
+ */
+function fsharpPushSymbol(symbols, name, kind, line, endLine, parent) {
+  /** @type {object} */
+  const symbol = { name, kind, line, endLine, exported: true }
+  if (parent) symbol.parent = parent
+  symbols.push(symbol)
+}
+
+/**
+ * 登记 F# module：顶层（缩进 0）且非 `=` 内联形式时清空容器栈
+ * （`module X = …` 为内联体、`module X` 为整文件作用域）；`=` 内联或
+ * 缩进体按块结束推导 end，否则延伸到文件尾。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array<{name:string, end:number}>} containers - 容器范围栈。
+ * @param {string[]} masked - 掩码行数组。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {number} indent - 当前行缩进。
+ * @param {string|undefined} parent - 归属容器名。
+ * @param {string} name - module 名。
+ * @param {string|undefined} hasEquals - `=` 捕获组（有值表示内联形式）。
+ */
+function fsharpPushModule(symbols, containers, masked, i, indent, parent, name, hasEquals) {
+  if (indent === 0 && !hasEquals) containers.length = 0
+  const end = hasEquals || indent > 0
+    ? haskellBlockEnd(masked, i, indent)
+    : masked.length
+  fsharpPushSymbol(symbols, name, 'class', i + 1, end, parent)
+  containers.push({ name, end })
+}
+
+/**
+ * F# 类型声明的符号种类：行含 interface 关键字记 interface；含 class
+ * 关键字或老式 `type X(...)` 构造器形态记 class；其余记 type。
+ * @param {string} line - 当前行。
+ * @returns {'interface'|'class'|'type'} 符号种类。
+ */
+function fsharpTypeKeyword(line) {
+  if (/\binterface\b/.test(line)) return 'interface'
+  if (/\bclass\b/.test(line) || /^type\s+(?:private\s+|internal\s+)?[A-Za-z_]\w*\s*\(/.test(line)) return 'class'
+  return 'type'
+}
+
 function extractFsharp(lines) {
   const masked = fsharpScan(lines)
   const symbols = []
@@ -6480,43 +6578,22 @@ function extractFsharp(lines) {
     const nsMatch = /^namespace\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/.exec(line)
     if (nsMatch) {
       if (indent === 0) containers.length = 0
-      const symbol = {
-        name: nsMatch[1], kind: 'class', line: i + 1, endLine: masked.length, exported: true,
-      }
-      symbols.push(symbol)
+      // namespace 是绝对路径，不挂 parent（与 module/type/member/let 不同）
+      fsharpPushSymbol(symbols, nsMatch[1], 'class', i + 1, masked.length, undefined)
       containers.push({ name: nsMatch[1], end: masked.length })
       continue
     }
 
     const moduleMatch = /^module\s+(?:private\s+|internal\s+)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(=)?/.exec(line)
     if (moduleMatch) {
-      if (indent === 0 && !moduleMatch[2]) containers.length = 0
-      const end = moduleMatch[2] || indent > 0
-        ? haskellBlockEnd(masked, i, indent)
-        : masked.length
-      /** @type {object} */
-      const symbol = {
-        name: moduleMatch[1], kind: 'class', line: i + 1, endLine: end, exported: true,
-      }
-      if (parent) symbol.parent = parent
-      symbols.push(symbol)
-      containers.push({ name: moduleMatch[1], end })
+      fsharpPushModule(symbols, containers, masked, i, indent, parent, moduleMatch[1], moduleMatch[2])
       continue
     }
 
     const typeMatch = /^type\s+(?:private\s+|internal\s+)?([A-Za-z_]\w*)(?:<[^>]*>)?\s*(?:\([^)]*\))?\s*=/.exec(line)
     if (typeMatch) {
-      const keyword = /\binterface\b/.test(line) ? 'interface'
-        : /\bclass\b/.test(line) || /^type\s+(?:private\s+|internal\s+)?[A-Za-z_]\w*\s*\(/.test(line)
-          ? 'class'
-          : 'type'
       const end = fsharpTypeEnd(masked, i, indent)
-      /** @type {object} */
-      const symbol = {
-        name: typeMatch[1], kind: keyword, line: i + 1, endLine: end, exported: true,
-      }
-      if (parent) symbol.parent = parent
-      symbols.push(symbol)
+      fsharpPushSymbol(symbols, typeMatch[1], fsharpTypeKeyword(line), i + 1, end, parent)
       containers.push({ name: typeMatch[1], end })
       continue
     }
@@ -6526,13 +6603,7 @@ function extractFsharp(lines) {
     const memberName = memberMatch?.[1] ?? overrideMatch?.[1]
     if (memberName) {
       const end = haskellBlockEnd(masked, i, indent)
-      /** @type {object} */
-      const symbol = {
-        name: memberName, kind: parent ? 'method' : 'function', line: i + 1,
-        endLine: end > i + 1 ? end : i + 1, exported: true,
-      }
-      if (parent) symbol.parent = parent
-      symbols.push(symbol)
+      fsharpPushSymbol(symbols, memberName, parent ? 'method' : 'function', i + 1, end > i + 1 ? end : i + 1, parent)
       continue
     }
 
@@ -6540,15 +6611,8 @@ function extractFsharp(lines) {
     if (letMatch) {
       const rest = line.slice(line.indexOf(letMatch[1]) + letMatch[1].length)
       const beforeEquals = (rest.split('=')[0] ?? '').replace(/:\s*[^=]*$/, '').trim()
-      const kind = beforeEquals !== '' ? 'function' : 'variable'
       const end = haskellBlockEnd(masked, i, indent)
-      /** @type {object} */
-      const symbol = {
-        name: letMatch[1], kind, line: i + 1,
-        endLine: end > i + 1 ? end : i + 1, exported: true,
-      }
-      if (parent) symbol.parent = parent
-      symbols.push(symbol)
+      fsharpPushSymbol(symbols, letMatch[1], beforeEquals !== '' ? 'function' : 'variable', i + 1, end > i + 1 ? end : i + 1, parent)
     }
   }
   return symbols
@@ -8064,6 +8128,86 @@ function matlabUnitEnd(masked, startIdx) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
  */
+/**
+ * 找到包住某行的最内层 classdef 范围。
+ * @param {Array<{name:string, start:number, end:number}>} classes - classdef 范围栈。
+ * @param {number} idx - 行索引（0-based）。
+ * @returns {{name:string, start:number, end:number}|null} 命中或 null。
+ */
+function matlabClassAt(classes, idx) {
+  for (let k = classes.length - 1; k >= 0; k--) {
+    if (idx > classes[k].start && idx < classes[k].end) return classes[k]
+  }
+  return null
+}
+
+/**
+ * 登记 classdef properties 块的成员（属性）：逐行扫描跳过空行、end
+ * 与块关键字，取行首标识符为属性名；未闭合块不回退索引（防原地循环）。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} masked - 掩码行数组。
+ * @param {number} i - properties 行索引（0-based）。
+ * @param {number} endLine - 块结束行（1-based）。
+ * @param {boolean} blockPrivate - 块是否 Access=private。
+ * @param {{name:string}} classFrame - 所属 classdef 范围。
+ * @returns {number} 主循环回退索引（i 与 endLine - 2 的较大者）。
+ */
+function matlabPushProperties(symbols, masked, i, endLine, blockPrivate, classFrame) {
+  for (let j = i + 1; j < endLine - 1; j++) {
+    const member = masked[j].trim()
+    if (member === '' || /^end\b/.test(member)) continue
+    if (MATLAB_BLOCK_KEYWORDS.test(member)) continue
+    const name = /^([A-Za-z_]\w*)\s*(?:[=(]|[A-Za-z_]\w*\s|$)/.exec(member)
+    if (!name) continue
+    symbols.push({
+      name: name[1],
+      kind: 'variable',
+      line: j + 1,
+      endLine: j + 1,
+      exported: !blockPrivate,
+      parent: classFrame.name,
+    })
+  }
+  // 未闭合、且没有成员行的属性块不能回退索引（否则原地循环）
+  return Math.max(i, endLine - 2)
+}
+
+/**
+ * 登记函数并推入函数范围栈：按是否位于 classdef（且不在嵌套函数内）
+ * 判定 method/function；method 在 Access=private 的 methods 块内时
+ * 非导出；嵌套函数只在文件/类内部可见。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string} name - 函数名。
+ * @param {number} i - 函数声明行索引（0-based）。
+ * @param {number} endLine - 函数结束行（1-based）。
+ * @param {{name:string, start:number, end:number}|null} classFrame - 包住本行的 classdef 范围。
+ * @param {Array<{name:string, start:number, end:number}>} functions - 函数范围栈。
+ * @param {Array<{start:number, end:number}>} privateMethods - 私有 methods 块范围。
+ */
+function matlabPushFunction(symbols, name, i, endLine, classFrame, functions, privateMethods) {
+  /** @type {{name:string, start:number, end:number}|null} */
+  let enclosing = null
+  for (let k = functions.length - 1; k >= 0; k--) {
+    if (i > functions[k].start && i < functions[k].end) { enclosing = functions[k]; break }
+  }
+  const isMethod = Boolean(classFrame) && !enclosing
+  const privateMember = isMethod
+    && privateMethods.some(range => i > range.start && i < range.end)
+  /** @type {SymbolInfo} */
+  const symbol = {
+    name,
+    kind: isMethod ? 'method' : 'function',
+    line: i + 1,
+    endLine,
+    // 嵌套函数只在文件/类内部可见；顶层函数与类方法按可调用处理
+    exported: isMethod ? !privateMember : !enclosing,
+  }
+  const parent = isMethod ? classFrame.name : enclosing?.name
+  if (parent) symbol.parent = parent
+  symbols.push(symbol)
+  functions.push({ name, start: i, end: endLine - 1 })
+}
+
 function extractMatlab(lines) {
   const masked = matlabScan(lines)
   const symbols = []
@@ -8073,18 +8217,6 @@ function extractMatlab(lines) {
   const functions = []
   /** @type {Array<{start:number, end:number}>} 私有 methods 块范围（end 为闭合 end 的 0-based 索引） */
   const privateMethods = []
-
-  /**
-   * 找到包住某行的最内层 classdef。
-   * @param {number} idx - 行索引（0-based）。
-   * @returns {{name:string, start:number, end:number}|null} 命中或 null。
-   */
-  const classAt = (idx) => {
-    for (let k = classes.length - 1; k >= 0; k--) {
-      if (idx > classes[k].start && idx < classes[k].end) return classes[k]
-    }
-    return null
-  }
 
   for (let i = 0; i < masked.length; i++) {
     const line = masked[i].trim()
@@ -8100,7 +8232,7 @@ function extractMatlab(lines) {
       continue
     }
 
-    const classFrame = classAt(i)
+    const classFrame = matlabClassAt(classes, i)
 
     const methodsMatch = /^methods\b/.exec(line)
     if (methodsMatch && classFrame) {
@@ -8116,50 +8248,13 @@ function extractMatlab(lines) {
       if (!classFrame) continue
       const endLine = matlabUnitEnd(masked, i)
       const blockPrivate = /Access\s*=\s*private/i.test(line)
-      for (let j = i + 1; j < endLine - 1; j++) {
-        const member = masked[j].trim()
-        if (member === '' || /^end\b/.test(member)) continue
-        if (MATLAB_BLOCK_KEYWORDS.test(member)) continue
-        const name = /^([A-Za-z_]\w*)\s*(?:[=(]|[A-Za-z_]\w*\s|$)/.exec(member)
-        if (!name) continue
-        symbols.push({
-          name: name[1],
-          kind: 'variable',
-          line: j + 1,
-          endLine: j + 1,
-          exported: !blockPrivate,
-          parent: classFrame.name,
-        })
-      }
-      // 未闭合、且没有成员行的属性块不能回退索引（否则原地循环）
-      i = Math.max(i, endLine - 2)
+      i = matlabPushProperties(symbols, masked, i, endLine, blockPrivate, classFrame)
       continue
     }
 
     const fn = /^function\s+(?:\[[^\]]*\]\s*=\s*|(?:[A-Za-z_]\w*)\s*=\s*)?([A-Za-z_]\w*)\s*(?:\(|$)/.exec(line)
     if (!fn) continue
-    const endLine = matlabUnitEnd(masked, i)
-    /** @type {{name:string, start:number, end:number}|null} */
-    let enclosing = null
-    for (let k = functions.length - 1; k >= 0; k--) {
-      if (i > functions[k].start && i < functions[k].end) { enclosing = functions[k]; break }
-    }
-    const isMethod = Boolean(classFrame) && !enclosing
-    const privateMember = isMethod
-      && privateMethods.some(range => i > range.start && i < range.end)
-    /** @type {SymbolInfo} */
-    const symbol = {
-      name: fn[1],
-      kind: isMethod ? 'method' : 'function',
-      line: i + 1,
-      endLine,
-      // 嵌套函数只在文件/类内部可见；顶层函数与类方法按可调用处理
-      exported: isMethod ? !privateMember : !enclosing,
-    }
-    const parent = isMethod ? classFrame.name : enclosing?.name
-    if (parent) symbol.parent = parent
-    symbols.push(symbol)
-    functions.push({ name: fn[1], start: i, end: endLine - 1 })
+    matlabPushFunction(symbols, fn[1], i, matlabUnitEnd(masked, i), classFrame, functions, privateMethods)
   }
   return symbols
 }
