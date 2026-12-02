@@ -1004,6 +1004,62 @@ function rustFnMatch(line) {
 }
 
 /**
+ * 登记 impl 块内的方法（parent=类型名）：逐行扫描方法签名，
+ * 结束行取方法块与 impl 块的较小者（impl 截断时方法也截断）。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - impl 声明行索引（0-based）。
+ * @param {number} end - impl 块结束行（1-based）。
+ * @param {string} parent - 归属类型名。
+ */
+function rustPushImplMethods(symbols, lines, i, end, parent) {
+  for (let j = i + 1; j < end; j++) {
+    const fm = rustFnMatch(lines[j])
+    if (!fm) continue
+    symbols.push({
+      name: fm.groups.name,
+      kind: 'method',
+      line: j + 1,
+      endLine: Math.min(findBlockEnd(lines, j), end),
+      exported: rustIsPublic(lines[j]),
+      parent,
+    })
+  }
+}
+
+/**
+ * 登记 trait：interface 符号 + 块内默认方法（parent=trait 名）。
+ * trait 方法可以只有声明（以 `;` 结尾、无方法体），此时止于本行。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - trait 声明行索引（0-based）。
+ * @param {number} end - trait 块结束行（1-based）。
+ * @param {string} trimmed - 声明行去除首尾空白。
+ * @param {string} name - trait 名。
+ */
+function rustPushTrait(symbols, lines, i, end, trimmed, name) {
+  symbols.push({
+    name,
+    kind: 'interface',
+    line: i + 1,
+    endLine: end,
+    exported: rustIsPublic(trimmed),
+  })
+  for (let j = i + 1; j < end; j++) {
+    const fm = rustFnMatch(lines[j])
+    if (!fm) continue
+    symbols.push({
+      name: fm.groups.name,
+      kind: 'method',
+      line: j + 1,
+      endLine: lines[j].includes('{') ? Math.min(findBlockEnd(lines, j), end) : j + 1,
+      exported: rustIsPublic(lines[j]),
+      parent: name,
+    })
+  }
+}
+
+/**
  * 提取 Rust 符号：fn / struct / enum / trait / type / const / static，
  * 以及 impl/trait 块内的方法（含 `pub` 可见性）。
  * @param {string[]} lines - 代码行。
@@ -1018,20 +1074,8 @@ function extractRust(lines) {
     // impl [<...>] [Trait for] Type：块内 fn 记为 method（parent=Type）
     const im = /^(?:pub\s+)?(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+(?:[\w:]+(?:\s*<[^>]*>)?\s+for\s+)?(?<type>[A-Za-z_]\w*)/.exec(trimmed)
     if (im) {
-      const parent = im.groups.type
       const end = findBlockEnd(lines, i)
-      for (let j = i + 1; j < end; j++) {
-        const fm = rustFnMatch(lines[j])
-        if (!fm) continue
-        symbols.push({
-          name: fm.groups.name,
-          kind: 'method',
-          line: j + 1,
-          endLine: Math.min(findBlockEnd(lines, j), end),
-          exported: rustIsPublic(lines[j]),
-          parent,
-        })
-      }
+      rustPushImplMethods(symbols, lines, i, end, im.groups.type)
       i = end - 1
       continue
     }
@@ -1039,28 +1083,8 @@ function extractRust(lines) {
     // trait Name：interface，并登记默认方法（parent=trait）
     const trm = /^(?:pub\s+)?(?:unsafe\s+)?trait\s+(?<name>[A-Za-z_]\w*)/.exec(trimmed)
     if (trm) {
-      const parent = trm.groups.name
       const end = findBlockEnd(lines, i)
-      symbols.push({
-        name: parent,
-        kind: 'interface',
-        line: i + 1,
-        endLine: end,
-        exported: rustIsPublic(trimmed),
-      })
-      for (let j = i + 1; j < end; j++) {
-        const fm = rustFnMatch(lines[j])
-        if (!fm) continue
-        symbols.push({
-          name: fm.groups.name,
-          kind: 'method',
-          line: j + 1,
-          // trait 方法可以只有声明（以 ; 结尾，无方法体）
-          endLine: lines[j].includes('{') ? Math.min(findBlockEnd(lines, j), end) : j + 1,
-          exported: rustIsPublic(lines[j]),
-          parent,
-        })
-      }
+      rustPushTrait(symbols, lines, i, end, trimmed, trm.groups.name)
       i = end - 1
       continue
     }
@@ -6980,6 +7004,43 @@ function adaPushObject(line, i, stack, symbols, recordDepth) {
   })
 }
 
+/**
+ * Ada 声明行分派：按序尝试包 → 子程序 →（generic 挂起时跳过类型/对象
+ * 声明）→ 类型 → 包级对象。返回最新的 genericPending 状态（包/子程序
+ * 登记后清零——generic 参数在此落地）。
+ * @param {string} line - 当前行（已去注释与字符串内容的掩码行）。
+ * @param {string[]} masked - 掩码行数组。
+ * @param {number} i - 当前行索引（0-based）。
+ * @param {Array} stack - 单元栈帧。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {boolean} genericPending - generic 参数挂起中。
+ * @param {number} recordDepth - record 组件嵌套深度。
+ * @returns {boolean} 最新的 genericPending 状态。
+ */
+function adaPushDeclaration(line, masked, i, stack, symbols, genericPending, recordDepth) {
+  if (adaPushPackage(line, masked, i, stack, symbols)) return false
+  if (adaPushSubprogram(line, masked, i, stack, symbols)) return false
+  if (genericPending) return genericPending
+  if (adaPushType(line, masked, i, stack, symbols)) return genericPending
+  // 包级对象声明（常量/变量）；子程序体与 declare 块内的局部对象不登记
+  adaPushObject(line, i, stack, symbols, recordDepth)
+  return genericPending
+}
+
+/**
+ * 未闭合单元（截断/异常语法）保守延伸到文件尾。
+ * @param {Array} stack - 残留的单元栈帧。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {number} lineCount - 源码总行数。
+ */
+function adaCloseUnclosed(stack, symbols, lineCount) {
+  for (const frame of stack) {
+    if (frame.kind === 'unit' && typeof frame.symbolIndex === 'number') {
+      symbols[frame.symbolIndex].endLine = lineCount
+    }
+  }
+}
+
 function extractAda(lines) {
   const { masked } = adaScan(lines)
   const symbols = []
@@ -7009,25 +7070,10 @@ function extractAda(lines) {
       continue
     }
     if (/\brecord\b/i.test(line) && !/\bnull\s+record\b/i.test(line)) recordDepth++
-    if (adaPushPackage(line, masked, i, stack, symbols)) {
-      genericPending = false
-      continue
-    }
-    if (adaPushSubprogram(line, masked, i, stack, symbols)) {
-      genericPending = false
-      continue
-    }
-    if (genericPending) continue
-    if (adaPushType(line, masked, i, stack, symbols)) continue
-    // 包级对象声明（常量/变量）；子程序体与 declare 块内的局部对象不登记
-    adaPushObject(line, i, stack, symbols, recordDepth)
+    genericPending = adaPushDeclaration(line, masked, i, stack, symbols, genericPending, recordDepth)
   }
   // 未闭合单元（截断/异常语法）保守延伸到文件尾
-  for (const frame of stack) {
-    if (frame.kind === 'unit' && typeof frame.symbolIndex === 'number') {
-      symbols[frame.symbolIndex].endLine = lines.length
-    }
-  }
+  adaCloseUnclosed(stack, symbols, lines.length)
   return symbols
 }
 
@@ -7704,6 +7750,107 @@ function objcPropertyName(header) {
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
  */
+/**
+ * 登记 Objective-C 容器（@interface/@implementation/@protocol）并推入
+ * 范围栈：容器本身恒为导出（类扩展只是补充声明，类本身仍公开），
+ * 类扩展（`()`)的成员段标记私有。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array} stack - 容器范围栈。
+ * @param {string} name - 容器名。
+ * @param {string} kind - 符号种类（class/interface）。
+ * @param {boolean} isPrivate - 是否类扩展（成员非导出）。
+ * @param {number} i - 声明行索引（0-based）。
+ */
+function objcPushContainer(symbols, stack, name, kind, isPrivate, i) {
+  symbols.push({ name, kind, line: i + 1, endLine: i + 1, exported: true })
+  stack.push({ name, symbolIndex: symbols.length - 1, private: isPrivate })
+}
+
+/**
+ * 处理 Objective-C 方法行：归一化选择器、跨行配平范围并登记。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} masked - 掩码行数组。
+ * @param {number} i - 方法行索引（0-based）。
+ * @param {boolean} privateMember - 处于类扩展等私有成员段。
+ * @param {{name:string}} frame - 当前容器范围帧。
+ * @returns {{handled:boolean, endLine?:number}} handled=false 表示不是
+ *   方法行（调用方继续属性检查）；handled=true 时 endLine 为方法结束行
+ *   （无论是否登记成功，方法行都不再走属性检查——与原实现一致）。
+ */
+function objcPushMethod(symbols, masked, i, privateMember, frame) {
+  const method = /^[-+]\s*\([^)]*\)\s*(.*)$/.exec(masked[i].trim())
+  if (!method) return { handled: false }
+  const selector = objcSelector(method[1])
+  if (!selector) return { handled: true }
+  const range = objcMethodRange(masked, i)
+  symbols.push({
+    name: selector,
+    kind: 'method',
+    line: i + 1,
+    endLine: range.endLine,
+    exported: !privateMember,
+    parent: frame.name,
+  })
+  return { handled: true, endLine: range.endLine }
+}
+
+/**
+ * 处理 Objective-C @property 行：跨行拼接声明头并提取属性名登记。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {string[]} masked - 掩码行数组。
+ * @param {number} i - 属性行索引（0-based）。
+ * @param {boolean} privateMember - 处于类扩展等私有成员段。
+ * @param {{name:string}} frame - 当前容器范围帧。
+ * @returns {number} 属性声明结束行索引；非 @property 行返回 -1（调用方
+ *   继续后续分支）。
+ */
+function objcPushProperty(symbols, masked, i, privateMember, frame) {
+  if (!/^@property\b/.test(masked[i].trim())) return -1
+  const endIdx = objcDeclarationEnd(masked, i)
+  const header = masked.slice(i, endIdx + 1).join(' ').replace(/\s+/g, ' ').trim()
+  const name = objcPropertyName(header)
+  if (name) {
+    symbols.push({
+      name,
+      kind: 'variable',
+      line: i + 1,
+      endLine: endIdx + 1,
+      exported: !privateMember,
+      parent: frame.name,
+    })
+  }
+  return endIdx
+}
+
+/**
+ * Objective-C 容器声明分派：@interface（类扩展 `()` 判定私有成员段）、
+ * @implementation、@protocol（同行 `;` 结尾的是前向声明，不建范围）。
+ * @param {SymbolInfo[]} symbols - 符号输出数组。
+ * @param {Array} stack - 容器范围栈。
+ * @param {string} line - 当前行（掩码行）。
+ * @param {number} i - 声明行索引（0-based）。
+ * @returns {boolean} 命中任一容器声明返回 true。
+ */
+function objcPushContainerLine(symbols, stack, line, i) {
+  const iface = /^@interface\s+([A-Za-z_]\w*)\s*(\([^)]*\))?/.exec(line)
+  if (iface) {
+    const isExtension = typeof iface[2] === 'string' && /^\(\s*\)$/.test(iface[2])
+    objcPushContainer(symbols, stack, iface[1], 'class', isExtension, i)
+    return true
+  }
+  const impl = /^@implementation\s+([A-Za-z_]\w*)/.exec(line)
+  if (impl) {
+    objcPushContainer(symbols, stack, impl[1], 'class', false, i)
+    return true
+  }
+  const proto = /^@protocol\s+([A-Za-z_]\w*)/.exec(line)
+  if (proto && !/;\s*$/.test(line)) {
+    objcPushContainer(symbols, stack, proto[1], 'interface', false, i)
+    return true
+  }
+  return false
+}
+
 function extractObjcDecls(lines) {
   const { masked } = objcScan(lines)
   const symbols = []
@@ -7719,72 +7866,20 @@ function extractObjcDecls(lines) {
       continue
     }
 
-    const iface = /^@interface\s+([A-Za-z_]\w*)\s*(\([^)]*\))?/.exec(line)
-    if (iface) {
-      const isExtension = typeof iface[2] === 'string' && /^\(\s*\)$/.test(iface[2])
-      symbols.push({
-        name: iface[1],
-        kind: 'class',
-        line: i + 1,
-        endLine: i + 1,
-        // 类扩展只是补充声明，类本身仍是公开的；扩展内成员才非导出
-        exported: true,
-      })
-      stack.push({ name: iface[1], symbolIndex: symbols.length - 1, private: isExtension })
-      continue
-    }
-
-    const impl = /^@implementation\s+([A-Za-z_]\w*)/.exec(line)
-    if (impl) {
-      symbols.push({ name: impl[1], kind: 'class', line: i + 1, endLine: i + 1, exported: true })
-      stack.push({ name: impl[1], symbolIndex: symbols.length - 1, private: false })
-      continue
-    }
-
-    const proto = /^@protocol\s+([A-Za-z_]\w*)/.exec(line)
-    if (proto && !/;\s*$/.test(line)) {
-      symbols.push({ name: proto[1], kind: 'interface', line: i + 1, endLine: i + 1, exported: true })
-      stack.push({ name: proto[1], symbolIndex: symbols.length - 1, private: false })
-      continue
-    }
+    if (objcPushContainerLine(symbols, stack, line, i)) continue
 
     const frame = stack[stack.length - 1]
     if (!frame) continue
     const privateMember = stack.some(entry => entry.private)
 
-    const method = /^[-+]\s*\([^)]*\)\s*(.*)$/.exec(line)
-    if (method) {
-      const selector = objcSelector(method[1])
-      if (!selector) continue
-      const range = objcMethodRange(masked, i)
-      symbols.push({
-        name: selector,
-        kind: 'method',
-        line: i + 1,
-        endLine: range.endLine,
-        exported: !privateMember,
-        parent: frame.name,
-      })
-      i = range.endLine - 1
+    const method = objcPushMethod(symbols, masked, i, privateMember, frame)
+    if (method.handled) {
+      if (typeof method.endLine === 'number') i = method.endLine - 1
       continue
     }
 
-    if (/^@property\b/.test(line)) {
-      const endIdx = objcDeclarationEnd(masked, i)
-      const header = masked.slice(i, endIdx + 1).join(' ').replace(/\s+/g, ' ').trim()
-      const name = objcPropertyName(header)
-      if (name) {
-        symbols.push({
-          name,
-          kind: 'variable',
-          line: i + 1,
-          endLine: endIdx + 1,
-          exported: !privateMember,
-          parent: frame.name,
-        })
-      }
-      i = endIdx
-    }
+    const propEnd = objcPushProperty(symbols, masked, i, privateMember, frame)
+    if (propEnd >= 0) i = propEnd
   }
   // 未闭合容器（截断/异常语法）保守延伸到文件尾
   for (const frame of stack) {
