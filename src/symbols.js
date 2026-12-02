@@ -2293,6 +2293,36 @@ function zigBlockEnd(codeLines, startIdx) {
 }
 
 /**
+ * Zig 变量/常量登记判定：私有模块别名（`const std = @import("std")`）
+ * 不是业务符号；`pub const x = @import("x.zig")` 的再导出需要保留；
+ * 关键字名排除。
+ * @param {string} line - 当前行（已 trim）。
+ * @param {RegExpExecArray} variable - varRe 的捕获组。
+ * @param {boolean} exported - 是否 pub/export。
+ * @returns {string|null} 可登记的符号名或 null。
+ */
+function zigVarEntry(line, variable, exported) {
+  if (!variable) return null
+  const isBinding = /=\s*@(?:import|cImport|This)\b/.test(line)
+  const reexport = isBinding && exported && /=\s*@import\b/.test(line)
+  if (isBinding && !reexport) return null
+  if (ZIG_KEYWORDS.has(variable[1])) return null
+  return variable[1]
+}
+
+/**
+ * 弹出已离开函数体的容器帧：深度回到容器 bodyDepth 之上时逐帧出栈。
+ * @param {Array<{name:string, bodyDepth:number}>} containers - 容器栈（引用传递）。
+ * @param {number} depth - 当前行花括号深度。
+ * @returns {void}
+ */
+function zigPopContainers(containers, depth) {
+  while (containers.length > 0 && depth < containers[containers.length - 1].bodyDepth) {
+    containers.pop()
+  }
+}
+
+/**
  * 提取 Zig 符号。
  * - 顶层：`const Foo = struct/enum/union/opaque`（含 `extern`/`packed`/
  *   `union(enum)`）、`fn name`、`test "desc"`、`const/var name`；
@@ -2314,9 +2344,7 @@ function extractZig(lines) {
   const testRe = /^test\s+"([^"]*)"\s*\{/
   const varRe = /^(?:pub\s+)?(?:threadlocal\s+)?(?:const|var)\s+([A-Za-z_]\w*)\b/
   for (let i = 0; i < codeLines.length; i++) {
-    while (containers.length > 0 && depth < containers[containers.length - 1].bodyDepth) {
-      containers.pop()
-    }
+    zigPopContainers(containers, depth)
     const line = codeLines[i].trim()
     const container = containers[containers.length - 1]
     const atMember = container !== undefined && depth === container.bodyDepth
@@ -2367,12 +2395,11 @@ function extractZig(lines) {
       }
       // 私有模块别名不是业务符号（每个文件都有 const std = @import("std")）；
       // `pub const x = @import("x.zig")` 是对外再导出，检索/影响面需要看到它
-      const isBinding = /=\s*@(?:import|cImport|This)\b/.test(line)
-      const reexport = isBinding && exported && /=\s*@import\b/.test(line)
       const variable = varRe.exec(line)
-      if (variable && (!isBinding || reexport) && !ZIG_KEYWORDS.has(variable[1])) {
+      const varName = zigVarEntry(line, variable, exported)
+      if (variable && varName !== null) {
         symbols.push({
-          name: variable[1],
+          name: varName,
           kind: 'variable',
           line: i + 1,
           endLine: i + 1,
@@ -4907,6 +4934,49 @@ const FORTRAN_NON_UNIT_ENDS = new Set([
 ])
 
 /**
+ * Fortran `end`/`end <unit>` 行配平：向栈底找第一个匹配的单元帧收尾
+ * （空 `end` 配对栈底）；`end do`/`end if` 等非单元 end 不动栈。
+ * @param {Array<{kind:string, name:string, symbol:object}>} stack - 单元栈（引用传递）。
+ * @param {string} line - 当前行（已 trim，掩码后）。
+ * @param {number} i - 当前行索引（0-based）。
+ * @returns {boolean} 属于 end 行返回 true（调用方 continue）。
+ */
+function fortranCloseLine(stack, line, i) {
+  const endMatch = /^end\s*([A-Za-z]+)?\b/i.exec(line)
+  if (!endMatch) return false
+  const word = (endMatch[1] ?? '').toLowerCase()
+  if (word !== '' && FORTRAN_NON_UNIT_ENDS.has(word)) return true
+  for (let k = stack.length - 1; k >= 0; k--) {
+    if (word === '' || stack[k].kind === word) {
+      stack[k].symbol.endLine = i + 1
+      stack.length = k
+      break
+    }
+  }
+  return true
+}
+
+/**
+ * 登记一个 Fortran 单元符号并按需入栈（名字须为标识符）。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {Array<{kind:string, name:string, symbol:object}>} stack - 单元栈（引用传递）。
+ * @param {string} name - 符号名。
+ * @param {string} kind - 符号种类。
+ * @param {string} unit - `end` 配对使用的单元关键字。
+ * @param {number} i - 声明行索引（0-based）。
+ * @param {string|undefined} parent - 父单元名（无父为 undefined）。
+ * @returns {void}
+ */
+function fortranPushUnit(symbols, stack, name, kind, unit, i, parent) {
+  if (!/^[A-Za-z_]\w*$/.test(name)) return
+  /** @type {object} */
+  const symbol = { name, kind, line: i + 1, endLine: i + 1, exported: true }
+  if (parent) symbol.parent = parent
+  symbols.push(symbol)
+  stack.push({ kind: unit, name, symbol })
+}
+
+/**
  * 提取 Fortran 符号：`module`/`program`/`subroutine`/`function`（含类型
  * 前缀与 `pure`/`recursive`/`module` 修饰）、派生类型 `type [::] name`
  * 与具名 `interface`。范围按 `end`/`end <unit>` 配平，模块内子程序带
@@ -4922,72 +4992,43 @@ function extractFortran(lines) {
   for (let i = 0; i < masked.length; i++) {
     const line = masked[i].trim()
     if (line === '') continue
-
-    const endMatch = /^end\s*([A-Za-z]+)?\b/i.exec(line)
-    if (endMatch) {
-      const word = (endMatch[1] ?? '').toLowerCase()
-      if (word === '' || !FORTRAN_NON_UNIT_ENDS.has(word)) {
-        for (let k = stack.length - 1; k >= 0; k--) {
-          if (word === '' || stack[k].kind === word) {
-            stack[k].symbol.endLine = i + 1
-            stack.length = k
-            break
-          }
-        }
-      }
-      continue
-    }
+    if (fortranCloseLine(stack, line, i)) continue
 
     const parent = stack.length > 0 ? stack[stack.length - 1].name : undefined
-    /**
-     * 登记符号并按需入栈。
-     * @param {string} name - 符号名。
-     * @param {string} kind - 符号种类。
-     * @param {string} unit - `end` 配对使用的单元关键字。
-     * @returns {void}
-     */
-    const push = (name, kind, unit) => {
-      if (!/^[A-Za-z_]\w*$/.test(name)) return
-      /** @type {object} */
-      const symbol = { name, kind, line: i + 1, endLine: i + 1, exported: true }
-      if (parent) symbol.parent = parent
-      symbols.push(symbol)
-      stack.push({ kind: unit, name, symbol })
-    }
 
     const moduleMatch = /^module\s+([A-Za-z_]\w*)/i.exec(line)
     if (moduleMatch && !/^module\s+(?:procedure|function|subroutine)\b/i.test(line)) {
-      push(moduleMatch[1], 'class', 'module')
+      fortranPushUnit(symbols, stack, moduleMatch[1], 'class', 'module', i, parent)
       continue
     }
     const programMatch = /^program\s+([A-Za-z_]\w*)/i.exec(line)
     if (programMatch) {
-      push(programMatch[1], 'function', 'program')
+      fortranPushUnit(symbols, stack, programMatch[1], 'function', 'program', i, parent)
       continue
     }
     const subroutineMatch = /\bsubroutine\s+([A-Za-z_]\w*)/i.exec(line)
     if (subroutineMatch) {
-      push(subroutineMatch[1], 'function', 'subroutine')
+      fortranPushUnit(symbols, stack, subroutineMatch[1], 'function', 'subroutine', i, parent)
       continue
     }
     const functionMatch = /\bfunction\s+([A-Za-z_]\w*)/i.exec(line)
     if (functionMatch) {
-      push(functionMatch[1], 'function', 'function')
+      fortranPushUnit(symbols, stack, functionMatch[1], 'function', 'function', i, parent)
       continue
     }
     const typeWithColons = /^type\s*(?:,[^:]*)?::\s*([A-Za-z_]\w*)/i.exec(line)
     if (typeWithColons) {
-      push(typeWithColons[1], 'type', 'type')
+      fortranPushUnit(symbols, stack, typeWithColons[1], 'type', 'type', i, parent)
       continue
     }
     const typeBare = /^type\s+(?!is\b)([A-Za-z_]\w*)\s*(?:\(|$)/i.exec(line)
     if (typeBare) {
-      push(typeBare[1], 'type', 'type')
+      fortranPushUnit(symbols, stack, typeBare[1], 'type', 'type', i, parent)
       continue
     }
     const interfaceMatch = /^interface\s+([A-Za-z_]\w*)/i.exec(line)
     if (interfaceMatch && !/^interface\s+(?:operator|assignment)\b/i.test(line)) {
-      push(interfaceMatch[1], 'interface', 'interface')
+      fortranPushUnit(symbols, stack, interfaceMatch[1], 'interface', 'interface', i, parent)
     }
   }
   return symbols
@@ -5709,6 +5750,90 @@ function extractTcl(lines) {
 }
 
 /**
+ * F# 预处理指令行判定（`#if`/`#else`/`#load` 等整行跳过）。
+ * @param {string} raw - 当前行原文。
+ * @returns {boolean} 属于需跳过的指令行返回 true。
+ */
+function fsharpIsDirective(raw) {
+  return /^\s*#(?:if|else|elif|endif|light|nowarn|load|r|time)\b/i.test(raw)
+}
+
+/**
+ * F# 块注释段掩码（可嵌套，深度由参数带入带出）：`(*` 计深、`*)` 计浅，
+ * 深度归零即交还调用方续扫代码模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @param {number} blockDepth - 进入段时的块注释深度（> 0）。
+ * @returns {{nextI:number, masked:string, blockDepth:number}} 段结果与剩余深度。
+ */
+function fsharpMaskBlock(raw, i, blockDepth) {
+  let masked = ''
+  while (i < raw.length && blockDepth > 0) {
+    if (raw[i] === '(' && raw[i + 1] === '*') { blockDepth++; i += 2; masked += '  '; continue }
+    if (raw[i] === '*' && raw[i + 1] === ')') { blockDepth--; i += 2; masked += '  '; continue }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, blockDepth }
+}
+
+/**
+ * F# 三引号字符串段掩码：直到闭合的 `"""`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function fsharpMaskTripleQuote(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    if (raw.startsWith('"""', i)) return { nextI: i + 3, masked: masked + '   ', closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * F# 普通字符串段掩码：反斜杠转义成对跳过，直到未转义 `"`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function fsharpMaskQuote(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '\\') { i += 2; masked += '  '; continue }
+    if (ch === '"') return { nextI: i + 1, masked: masked + ch, closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * F# 代码模式段扫描：`//` 行注释截断、`(*` 开块注释、`"""`/`"` 开字符串；
+ * 返回段掩码与切换目标模式。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, mode:'code'|'comment'|'block'|'triple'|'quote'}} 段结果。
+ */
+function fsharpMaskCodeMode(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    const next = raw[i + 1]
+    if (ch === '/' && next === '/') return { nextI: raw.length, masked, mode: 'comment' }
+    if (ch === '(' && next === '*') return { nextI: i + 2, masked: masked + '  ', mode: 'block' }
+    if (raw.startsWith('"""', i)) return { nextI: i + 3, masked: masked + '   ', mode: 'triple' }
+    if (ch === '"') return { nextI: i + 1, masked: masked + ch, mode: 'quote' }
+    masked += ch
+    i++
+  }
+  return { nextI: i, masked, mode: 'code' }
+}
+
+/**
  * 扫描 F# 源码行：`//` 行注释、可嵌套 `(* … *)` 块注释、三引号与普通
  * 字符串（反斜杠转义）内容替换为空格；`#if`/`#load` 等预处理指令行忽略。
  * @param {string[]} lines - 源码行。
@@ -5720,36 +5845,37 @@ export function fsharpScan(lines) {
   /** @type {string|null} */
   let quote = null
   for (const raw of lines) {
-    if (blockDepth === 0 && quote === null && /^\s*#(?:if|else|elif|endif|light|nowarn|load|r|time)\b/i.test(raw)) {
+    if (blockDepth === 0 && quote === null && fsharpIsDirective(raw)) {
       out.push(' '.repeat(raw.length))
       continue
     }
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (blockDepth > 0) {
-        if (ch === '(' && next === '*') { blockDepth++; i++; masked += '  ' }
-        else if (ch === '*' && next === ')') { blockDepth--; i++; masked += '  ' }
-        else masked += ' '
-        continue
+        const seg = fsharpMaskBlock(raw, i, blockDepth)
+        masked += seg.masked
+        blockDepth = seg.blockDepth
+        i = seg.nextI
+      } else if (quote === '"""') {
+        const seg = fsharpMaskTripleQuote(raw, i)
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else if (quote === '"') {
+        const seg = fsharpMaskQuote(raw, i)
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else {
+        const seg = fsharpMaskCodeMode(raw, i)
+        masked += seg.masked
+        if (seg.mode === 'block') { blockDepth = 1; i = seg.nextI; continue }
+        if (seg.mode === 'triple') { quote = '"""'; i = seg.nextI; continue }
+        if (seg.mode === 'quote') { quote = '"'; i = seg.nextI; continue }
+        if (seg.mode === 'comment') break
+        i = seg.nextI
       }
-      if (quote === '"""') {
-        if (raw.startsWith('"""', i)) { quote = null; i += 2; masked += '   ' }
-        else masked += ' '
-        continue
-      }
-      if (quote === '"') {
-        if (ch === '\\') { i++; masked += '  ' }
-        else if (ch === '"') { quote = null; masked += ch }
-        else masked += ' '
-        continue
-      }
-      if (ch === '/' && next === '/') break
-      if (ch === '(' && next === '*') { blockDepth = 1; i++; masked += '  '; continue }
-      if (raw.startsWith('"""', i)) { quote = '"""'; i += 2; masked += '   '; continue }
-      if (ch === '"') { quote = '"'; masked += ch; continue }
-      masked += ch
     }
     out.push(masked)
   }
