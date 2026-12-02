@@ -3456,6 +3456,315 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** 依赖方向条目的文件链接（点击打开该文件详情）。 */
+    function detailFileLink(onOpenFile, tt, entry) {
+      return h('button', {
+        type: 'button',
+        onClick: () => onOpenFile?.(entry.path),
+        'aria-label': tt('openFile', { path: entry.path }),
+        style: {
+          background: 'transparent', border: 'none', padding: 0, margin: 0,
+          font: 'inherit', color: 'inherit', cursor: 'pointer', textAlign: 'left',
+        },
+      }, h('code', {
+        style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          color: 'var(--dsw-alias-label-primary, #111827)' },
+      }, formatReferenceSite(entry)))
+    }
+
+    /**
+     * 依赖方向条目的后缀（符号与跳数）：直接边只列符号，传递边标注 hops。
+     * @param {{symbols:string[], depth:number}} entry - 出边/依赖方条目。
+     * @returns {string} 形如 ` (sym, 2 hops)`，无信息时为空串。
+     */
+    function detailEdgeDetail(entry) {
+      return entry.depth > 1
+        ? ` (${entry.symbols.length > 0 ? `${entry.symbols.join(', ')}, ` : ''}${entry.depth} hops)`
+        : (entry.symbols.length > 0 ? ` (${entry.symbols.join(', ')})` : '')
+    }
+
+    /**
+     * 详情面板的循环依赖摘要：组大小 + 代表性环路径（短环）；其他文件可点击跳转。
+     * @param {object} row - 当前行（cycleSize/cycleSample/path）。
+     * @param {Function} tt - 插值文案函数。
+     * @param {Function} onOpenFile - 打开文件详情回调。
+     * @returns {object|null} 环无覆盖时为 false/null。
+     */
+    function detailCycleSection(row, tt, onOpenFile) {
+      return row.cycleSize > 0 && h('div', {
+        style: { marginTop: 12, fontSize: 12.5, lineHeight: 1.7,
+          color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
+      },
+        `⟲ ${tt('cycleBadgeHint', { n: row.cycleSize })}`,
+        ...(Array.isArray(row.cycleSample) && row.cycleSample.length > 2 && row.cycleSample.length <= 4
+          ? [
+            h('span', { key: 'cycle-sep' }, ' · '),
+            ...row.cycleSample.flatMap((member, index) => {
+              const nodes = []
+              if (index > 0) nodes.push(h('span', { key: `arrow${index}` }, ' → '))
+              nodes.push(member === row.path
+                ? h('span', { key: `self${index}` }, member)
+                : h('button', {
+                  key: `member${index}`,
+                  type: 'button',
+                  onClick: () => onOpenFile?.(member),
+                  'aria-label': tt('openFile', { path: member }),
+                  style: {
+                    background: 'transparent', border: 'none', padding: 0, margin: 0,
+                    font: 'inherit', color: 'inherit', cursor: 'pointer',
+                    textDecoration: 'underline', textUnderlineOffset: 2,
+                  },
+                }, member))
+              return nodes
+            }),
+          ]
+          : []))
+    }
+
+    /**
+     * 依赖方向深度控制：同时控制出边（依赖谁）与依赖方（谁依赖我）的展开。
+     * @param {Array} imports - 出边列表。
+     * @param {Array} dependents - 依赖方列表。
+     * @param {number} importDepth - 当前展开深度。
+     * @param {Function} onImportDepth - 深度切换回调。
+     * @param {Function} t - 文案函数。
+     * @param {Function} tt - 插值文案函数。
+     * @returns {object|null} 两列表皆空时为 false/null。
+     */
+    function detailImportDepthControl(imports, dependents, importDepth, onImportDepth, t, tt) {
+      return (imports.length > 0 || dependents.length > 0) && h('div', {
+        style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 },
+      },
+        h('div', {
+          style: { fontSize: 12.5, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+        }, t('importDepthLabel')),
+        h('div', {
+          role: 'group',
+          'aria-label': t('importDepthLabel'),
+          style: { display: 'flex', gap: 4 },
+        },
+          ...[1, 2, 3].map(level => h('button', {
+            key: level,
+            type: 'button',
+            'aria-pressed': importDepth === level,
+            'aria-label': tt('importDepthOption', { n: level }),
+            onClick: () => onImportDepth?.(level),
+            style: {
+              ...chipButtonStyle(), padding: '0 7px', fontSize: 11,
+              ...(importDepth === level
+                ? {
+                  borderColor: 'var(--dsw-alias-state-business-primary, #2563eb)',
+                  color: 'var(--dsw-alias-state-business-primary, #2563eb)',
+                }
+                : {}),
+            },
+          }, String(level)))),
+      )
+    }
+
+    /**
+     * 详情面板的出边区段（本文件依赖谁；depth 可展开传递依赖）。
+     * @param {Array} imports - 出边列表（含 depth/mutual/symbols）。
+     * @param {Function} t - 文案函数。
+     * @param {Function} tt - 插值文案函数。
+     * @param {Function} onOpenFile - 打开文件详情回调。
+     * @returns {object|boolean} 列表为空时为 false。
+     */
+    function detailImportsSection(imports, t, tt, onOpenFile) {
+      return imports.length > 0 && h('div', { style: { marginTop: 10 } },
+        h('div', {
+          style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+            color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, t('detailImports')),
+        ...imports.slice(0, 8).map((entry, i) => h('div', {
+          key: `${entry.path}\u0000${entry.line ?? 0}\u0000${i}`,
+          style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+        },
+          `${entry.depth > 1 ? '⇢' : (entry.mutual ? '↔' : '→')} `,
+          detailFileLink(onOpenFile, tt, entry),
+          detailEdgeDetail(entry),
+        )),
+        imports.length > 8 && h('div', {
+          style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+        }, tt('detailImportsMore', { n: imports.length - 8 })),
+      )
+    }
+
+    /**
+     * 详情面板的依赖方区段（文件级反向影响面：谁 import 了本文件，
+     * 可展开间接依赖方）。
+     * @param {Array} dependents - 依赖方列表（含 depth/mutual/symbols）。
+     * @param {Function} t - 文案函数。
+     * @param {Function} tt - 插值文案函数。
+     * @param {Function} onOpenFile - 打开文件详情回调。
+     * @returns {object|boolean} 列表为空时为 false。
+     */
+    function detailDependentsSection(dependents, t, tt, onOpenFile) {
+      return dependents.length > 0 && h('div', { style: { marginTop: 14 } },
+        h('div', {
+          style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+            color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, t('detailDependents')),
+        ...dependents.slice(0, 8).map((entry, i) => h('div', {
+          key: `${entry.path}\u0000${entry.line ?? 0}\u0000${i}`,
+          style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+        },
+          `${entry.depth > 1 ? '⇠' : (entry.mutual ? '↔' : '←')} `,
+          detailFileLink(onOpenFile, tt, entry),
+          detailEdgeDetail(entry),
+        )),
+        dependents.length > 8 && h('div', {
+          style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+        }, tt('detailImportsMore', { n: dependents.length - 8 })),
+      )
+    }
+
+    /**
+     * 详情面板的调用方区段（函数级：谁调用了本文件的导出符号）；
+     * 独立于 import 级 edges，符号调用以等宽代码标注。
+     * @param {Array} callers - 调用方列表。
+     * @param {Function} t - 文案函数。
+     * @param {Function} tt - 插值文案函数。
+     * @param {Function} onOpenFile - 打开文件详情回调。
+     * @returns {object|boolean} 列表为空时为 false。
+     */
+    function detailCallersSection(callers, t, tt, onOpenFile) {
+      return callers.length > 0 && h('div', { style: { marginTop: 14 } },
+        h('div', {
+          style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+            color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, t('detailCalledBy')),
+        ...callers.slice(0, 8).map((entry, i) => h('div', {
+          key: `caller\u0000${entry.path}\u0000${entry.line}\u0000${entry.symbol}\u0000${i}`,
+          style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+        },
+          '↰ ',
+          detailFileLink(onOpenFile, tt, entry),
+          h('code', {
+            style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+          }, `${entry.caller || 'module'} → ${entry.symbol}`),
+        )),
+        callers.length > 8 && h('div', {
+          style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+        }, tt('detailCallsMore', { n: callers.length - 8 })),
+      )
+    }
+
+    /**
+     * 详情面板的被调用方区段（函数级：本文件调用了哪些外部符号）。
+     * @param {Array} callees - 被调用方列表。
+     * @param {Function} t - 文案函数。
+     * @param {Function} tt - 插值文案函数。
+     * @param {Function} onOpenFile - 打开文件详情回调。
+     * @returns {object|boolean} 列表为空时为 false。
+     */
+    function detailCalleesSection(callees, t, tt, onOpenFile) {
+      return callees.length > 0 && h('div', { style: { marginTop: 14 } },
+        h('div', {
+          style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+            color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, t('detailCalls')),
+        ...callees.slice(0, 8).map((entry, i) => h('div', {
+          key: `callee\u0000${entry.path}\u0000${entry.line}\u0000${entry.symbol}\u0000${i}`,
+          style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+        },
+          '↳ ',
+          detailFileLink(onOpenFile, tt, entry),
+          h('code', {
+            style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+          }, `${entry.caller || 'module'} → ${entry.symbol}`),
+        )),
+        callees.length > 8 && h('div', {
+          style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+        }, tt('detailCallsMore', { n: callees.length - 8 })),
+      )
+    }
+
+    /**
+     * 详情面板的反向引用区段（符号级：哪里用到了本文件的导出符号）。
+     * @param {Array} references - 反向引用列表（symbol + froms）。
+     * @param {Function} t - 文案函数。
+     * @param {Function} tt - 插值文案函数。
+     * @returns {object|boolean} 列表为空时为 false。
+     */
+    function detailReferencesSection(references, t, tt) {
+      return references.length > 0 && h('div', { style: { marginTop: 14 } },
+        h('div', {
+          style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+            color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, t('detailReferences')),
+        ...references.slice(0, 8).map(ref => h('div', {
+          key: ref.symbol,
+          style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
+        },
+          h('code', {
+            style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              color: 'var(--dsw-alias-label-primary, #111827)' },
+          }, ref.symbol),
+          ` ← ${ref.froms.map(formatReferenceSite).join(', ')}`,
+        )),
+        references.length > 8 && h('div', {
+          style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+        }, tt('detailRefsMore', { n: references.length - 8 })),
+      )
+    }
+
+    /**
+     * 详情面板的 Wiki 引用反查区段：页面标题按钮跳转、章节 chips 逐节跳转。
+     * @param {Array} wikiCitations - 引用反查列表（slug/title/sections）。
+     * @param {Function} onOpenWiki - 打开 Wiki 页面回调。
+     * @param {Function} t - 文案函数。
+     * @param {Function} tt - 插值文案函数。
+     * @returns {object|boolean} 列表为空时为 false。
+     */
+    function detailWikiCitationsSection(wikiCitations, onOpenWiki, t, tt) {
+      return wikiCitations.length > 0 && h('div', { style: { marginTop: 14 } },
+        h('div', {
+          style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
+            color: 'var(--dsw-alias-label-primary, #111827)' },
+        }, t('detailWikiCitations')),
+        ...wikiCitations.slice(0, 6).map(citation => h('div', {
+          key: `${citation.slug}\u0000${citation.title}`,
+          style: {
+            display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6,
+            fontSize: 12.5, lineHeight: 1.7,
+          },
+        },
+          h('button', {
+            type: 'button',
+            onClick: () => onOpenWiki?.(citation),
+            'aria-label': citation.title,
+            style: {
+              background: 'transparent', border: 'none', padding: 0, font: 'inherit',
+              cursor: 'pointer', textAlign: 'left', textDecoration: 'underline',
+              color: 'var(--dsw-alias-state-business-primary, #2563eb)',
+            },
+          }, citation.title),
+          // 章节 chips：多章节引用可逐节跳转（页面标题按钮仍跳到首节）
+          ...citation.sections.slice(0, 4).map(section => h('button', {
+            key: section,
+            type: 'button',
+            title: section,
+            onClick: () => onOpenWiki?.({ ...citation, sections: [section] }),
+            'aria-label': `${citation.title} · ${section}`,
+            style: {
+              font: 'inherit', fontSize: 12, padding: '1px 8px', borderRadius: 999,
+              border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
+              background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+              color: 'var(--dsw-alias-label-secondary, #6b7280)', cursor: 'pointer',
+            },
+          }, section)),
+          citation.sections.length > 4 && h('span', {
+            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+          }, tt('detailRefsMore', { n: citation.sections.length - 4 })),
+        )),
+        wikiCitations.length > 6 && h('div', {
+          style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
+        }, tt('detailRefsMore', { n: wikiCitations.length - 6 })),
+      )
+    }
+
+
     /** 详情列（选中条目的元数据、摘要、出边与反向引用）。打开时聚焦关闭按钮，便于键盘用户直接操作。 */
     function DetailPane({ row, references = [], imports = [], dependents = [], callers = [], callees = [], importDepth = 1, onImportDepth, wikiCitations = [], onOpenWiki, onOpenFile, t, tt, onClose }) {
       const { card } = row
@@ -3484,31 +3793,6 @@ window.__ModuleLoader__.load({
           el.scrollIntoView({ behavior: 'smooth', block: 'center' })
         }
       }, [row])
-      /**
-       * 依赖方向条目的文件链接（点击打开该文件详情）。
-       * @param {{path:string, line?:number}} entry - 出边/依赖方条目。
-       * @returns {object} 按钮元素（内含等宽路径文本）。
-       */
-      const fileLink = (entry) => h('button', {
-        type: 'button',
-        onClick: () => onOpenFile?.(entry.path),
-        'aria-label': tt('openFile', { path: entry.path }),
-        style: {
-          background: 'transparent', border: 'none', padding: 0, margin: 0,
-          font: 'inherit', color: 'inherit', cursor: 'pointer', textAlign: 'left',
-        },
-      }, h('code', {
-        style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-          color: 'var(--dsw-alias-label-primary, #111827)' },
-      }, formatReferenceSite(entry)))
-      /**
-       * 依赖方向条目的后缀（符号与跳数）：直接边只列符号，传递边标注 hops。
-       * @param {{symbols:string[], depth:number}} entry - 出边/依赖方条目。
-       * @returns {string} 形如 ` (sym, 2 hops)`，无信息时为空串。
-       */
-      const edgeDetail = (entry) => entry.depth > 1
-        ? ` (${entry.symbols.length > 0 ? `${entry.symbols.join(', ')}, ` : ''}${entry.depth} hops)`
-        : (entry.symbols.length > 0 ? ` (${entry.symbols.join(', ')})` : '')
       return h('div', {
         ref: detailRef,
         role: 'region', 'aria-label': card ? card.title : row.path,
@@ -3568,200 +3852,15 @@ window.__ModuleLoader__.load({
             )
           : h('p', { style: { fontSize: 13, ...mutedStyle() } }, t('pendingHint')),
         // 循环依赖摘要：组大小 + 代表性环路径（短环）；其他文件可点击跳转
-        row.cycleSize > 0 && h('div', {
-          style: { marginTop: 12, fontSize: 12.5, lineHeight: 1.7,
-            color: 'var(--dsw-alias-state-error-primary, #dc2626)' },
-        },
-          `⟲ ${tt('cycleBadgeHint', { n: row.cycleSize })}`,
-          ...(Array.isArray(row.cycleSample) && row.cycleSample.length > 2 && row.cycleSample.length <= 4
-            ? [
-              h('span', { key: 'cycle-sep' }, ' · '),
-              ...row.cycleSample.flatMap((member, index) => {
-                const nodes = []
-                if (index > 0) nodes.push(h('span', { key: `arrow${index}` }, ' → '))
-                nodes.push(member === row.path
-                  ? h('span', { key: `self${index}` }, member)
-                  : h('button', {
-                    key: `member${index}`,
-                    type: 'button',
-                    onClick: () => onOpenFile?.(member),
-                    'aria-label': tt('openFile', { path: member }),
-                    style: {
-                      background: 'transparent', border: 'none', padding: 0, margin: 0,
-                      font: 'inherit', color: 'inherit', cursor: 'pointer',
-                      textDecoration: 'underline', textUnderlineOffset: 2,
-                    },
-                  }, member))
-                return nodes
-              }),
-            ]
-            : [])),
+        detailCycleSection(row, tt, onOpenFile),
         // 依赖方向深度：同时控制出边（依赖谁）与依赖方（谁依赖我）的展开
-        (imports.length > 0 || dependents.length > 0) && h('div', {
-          style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 },
-        },
-          h('div', {
-            style: { fontSize: 12.5, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
-          }, t('importDepthLabel')),
-          h('div', {
-            role: 'group',
-            'aria-label': t('importDepthLabel'),
-            style: { display: 'flex', gap: 4 },
-          },
-            ...[1, 2, 3].map(level => h('button', {
-              key: level,
-              type: 'button',
-              'aria-pressed': importDepth === level,
-              'aria-label': tt('importDepthOption', { n: level }),
-              onClick: () => onImportDepth?.(level),
-              style: {
-                ...chipButtonStyle(), padding: '0 7px', fontSize: 11,
-                ...(importDepth === level
-                  ? {
-                    borderColor: 'var(--dsw-alias-state-business-primary, #2563eb)',
-                    color: 'var(--dsw-alias-state-business-primary, #2563eb)',
-                  }
-                  : {}),
-              },
-            }, String(level)))),
-        ),
-        imports.length > 0 && h('div', { style: { marginTop: 10 } },
-          h('div', {
-            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
-              color: 'var(--dsw-alias-label-primary, #111827)' },
-          }, t('detailImports')),
-          ...imports.slice(0, 8).map((entry, i) => h('div', {
-            key: `${entry.path}\u0000${entry.line ?? 0}\u0000${i}`,
-            style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
-          },
-            `${entry.depth > 1 ? '⇢' : (entry.mutual ? '↔' : '→')} `,
-            fileLink(entry),
-            edgeDetail(entry),
-          )),
-          imports.length > 8 && h('div', {
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-          }, tt('detailImportsMore', { n: imports.length - 8 })),
-        ),
-        // 依赖方（文件级反向影响面）：谁 import 了本文件，可展开间接依赖方
-        dependents.length > 0 && h('div', { style: { marginTop: 14 } },
-          h('div', {
-            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
-              color: 'var(--dsw-alias-label-primary, #111827)' },
-          }, t('detailDependents')),
-          ...dependents.slice(0, 8).map((entry, i) => h('div', {
-            key: `${entry.path}\u0000${entry.line ?? 0}\u0000${i}`,
-            style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
-          },
-            `${entry.depth > 1 ? '⇠' : (entry.mutual ? '↔' : '←')} `,
-            fileLink(entry),
-            edgeDetail(entry),
-          )),
-          dependents.length > 8 && h('div', {
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-          }, tt('detailImportsMore', { n: dependents.length - 8 })),
-        ),
-        // 函数级调用图：独立于 import 级 edges；文件 chip 点击打开对应文件详情
-        callers.length > 0 && h('div', { style: { marginTop: 14 } },
-          h('div', {
-            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
-              color: 'var(--dsw-alias-label-primary, #111827)' },
-          }, t('detailCalledBy')),
-          ...callers.slice(0, 8).map((entry, i) => h('div', {
-            key: `caller\u0000${entry.path}\u0000${entry.line}\u0000${entry.symbol}\u0000${i}`,
-            style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
-          },
-            '↰ ',
-            fileLink(entry),
-            h('code', {
-              style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
-            }, `${entry.caller || 'module'} → ${entry.symbol}`),
-          )),
-          callers.length > 8 && h('div', {
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-          }, tt('detailCallsMore', { n: callers.length - 8 })),
-        ),
-        callees.length > 0 && h('div', { style: { marginTop: 14 } },
-          h('div', {
-            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
-              color: 'var(--dsw-alias-label-primary, #111827)' },
-          }, t('detailCalls')),
-          ...callees.slice(0, 8).map((entry, i) => h('div', {
-            key: `callee\u0000${entry.path}\u0000${entry.line}\u0000${entry.symbol}\u0000${i}`,
-            style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
-          },
-            '↳ ',
-            fileLink(entry),
-            h('code', {
-              style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
-            }, `${entry.caller || 'module'} → ${entry.symbol}`),
-          )),
-          callees.length > 8 && h('div', {
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-          }, tt('detailCallsMore', { n: callees.length - 8 })),
-        ),
-        references.length > 0 && h('div', { style: { marginTop: 14 } },
-          h('div', {
-            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
-              color: 'var(--dsw-alias-label-primary, #111827)' },
-          }, t('detailReferences')),
-          ...references.slice(0, 8).map(ref => h('div', {
-            key: ref.symbol,
-            style: { fontSize: 12.5, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary, #6b7280)' },
-          },
-            h('code', {
-              style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                color: 'var(--dsw-alias-label-primary, #111827)' },
-            }, ref.symbol),
-            ` ← ${ref.froms.map(formatReferenceSite).join(', ')}`,
-          )),
-          references.length > 8 && h('div', {
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-          }, tt('detailRefsMore', { n: references.length - 8 })),
-        ),
-        wikiCitations.length > 0 && h('div', { style: { marginTop: 14 } },
-          h('div', {
-            style: { fontSize: 13, fontWeight: 600, marginBottom: 6,
-              color: 'var(--dsw-alias-label-primary, #111827)' },
-          }, t('detailWikiCitations')),
-          ...wikiCitations.slice(0, 6).map(citation => h('div', {
-            key: `${citation.slug}\u0000${citation.title}`,
-            style: {
-              display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6,
-              fontSize: 12.5, lineHeight: 1.7,
-            },
-          },
-            h('button', {
-              type: 'button',
-              onClick: () => onOpenWiki?.(citation),
-              'aria-label': citation.title,
-              style: {
-                background: 'transparent', border: 'none', padding: 0, font: 'inherit',
-                cursor: 'pointer', textAlign: 'left', textDecoration: 'underline',
-                color: 'var(--dsw-alias-state-business-primary, #2563eb)',
-              },
-            }, citation.title),
-            // 章节 chips：多章节引用可逐节跳转（页面标题按钮仍跳到首节）
-            ...citation.sections.slice(0, 4).map(section => h('button', {
-              key: section,
-              type: 'button',
-              title: section,
-              onClick: () => onOpenWiki?.({ ...citation, sections: [section] }),
-              'aria-label': `${citation.title} · ${section}`,
-              style: {
-                font: 'inherit', fontSize: 12, padding: '1px 8px', borderRadius: 999,
-                border: '1px solid var(--dsw-alias-border-l2, #d1d5db)',
-                background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
-                color: 'var(--dsw-alias-label-secondary, #6b7280)', cursor: 'pointer',
-              },
-            }, section)),
-            citation.sections.length > 4 && h('span', {
-              style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-            }, tt('detailRefsMore', { n: citation.sections.length - 4 })),
-          )),
-          wikiCitations.length > 6 && h('div', {
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #6b7280)' },
-          }, tt('detailRefsMore', { n: wikiCitations.length - 6 })),
-        ),
+        detailImportDepthControl(imports, dependents, importDepth, onImportDepth, t, tt),
+        detailImportsSection(imports, t, tt, onOpenFile),
+        detailDependentsSection(dependents, t, tt, onOpenFile),
+        detailCallersSection(callers, t, tt, onOpenFile),
+        detailCalleesSection(callees, t, tt, onOpenFile),
+        detailReferencesSection(references, t, tt),
+        detailWikiCitationsSection(wikiCitations, onOpenWiki, t, tt),
       )
     }
 
@@ -4117,8 +4216,92 @@ window.__ModuleLoader__.load({
      *   edges:Array<{from:string, to:string, label:string}>,
      *   groups:Map<string, string[]>, ids:string[], dir:string}|null} 解析结果。
      */
+    /**
+     * 把节点登记进当前 subgraph（已在组内不重复加入；无当前组时无操作）。
+     * @param {Map<string, string[]>} groups - subgraph 组名 → 成员节点。
+     * @param {string|null} currentGroup - 当前 subgraph 名。
+     * @param {string} id - 节点 id。
+     */
+    function joinMermaidGroup(groups, currentGroup, id) {
+      if (!currentGroup) return
+      const members = groups.get(currentGroup)
+      if (members && !members.includes(id)) members.push(id)
+    }
+
+    /**
+     * 登记无箭头行解析出的节点（仅新节点写表，保留其 label/shape）。
+     * @param {Map} nodes - 节点表。
+     * @param {object} node - 解析出的节点（id/label/shape）。
+     * @param {Map<string, string[]>} groups - subgraph 组。
+     * @param {string|null} currentGroup - 当前 subgraph 名。
+     */
+    function registerMermaidStandalone(nodes, node, groups, currentGroup) {
+      const known = nodes.has(node.id)
+      if (!known) nodes.set(node.id, { label: node.label, shape: node.shape })
+      if (!known) joinMermaidGroup(groups, currentGroup, node.id)
+    }
+
+    /**
+     * 登记边的端点节点：后出现的显式标签覆盖默认 id 标签；纯引用
+     * （label === id）不覆盖已有形状。
+     * @param {Map} nodes - 节点表。
+     * @param {object} node - 解析出的端点节点（id/label/shape）。
+     * @param {Map<string, string[]>} groups - subgraph 组。
+     * @param {string|null} currentGroup - 当前 subgraph 名。
+     */
+    function registerMermaidEdgeNode(nodes, node, groups, currentGroup) {
+      const known = nodes.get(node.id)
+      if (!known || node.label !== node.id) nodes.set(node.id, { label: node.label, shape: node.shape })
+      if (!known) joinMermaidGroup(groups, currentGroup, node.id)
+    }
+
+    /**
+     * 找最早的箭头（多字符箭头优先于其前缀 `---`）。
+     * @param {string} line - 单行图源。
+     * @returns {{at:number, arrow:string}} 位置与箭头文本（无箭头时 at 为 -1）。
+     */
+    function findMermaidArrow(line) {
+      let arrowAt = -1
+      let arrow = ''
+      for (const candidate of ['-.->', '==>', '-->', '---']) {
+        const at = line.indexOf(candidate)
+        if (at >= 0 && (arrowAt < 0 || at < arrowAt)) {
+          arrowAt = at
+          arrow = candidate
+        }
+      }
+      return { at: arrowAt, arrow }
+    }
+
+    /**
+     * 从边右侧文本提取 `|label|` 边标签。
+     * @param {string} rightText - 箭头之后的文本（已 trim）。
+     * @returns {{label:string, rest:string}} 边标签与剩余节点文本。
+     */
+    function mermaidEdgeParts(rightText) {
+      let rest = rightText
+      let label = ''
+      if (rest.startsWith('|')) {
+        const close = rest.indexOf('|', 1)
+        if (close > 0) {
+          label = rest.slice(1, close).trim()
+          rest = rest.slice(close + 1).trim()
+        }
+      }
+      return { label, rest }
+    }
+
+    /**
+     * 解析 subgraph 头：方括号名优先，去首尾引号，空名兜底 `group`。
+     * @param {string} raw - `subgraph` 之后的原始文本。
+     * @returns {string} 组名。
+     */
+    function mermaidSubgraphName(raw) {
+      const bracket = /\[(.*)\]$/.exec(raw)
+      return (bracket ? bracket[1] : raw).replace(/^["']+|["']+$/g, '').trim() || 'group'
+    }
+
     function parseMermaidGraph(source) {
-      const ARROWS = ['-.->', '==>', '-->', '---']
       const lines = String(source ?? '').split('\n').map(line => line.trim())
         .filter(line => line.length > 0 && !line.startsWith('%%'))
       const header = lines.length > 0 ? /^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)?/i.exec(lines[0]) : null
@@ -4132,24 +4315,11 @@ window.__ModuleLoader__.load({
       /** @type {Map<string, string[]>} subgraph 组名 → 成员节点（按出现顺序）。 */
       const groups = new Map()
       let currentGroup = null
-      /**
-       * 把新声明的节点登记到当前 subgraph（已在别的组时保持原归属）。
-       * @param {string} id - 节点 id。
-       * @returns {void}
-       */
-      const joinGroup = (id) => {
-        if (!currentGroup) return
-        const members = groups.get(currentGroup)
-        if (members && !members.includes(id)) members.push(id)
-      }
       for (const line of lines.slice(1)) {
         const sub = /^subgraph\s+(.+)$/i.exec(line)
         if (sub) {
-          const raw = sub[1].trim()
-          const bracket = /\[(.*)\]$/.exec(raw)
-          const name = (bracket ? bracket[1] : raw).replace(/^["']+|["']+$/g, '').trim() || 'group'
-          currentGroup = name
-          if (!groups.has(name)) groups.set(name, [])
+          currentGroup = mermaidSubgraphName(sub[1].trim())
+          if (!groups.has(currentGroup)) groups.set(currentGroup, [])
           continue
         }
         if (/^end$/i.test(line)) {
@@ -4158,42 +4328,17 @@ window.__ModuleLoader__.load({
         }
         if (DIRECTIVE.test(line)) continue
         // 找最早的箭头（多字符箭头优先于其前缀 ---）
-        let arrowAt = -1
-        let arrow = ''
-        for (const candidate of ARROWS) {
-          const at = line.indexOf(candidate)
-          if (at >= 0 && (arrowAt < 0 || at < arrowAt)) {
-            arrowAt = at
-            arrow = candidate
-          }
-        }
+        const { at: arrowAt, arrow } = findMermaidArrow(line)
         if (arrowAt < 0) {
           const node = parseMermaidNode(line)
-          if (node) {
-            const known = nodes.has(node.id)
-            if (!known) nodes.set(node.id, { label: node.label, shape: node.shape })
-            if (!known) joinGroup(node.id)
-          }
+          if (node) registerMermaidStandalone(nodes, node, groups, currentGroup)
           continue
         }
         const left = parseMermaidNode(line.slice(0, arrowAt))
-        let rightText = line.slice(arrowAt + arrow.length).trim()
-        let edgeLabel = ''
-        if (rightText.startsWith('|')) {
-          const close = rightText.indexOf('|', 1)
-          if (close > 0) {
-            edgeLabel = rightText.slice(1, close).trim()
-            rightText = rightText.slice(close + 1).trim()
-          }
-        }
+        const { label: edgeLabel, rest: rightText } = mermaidEdgeParts(line.slice(arrowAt + arrow.length).trim())
         const right = parseMermaidNode(rightText)
         if (!left || !right) continue
-        for (const node of [left, right]) {
-          const known = nodes.get(node.id)
-          // 后出现的显式标签覆盖默认 id 标签；纯引用不覆盖已有形状
-          if (!known || node.label !== node.id) nodes.set(node.id, { label: node.label, shape: node.shape })
-          if (!known) joinGroup(node.id)
-        }
+        for (const node of [left, right]) registerMermaidEdgeNode(nodes, node, groups, currentGroup)
         edges.push({ from: left.id, to: right.id, label: edgeLabel })
       }
       if (nodes.size === 0) return null
