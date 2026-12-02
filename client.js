@@ -1831,6 +1831,104 @@ window.__ModuleLoader__.load({
     const muted = { color: 'var(--dsw-alias-label-secondary, #6b7280)' }
 
     /**
+     * 断言工作区文件命名空间具备 read/list 契约。
+     * @param {object} wf - remote.workspaceFiles 命名空间。
+     * @throws {Error} 'workspace-file/unavailable'——契约不满足时抛出，
+     *   交由调用方的 catch 转为 error 状态。
+     * @returns {void}
+     */
+    function assertWorkspaceFiles(wf) {
+      if (!wf || typeof wf.read !== 'function' || typeof wf.list !== 'function') {
+        throw new Error('workspace-file/unavailable')
+      }
+    }
+
+    /**
+     * 读取架构基线（可选的附加信号）：缺失、损坏或形状不符都返回 null，
+     * 绝不阻断面板装载。
+     * @param {object} wf - remote.workspaceFiles 命名空间。
+     * @param {string} sessionId - 授权会话 id。
+     * @param {AbortSignal} signal - 取消信号。
+     * @returns {Promise<object|null>} 基线 JSON（含 cycles 数组）或 null。
+     */
+    async function readArchBaseline(wf, sessionId, signal) {
+      try {
+        const candidate = await readJson(wf, sessionId, `${ASSET_DIR}/arch-baseline.json`, signal)
+        if (candidate && typeof candidate === 'object' && Array.isArray(candidate.cycles)) {
+          return candidate
+        }
+        return null
+      } catch {
+        return null
+      }
+    }
+
+    /**
+     * 判定异步装载结果是否已过期（被取消或被更新的请求取代）。
+     * @param {AbortSignal} signal - 取消信号。
+     * @param {number} requestId - 发起时的请求序号。
+     * @param {{current:number}} latestRequest - 共享的请求序号 ref。
+     * @returns {boolean} 过期为 true。
+     */
+    function requestSuperseded(signal, requestId, latestRequest) {
+      return signal.aborted || requestId !== latestRequest.current
+    }
+
+    /**
+     * 重置面板的全部装载态（无会话/无资产/回到总览各路径统一调用）。
+     * @param {object} setters - 各分量的 setter 集合。
+     * @returns {void}
+     */
+    function resetWikiPanelState({
+      setIndex, setCards, setDocs, setWikis, setWikiMeta, setMemories,
+      setLastExtract, setArchBaseline,
+    }) {
+      setIndex(null)
+      setCards([])
+      setDocs(0)
+      setWikis([])
+      setWikiMeta(null)
+      setMemories([])
+      setLastExtract(null)
+      setArchBaseline(null)
+    }
+
+    /**
+     * 从知识清单取上次运行记录（无清单或无 lastRun 字段时返回 null）。
+     * @param {object|null} manifest - 知识清单 JSON。
+     * @returns {object|null} lastRun 记录。
+     */
+    function lastRunFromKnowledgeManifest(manifest) {
+      return manifest?.lastRun && typeof manifest.lastRun === 'object'
+        ? manifest.lastRun
+        : null
+    }
+
+    /**
+     * 汇总 Wiki 元信息：页面诊断 + 卡片/结构/记忆新旧指纹比对。
+     * 旧清单无 graphDigest/memoryDigest 时回退到只看各自兼容信号
+     * （与拆分前的判定语义逐字一致）。
+     * @param {object} opts - { wikiPages, manifest, wikiLocale, index, cards, memories }。
+     * @returns {Promise<object>} 写入 wikiMeta 的对象。
+     */
+    async function wikiMetaFromResult({ wikiPages, manifest, wikiLocale, index, cards, memories }) {
+      const [cardDigest, graphDigest, memoryDigest] = await Promise.all([
+        cardsInputDigest(cards),
+        digestHex(wikiGraphTextClient(index)),
+        memoriesInputDigest(memories),
+      ])
+      return {
+        ...wikiDiagnostics(wikiPages, manifest, wikiLocale),
+        // 卡片或结构（文件集合/依赖边）任一变化都提示落后；旧清单
+        // 无 graphDigest 时只看卡片指纹（保持兼容）。
+        cardsStale: wikiInputsStale(manifest, cardDigest, graphDigest),
+        memoryStale: manifest && typeof manifest.memoryDigest === 'string' && memoryDigest
+          ? memoryDigest !== manifest.memoryDigest
+          : null,
+      }
+    }
+
+    /**
      * 单库数据装载 hook：选中工作区的 index/卡片/Wiki/记忆装载，
      * 以及无会话/无资产/取消/失败各路径的卸载态清理。
      * latestRequest 为装载与总览共享的请求序号 ref（跨 hook 竞态互斥），
@@ -1862,14 +1960,7 @@ window.__ModuleLoader__.load({
         const sessionId = workspace?.sessionIds?.[0]
         if (!sessionId) {
           setStatus('no-session')
-          setIndex(null)
-          setCards([])
-          setDocs(0)
-          setWikis([])
-          setWikiMeta(null)
-          setMemories([])
-          setLastExtract(null)
-          setArchBaseline(null)
+          resetWikiPanelState({ setIndex, setCards, setDocs, setWikis, setWikiMeta, setMemories, setLastExtract, setArchBaseline })
           return
         }
         const requestId = ++latestRequest.current
@@ -1877,41 +1968,23 @@ window.__ModuleLoader__.load({
         setErrorCode('')
         try {
           const wf = files
-          if (!wf || typeof wf.read !== 'function' || typeof wf.list !== 'function') {
-            throw new Error('workspace-file/unavailable')
-          }
+          assertWorkspaceFiles(wf)
           let parsedIndex = null
           try {
             parsedIndex = await readJson(wf, sessionId, `${ASSET_DIR}/index.json`, signal)
           } catch (err) {
             // 索引缺失按"尚未生成"呈现，不当作失败
-            const code = remoteErrorCode(err)
-            if (code !== 'workspace-file/not-found') throw err
+            if (remoteErrorCode(err) !== 'workspace-file/not-found') throw err
           }
-          if (signal.aborted || requestId !== latestRequest.current) return
+          if (requestSuperseded(signal, requestId, latestRequest)) return
           if (!parsedIndex || !Array.isArray(parsedIndex.files)) {
             setStatus('no-asset')
-            setIndex(null)
-            setCards([])
-            setDocs(0)
-            setWikis([])
-            setWikiMeta(null)
-            setMemories([])
-            setLastExtract(null)
-            setArchBaseline(null)
+            resetWikiPanelState({ setIndex, setCards, setDocs, setWikis, setWikiMeta, setMemories, setLastExtract, setArchBaseline })
             return
           }
           // 架构基线是可选的附加信号：缺失、损坏或超过读取预算都不阻断面板
-          let parsedBaseline = null
-          try {
-            const candidate = await readJson(wf, sessionId, `${ASSET_DIR}/arch-baseline.json`, signal)
-            if (candidate && typeof candidate === 'object' && Array.isArray(candidate.cycles)) {
-              parsedBaseline = candidate
-            }
-          } catch {
-            parsedBaseline = null
-          }
-          if (signal.aborted || requestId !== latestRequest.current) return
+          const parsedBaseline = await readArchBaseline(wf, sessionId, signal)
+          if (requestSuperseded(signal, requestId, latestRequest)) return
           const { cards: loaded, locale: cardLocale } = await loadCards(wf, sessionId, localeName(t), signal)
           const wikiResult = await loadWikiEntries(wf, sessionId, localeName(t), signal)
           const manifest = await readWikiManifest(wf, sessionId, wikiResult.locale, signal)
@@ -1919,35 +1992,23 @@ window.__ModuleLoader__.load({
           // 知识清单与卡片同目录：用卡片实际落地的 locale 读，避免面板 locale
           // 与产物 locale 不一致时漏读快照
           const knowledgeManifest = await readKnowledgeManifest(wf, sessionId, cardLocale, signal)
-          if (signal.aborted || requestId !== latestRequest.current) return
+          if (requestSuperseded(signal, requestId, latestRequest)) return
           setIndex(parsedIndex)
           setArchBaseline(parsedBaseline)
           setCards(loaded)
           setDocs(wikiPages.length)
           setWikis(wikiPages)
-          setLastExtract(knowledgeManifest?.lastRun && typeof knowledgeManifest.lastRun === 'object'
-            ? knowledgeManifest.lastRun
-            : null)
+          setLastExtract(lastRunFromKnowledgeManifest(knowledgeManifest))
           const memoryEntries = await loadMemoryEntries(wf, sessionId, localeName(t), signal)
-          if (signal.aborted || requestId !== latestRequest.current) return
-          const [cardDigest, graphDigest, memoryDigest] = await Promise.all([
-            cardsInputDigest(loaded),
-            digestHex(wikiGraphTextClient(parsedIndex)),
-            memoriesInputDigest(memoryEntries),
-          ])
-          setWikiMeta({
-            ...wikiDiagnostics(wikiPages, manifest, wikiResult.locale),
-            // 卡片或结构（文件集合/依赖边）任一变化都提示落后；旧清单
-            // 无 graphDigest 时只看卡片指纹（保持兼容）。
-            cardsStale: wikiInputsStale(manifest, cardDigest, graphDigest),
-            memoryStale: manifest && typeof manifest.memoryDigest === 'string' && memoryDigest
-              ? memoryDigest !== manifest.memoryDigest
-              : null,
-          })
+          if (requestSuperseded(signal, requestId, latestRequest)) return
+          setWikiMeta(await wikiMetaFromResult({
+            wikiPages, manifest, wikiLocale: wikiResult.locale,
+            index: parsedIndex, cards: loaded, memories: memoryEntries,
+          }))
           setMemories(memoryEntries)
           setStatus('ready')
         } catch (err) {
-          if (signal.aborted || requestId !== latestRequest.current) return
+          if (requestSuperseded(signal, requestId, latestRequest)) return
           setErrorCode(remoteErrorCode(err))
           setStatus('error')
         }
@@ -2937,6 +2998,86 @@ window.__ModuleLoader__.load({
     /* ── 页面 ── */
 
     /**
+     * 事实栏区块：单库就绪且有索引时渲染统计/告警/语言分布/高风险入口/
+     * 基线漂移/核心文件（v0.326 拆为 RepoWikiFacts 展示组件，显隐门控不变）。
+     * hub/core 入口的行查找闭包随本区块内聚（v0.356 自 RepoWikiContent 拆出）。
+     * @param {object} opts - { t, tt, overview, status, index, guard, rowByPath,
+     *   onOpenDetail, rows, cards, docs, languageCount, languageDistribution,
+     *   indexWarnings, warningsOpen, onToggleWarnings, gitBranch, lastExtract,
+     *   latestUpdate, staleSet, hubs, coreFiles, baselineDrift }。
+     * @returns {object|boolean} 元素或 false。
+     */
+    function repoFactsSection({
+      t, tt, overview, status, index, guard, rowByPath, onOpenDetail,
+      rows, cards, docs, languageCount, languageDistribution, indexWarnings,
+      warningsOpen, onToggleWarnings, gitBranch, lastExtract, latestUpdate,
+      staleSet, hubs, coreFiles, baselineDrift,
+    }) {
+      return !overview && status === 'ready' && index && h(RepoWikiFacts, {
+        index, rows, cards, docs, languageCount, languageDistribution,
+        indexWarnings, warningsOpen,
+        onToggleWarnings,
+        gitBranch, lastExtract, latestUpdate, staleSet,
+        hubs,
+        onOpenHub: (path) => guard('open-hub', () => {
+          const row = rowByPath.get(path)
+          if (row) onOpenDetail(row)
+        }),
+        coreFiles,
+        onOpenCore: (path) => guard('open-core', () => {
+          const row = rowByPath.get(path)
+          if (row) onOpenDetail(row)
+        }),
+        baselineDrift, t, tt,
+      })
+    }
+
+    /**
+     * 卡片页签主体：工具栏 + 标签行 + 列表 + 分页统计行 + 内联详情列
+     * （切片 1 不开新页面，Escape 或按钮关闭）。v0.356 自 RepoWikiContent 拆出，
+     * DOM 结构与拆分前逐字一致（children 保持平铺，不引入包裹节点）。
+     * @param {object} opts - { t, tt, tab, rows, filters, filtered, visible,
+     *   grouped, topTags, pendingCount, staleSet, searchRef, langOptions, guard,
+     *   onOpenDetail, detail, detailReferences, detailImports, detailDependents,
+     *   detailCallers, detailCallees, detailWikiCitations, importDepth,
+     *   onImportDepth, onOpenWikiCitation, onOpenFile, onCloseDetail }。
+     * @returns {object|boolean} 元素或 false。
+     */
+    function repoCardsTab({
+      t, tt, tab, rows, filters, filtered, visible, grouped, topTags,
+      pendingCount, staleSet, searchRef, langOptions, guard, onOpenDetail,
+      detail, detailReferences, detailImports, detailDependents,
+      detailCallers, detailCallees, detailWikiCitations, importDepth,
+      onImportDepth, onOpenWikiCitation, onOpenFile, onCloseDetail,
+    }) {
+      return tab === 'cards' && h('div', null,
+        h(CardsToolbar, { t, filters, rows, pendingCount, staleSet, searchRef, langOptions, guard }),
+        topTags.length > 0 && h(CardsTagsRow, { t, topTags, filters, guard }),
+        h(CardsList, { t, tt, filters, filtered, visible, grouped, guard, openDetail: onOpenDetail }),
+        filtered.length > 0 && h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 12, fontSize: 12, ...muted },
+        },
+          h('span', null, tt('showing', { shown: visible.length, total: filtered.length })),
+          filtered.length > visible.length && h('button', {
+            type: 'button', style: buttonStyle,
+            onClick: guard('load-more', () => filters.setVisibleCount(n => n + 120)),
+          }, tt('loadMore', { n: filtered.length - visible.length })),
+        ),
+        // 内联详情列（切片 1 不开新页面；Escape 或按钮关闭）
+        detail && h(DetailPane, {
+          row: detail, references: detailReferences, imports: detailImports,
+          dependents: detailDependents,
+          importDepth, onImportDepth,
+          callers: detailCallers, callees: detailCallees,
+          wikiCitations: detailWikiCitations,
+          onOpenWiki: guard('open-wiki-citation', onOpenWikiCitation),
+          onOpenFile: onOpenFile,
+          t, tt, onClose: guard('close-detail', () => onCloseDetail()),
+        }),
+      )
+    }
+
+    /**
      * 页面内容列：标题/副标题 + 头部行 + 单库内容（动作/事实/状态/主区）
      * + 总览面板 + 消息行 + notice。v0.355 自 RepoWikiPage 拆出——页面只
      * 保留状态装配与 hook 布线，所有条件渲染集中到本组件；DOM 结构
@@ -3002,23 +3143,14 @@ window.__ModuleLoader__.load({
         !overview && h('p', { style: { margin: '0 0 16px', fontSize: 13, ...muted } }, t('note')),
 
         // 事实栏（统计行/告警明细/语言分布/高风险入口/基线漂移/核心文件；
-        // v0.326 拆为 RepoWikiFacts 展示组件，显隐门控不变）
-        !overview && status === 'ready' && index && h(RepoWikiFacts, {
-          index, rows, cards, docs, languageCount, languageDistribution,
-          indexWarnings, warningsOpen,
-          onToggleWarnings,
-          gitBranch, lastExtract, latestUpdate, staleSet,
-          hubs,
-          onOpenHub: (path) => guard('open-hub', () => {
-            const row = rowByPath.get(path)
-            if (row) onOpenDetail(row)
-          }),
-          coreFiles,
-          onOpenCore: (path) => guard('open-core', () => {
-            const row = rowByPath.get(path)
-            if (row) onOpenDetail(row)
-          }),
-          baselineDrift, t, tt,
+        // v0.326 拆为 RepoWikiFacts 展示组件，显隐门控不变；
+        // v0.356 区块装配拆为 repoFactsSection）
+        repoFactsSection({
+          t, tt, overview, status, index, guard, rowByPath, onOpenDetail,
+          rows, cards, docs, languageCount, languageDistribution,
+          indexWarnings, warningsOpen, onToggleWarnings,
+          gitBranch, lastExtract, latestUpdate, staleSet, hubs, coreFiles,
+          baselineDrift,
         }),
 
         // 状态分支（单库模式；v0.334 拆为 RepoWikiStatus，ready/未知状态渲染 null）
@@ -3028,31 +3160,14 @@ window.__ModuleLoader__.load({
         !overview && status === 'ready' && h('div', null,
           h(CardsTabBar, { t, tab, wikiCount: wikis.length, memoryCount: memories.length,
             wikiTabRef, memoryTabRef, onTab, guard }),
-          tab === 'cards' && h('div', null,
-            h(CardsToolbar, { t, filters, rows, pendingCount, staleSet, searchRef, langOptions, guard }),
-            topTags.length > 0 && h(CardsTagsRow, { t, topTags, filters, guard }),
-            h(CardsList, { t, tt, filters, filtered, visible, grouped, guard, openDetail: onOpenDetail }),
-            filtered.length > 0 && h('div', {
-              style: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 12, fontSize: 12, ...muted },
-            },
-              h('span', null, tt('showing', { shown: visible.length, total: filtered.length })),
-              filtered.length > visible.length && h('button', {
-                type: 'button', style: buttonStyle,
-                onClick: guard('load-more', () => filters.setVisibleCount(n => n + 120)),
-              }, tt('loadMore', { n: filtered.length - visible.length })),
-            ),
-            // 内联详情列（切片 1 不开新页面；Escape 或按钮关闭）
-            detail && h(DetailPane, {
-              row: detail, references: detailReferences, imports: detailImports,
-              dependents: detailDependents,
-              importDepth, onImportDepth,
-              callers: detailCallers, callees: detailCallees,
-              wikiCitations: detailWikiCitations,
-              onOpenWiki: guard('open-wiki-citation', onOpenWikiCitation),
-              onOpenFile: onOpenFile,
-              t, tt, onClose: guard('close-detail', () => onCloseDetail()),
-            }),
-          ),
+          // 卡片页签主体（v0.356 拆为 repoCardsTab，children 保持平铺）
+          repoCardsTab({
+            t, tt, tab, rows, filters, filtered, visible, grouped, topTags,
+            pendingCount, staleSet, searchRef, langOptions, guard, onOpenDetail,
+            detail, detailReferences, detailImports, detailDependents,
+            detailCallers, detailCallees, detailWikiCitations, importDepth,
+            onImportDepth, onOpenWikiCitation, onOpenFile, onCloseDetail,
+          }),
           // Wiki 页签：页面列表与单页原文浏览（切片 3）
           tab === 'wiki' && h(WikiPanel, {
             entries: wikis,
