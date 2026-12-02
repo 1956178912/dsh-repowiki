@@ -963,6 +963,75 @@ function emitScopeOrigins({ byScope, scopeParams, anyParam, bindingCount, origin
 }
 
 /**
+ * 统计函数/方法作用域名的出现次数（同名作用域无法安全搬运）。
+ * @param {object[]} scopes - 文件作用域列表。
+ * @returns {Map<string, number>} 作用域名 → 次数。
+ */
+function countFunctionScopes(scopes) {
+  /** @type {Map<string, number>} */
+  const scopeNameCount = new Map()
+  for (const scope of scopes) {
+    if (scope.kind === 'function' || scope.kind === 'method') {
+      scopeNameCount.set(scope.name, (scopeNameCount.get(scope.name) ?? 0) + 1)
+    }
+  }
+  return scopeNameCount
+}
+
+/**
+ * 自内层函数沿词法父链查找名字的外层可见绑定：外层形参同名则停止
+ * 上溯；外层自己绑定了该名字时，可判定才采用，否则不继续往上猜。
+ * @param {string} name - 待搬运的名字。
+ * @param {object} scope - 内层作用域。
+ * @param {object[]} scopes - 文件作用域列表（enclosingParent 查父链）。
+ * @param {Map<string, object>} byScope - `作用域\0名字` → 绑定记录。
+ * @param {Map<string, Set<string>>} scopeParams - 作用域名 → 形参集合。
+ * @returns {object|null} 命中的外层绑定记录。
+ */
+function closureSourceForName(name, scope, scopes, byScope, scopeParams) {
+  let source = null
+  let parent = enclosingParent(scopes, scope)
+  while (parent !== null) {
+    if (parent.kind !== 'function' && parent.kind !== 'method') break
+    const parentParams = scopeParams.get(parent.name)
+    // 外层形参同名 → 外层可见的不是那条绑定，停止上溯
+    if (parentParams && parentParams.has(name)) break
+    const record = byScope.get(`${parent.name}\u0000${name}`)
+    if (record) {
+      // 外层自己绑定了这个名字：可判定就采用，否则不继续往上猜
+      if (resolvableRecord(record)) source = record
+      break
+    }
+    parent = enclosingParent(scopes, parent)
+  }
+  return source
+}
+
+/**
+ * 为唯一命名的内层函数搬运外层可见绑定：只搬运该作用域真正用作
+ * receiver 的名字（调用方给了逐作用域表时）；内层自有形参或已有
+ * 绑定的名字跳过。
+ * @param {object} scope - 内层作用域。
+ * @param {object} opts - { scopes, byScope, scopeParams, wanted,
+ *   receiverNamesByScope, origins }。
+ * @returns {void} 就地写入 origins。
+ */
+function emitClosureForScope(scope, { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }) {
+  const ownParams = scopeParams.get(scope.name)
+  const prefix = `${scope.name}\u0000`
+  // 只搬运该作用域真正用作 receiver 的名字（调用方给了逐作用域表时）
+  const used = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
+  if (used && used.size === 0) return
+  for (const name of used ?? wanted) {
+    if (ownParams && ownParams.has(name)) continue
+    // 本作用域已有该名字的绑定（无论是否可判定）→ 外层不可见
+    if (byScope.has(`${prefix}${name}`)) continue
+    const source = closureSourceForName(name, scope, scopes, byScope, scopeParams)
+    if (source !== null) pushOriginEntry(origins, source, scope.name)
+  }
+}
+
+/**
  * 闭包捕获：内层函数没有自己的绑定、也没有同名形参时，把外层函数里可见的
  * 绑定搬进内层作用域（`owner` 记为内层函数名），使
  * `start = threading.Event()` 之后内层线程函数里的 `start.wait()` 可判定。
@@ -971,42 +1040,11 @@ function emitScopeOrigins({ byScope, scopeParams, anyParam, bindingCount, origin
  * @returns {void} 就地写入 origins。
  */
 function emitClosureOrigins({ scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }) {
-  /** @type {Map<string, number>} 作用域名出现次数（同名作用域无法安全搬运） */
-  const scopeNameCount = new Map()
-  for (const scope of scopes) {
-    if (scope.kind === 'function' || scope.kind === 'method') {
-      scopeNameCount.set(scope.name, (scopeNameCount.get(scope.name) ?? 0) + 1)
-    }
-  }
+  const scopeNameCount = countFunctionScopes(scopes)
   for (const scope of scopes) {
     if (scope.kind !== 'function' && scope.kind !== 'method') continue
     if ((scopeNameCount.get(scope.name) ?? 0) !== 1) continue
-    const ownParams = scopeParams.get(scope.name)
-    const prefix = `${scope.name}\u0000`
-    // 只搬运该作用域真正用作 receiver 的名字（调用方给了逐作用域表时）
-    const used = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
-    if (used && used.size === 0) continue
-    for (const name of used ?? wanted) {
-      if (ownParams && ownParams.has(name)) continue
-      // 本作用域已有该名字的绑定（无论是否可判定）→ 外层不可见
-      if (byScope.has(`${prefix}${name}`)) continue
-      let source = null
-      let parent = enclosingParent(scopes, scope)
-      while (parent !== null) {
-        if (parent.kind !== 'function' && parent.kind !== 'method') break
-        const parentParams = scopeParams.get(parent.name)
-        // 外层形参同名 → 外层可见的不是那条绑定，停止上溯
-        if (parentParams && parentParams.has(name)) break
-        const record = byScope.get(`${parent.name}\u0000${name}`)
-        if (record) {
-          // 外层自己绑定了这个名字：可判定就采用，否则不继续往上猜
-          if (resolvableRecord(record)) source = record
-          break
-        }
-        parent = enclosingParent(scopes, parent)
-      }
-      if (source !== null) pushOriginEntry(origins, source, scope.name)
-    }
+    emitClosureForScope(scope, { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins })
   }
 }
 
@@ -1304,15 +1342,77 @@ function lookupOrigin(origins, name, owner, parent = '') {
 }
 
 /**
- * 判断一条生产者链是否来自索引之外（可在同一文件内回溯一层来源）。
- *
- * 证据必须能在索引内复核：根名是仓库里任何符号（含本地类）时不判外部；
- * 已知模块对象/全局构造器（`re`、`logging`、`Math`、`fs`）、内置函数与
- * 标准库类型（`open`、`Path`）、外部导入绑定的名字（`SourceFileLoader`）
- * 才成立。动态生产者（`require`、`importlib`、`functools`、`copy` 等）
- * 返回的对象类型取决于运行期参数，可能包装仓库内代码，一律不判外部。
- * 根名本身若是本文件里另一个外部对象的绑定（`pattern = re.compile(…)`
- * 后的 `pattern.finditer(…)`），按 `owner` 作用域回溯，深度上限 3。
+ * 解析生产者链：去空格、剥离 `new ` 构造前缀、取链根名字。
+ * @param {string} producer - 生产者链（`re.compile` / `new Foo` / `open`）。
+ * @returns {{ctor:boolean, chain:string, root:string}|null} 解析结果；
+ *   空值或无链根时返回 null。
+ */
+function parseProducerChain(producer) {
+  const value = typeof producer === 'string' ? producer.trim() : ''
+  if (!value) return null
+  const ctor = value.startsWith('new ')
+  const chain = ctor ? value.slice(4).trim() : value
+  if (!chain) return null
+  const root = chain.split('.')[0]
+  if (!root) return null
+  return { ctor, chain, root }
+}
+
+/**
+ * 判定链根是否可能是本仓库对象（仓库里有同名符号或同名类时，
+ * 生产者可能是本仓库对象，不判外部）。
+ * @param {string} root - 链根名字。
+ * @param {{knownNames?:Set<string>, classNames?:Set<string>}} ctx - 判定上下文。
+ * @returns {boolean} 仓库内存在同名定义为 true。
+ */
+function isRepoLocalRoot(root, ctx) {
+  if (ctx.knownNames && ctx.knownNames.has(root)) return true
+  if (ctx.classNames && ctx.classNames.has(root)) return true
+  return false
+}
+
+/**
+ * 判定 Python 语言的链根是否可证明来自索引之外：已知模块对象/全局
+ * 构造器（`re`、`logging`…）、内置函数与标准库类型（单段链）、
+ * 外部导入绑定的名字（`SourceFileLoader`）。
+ * @param {string} root - 链根名字。
+ * @param {string} chain - 完整生产者链。
+ * @param {{names?:Set<string>, modules?:Set<string>, boundModules?:Set<string>}} [info]
+ *   该文件的外部导入绑定。
+ * @returns {boolean} 可证明外部为 true。
+ */
+function pythonRootIsExternal(root, chain, info) {
+  if (PYTHON_MODULE_RECEIVERS.has(root)) return true
+  if (chain === root && (PYTHON_BUILTINS.has(root) || PYTHON_STDLIB_TYPES.has(root))) return true
+  if (info?.names?.has(root) || info?.modules?.has(root) || info?.boundModules?.has(root)) return true
+  return false
+}
+
+/**
+ * 传递性来源：root 是本文件里另一个已判定来源的绑定
+ * （如 `pattern = re.compile(…)` 后的 `pattern.finditer(…)`），
+ * 按 owner 作用域回溯（深度上限 MAX_ORIGIN_DEPTH）。
+ * @param {string} root - 链根名字。
+ * @param {{origins?:Map<string, {name:string, producer:string}>|null, owner?:string}} ctx
+ *   判定上下文。
+ * @param {number} depth - 当前回溯深度。
+ * @returns {boolean} 可证明外部为 true。
+ */
+function transitiveRootExternal(root, ctx, depth) {
+  if (depth < MAX_ORIGIN_DEPTH && ctx.origins) {
+    const nested = lookupOrigin(ctx.origins, root, typeof ctx.owner === 'string' ? ctx.owner : '')
+    if (nested) {
+      return producerProof(nested.producer, { ...ctx, owner: nested.owner }, depth + 1)
+    }
+  }
+  return false
+}
+
+/**
+ * 证明一条 receiver 生产者链来自索引之外。只有Known 模块对象/全局
+ * 构造器、内置函数与标准库类型、外部导入绑定的名字才成立。
+ * 动态生产者（`require`、`importlib`、`functools`、`copy` 等）返回的
+ * 对象类型取决于运行期参数，可能包装仓库内代码，一律不判外部。
  * @param {string} producer - 生产者链（`re.compile` / `new Foo` / `open`）。
  * @param {{lang?:string, knownNames?:Set<string>, classNames?:Set<string>,
  *   info?:object, origins?:Map<string, {name:string, producer:string}>|null,
@@ -1321,33 +1421,19 @@ function lookupOrigin(origins, name, owner, parent = '') {
  * @returns {boolean} 是否可证明来自索引之外。
  */
 function producerProof(producer, ctx, depth) {
-  const value = typeof producer === 'string' ? producer.trim() : ''
-  if (!value) return false
-  const ctor = value.startsWith('new ')
-  const chain = ctor ? value.slice(4).trim() : value
-  if (!chain) return false
-  const root = chain.split('.')[0]
-  if (!root) return false
+  const parsed = parseProducerChain(producer)
+  if (!parsed) return false
+  const { ctor, chain, root } = parsed
   if (DYNAMIC_PRODUCER_ROOTS.has(root)) return false
   // 仓库里存在同名符号/类时，生产者可能是本仓库对象，不判外部
-  if (ctx.knownNames && ctx.knownNames.has(root)) return false
-  if (ctx.classNames && ctx.classNames.has(root)) return false
+  if (isRepoLocalRoot(root, ctx)) return false
   if (ctor) return true
   if (ctx.lang === 'python') {
-    if (PYTHON_MODULE_RECEIVERS.has(root)) return true
-    if (chain === root && (PYTHON_BUILTINS.has(root) || PYTHON_STDLIB_TYPES.has(root))) return true
-    if (ctx.info?.names?.has(root) || ctx.info?.modules?.has(root) || ctx.info?.boundModules?.has(root)) return true
+    if (pythonRootIsExternal(root, chain, ctx.info)) return true
   } else if (EXTERNAL_RECEIVERS.has(root) || EXTERNAL_GLOBALS.has(root)) {
     return true
   }
-  // 传递性来源：root 是本文件里另一个已判定来源的绑定（如 pattern → re.compile）
-  if (depth < MAX_ORIGIN_DEPTH && ctx.origins) {
-    const nested = lookupOrigin(ctx.origins, root, typeof ctx.owner === 'string' ? ctx.owner : '')
-    if (nested) {
-      return producerProof(nested.producer, { ...ctx, owner: nested.owner }, depth + 1)
-    }
-  }
-  return false
+  return transitiveRootExternal(root, ctx, depth)
 }
 
 /**
