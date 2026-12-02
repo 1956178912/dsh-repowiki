@@ -5196,6 +5196,66 @@ function extractPascal(lines) {
 }
 
 /**
+ * Nix 块注释段掩码：直到块注释闭合序列（未闭合吃到行尾）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function nixMaskBlock(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    if (raw[i] === '*' && raw[i + 1] === '/') return { nextI: i + 2, masked: masked + '  ', closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * Nix 双引号字符串段掩码：反斜杠转义成对跳过，直到未转义 `"`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标（开引号位置）。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function nixMaskQuote(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '\\') { i += 2; masked += '  '; continue }
+    if (ch === '"') return { nextI: i + 1, masked: masked + ch, closed: true }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
+ * Nix 缩进字符串段掩码：`'''`、`''${`、`''\` 转义成组跳过，
+ * 直到闭合的 `''`。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 段起始下标。
+ * @returns {{nextI:number, masked:string, closed:boolean}} 段结果。
+ */
+function nixMaskIndent(raw, i) {
+  let masked = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === "'") {
+      if (raw.startsWith("'''", i)) { i += 3; masked += '   '; continue }
+      if (raw.startsWith("''${", i)) { i += 4; masked += '    '; continue }
+      if (raw[i + 1] === "'" && raw[i + 2] === '\\') { i += 3; masked += '   '; continue }
+      if (raw[i + 1] === "'") return { nextI: i + 2, masked: masked + "''", closed: true }
+      masked += ' '
+      i++
+      continue
+    }
+    masked += ' '
+    i++
+  }
+  return { nextI: i, masked, closed: false }
+}
+
+/**
  * 扫描 Nix 源码行：`#` 行注释、`/* … *\/` 块注释、双引号字符串
  * （反斜杠转义）与缩进字符串 `''…''`（`'''`、`''${`、`''\` 转义）
  * 内容替换为空格；路径字面量（`./x`、`<nixpkgs>`）保留。
@@ -5209,33 +5269,33 @@ export function nixScan(lines) {
   let indent = false
   for (const raw of lines) {
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
-      const next = raw[i + 1]
+    let i = 0
+    while (i < raw.length) {
       if (inBlock) {
-        if (ch === '*' && next === '/') { inBlock = false; i++; masked += '  ' }
-        else masked += ' '
-        continue
+        const seg = nixMaskBlock(raw, i)
+        masked += seg.masked
+        inBlock = !seg.closed
+        i = seg.nextI
+      } else if (quote) {
+        const seg = nixMaskQuote(raw, i)
+        masked += seg.masked
+        quote = seg.closed ? null : quote
+        i = seg.nextI
+      } else if (indent) {
+        const seg = nixMaskIndent(raw, i)
+        masked += seg.masked
+        indent = seg.closed
+        i = seg.nextI
+      } else {
+        const ch = raw[i]
+        const next = raw[i + 1]
+        if (ch === '#') break
+        if (ch === '/' && next === '*') { inBlock = true; i += 2; masked += '  '; continue }
+        if (ch === '"') { quote = ch; i++; masked += ch; continue }
+        if (ch === "'" && next === "'") { indent = true; i += 2; masked += "''"; continue }
+        masked += ch
+        i++
       }
-      if (quote) {
-        if (ch === '\\') { i++; masked += '  ' }
-        else if (ch === '"') { quote = null; masked += ch }
-        else masked += ' '
-        continue
-      }
-      if (indent) {
-        if (ch === "'" && raw.startsWith("'''", i)) { i += 2; masked += '   '; continue }
-        if (ch === "'" && raw.startsWith("''${", i)) { i += 3; masked += '    '; continue }
-        if (ch === "'" && next === "'" && raw[i + 2] === '\\') { i += 2; masked += '   '; continue }
-        if (ch === "'" && next === "'") { indent = false; i++; masked += "''"; continue }
-        masked += ' '
-        continue
-      }
-      if (ch === '#') break
-      if (ch === '/' && next === '*') { inBlock = true; i++; masked += '  '; continue }
-      if (ch === '"') { quote = ch; masked += ch; continue }
-      if (ch === "'" && next === "'") { indent = true; i++; masked += "''"; continue }
-      masked += ch
     }
     out.push(masked)
   }
