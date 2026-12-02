@@ -1445,15 +1445,13 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 统计页面清单里的引用问题：索引有行数时可判越界，否则计入未检查。
-     * 面板不做文件系统存在性检查（缺失文件由 repowiki-status 负责）。
+     * 收集清单页的去重引用源：页面级 sources 与章节级 sources 的并集。
+     * 清单 v1 只有页面级 sources；v2 起带章节级 sections——越界/未检查/
+     * 指纹覆盖率计数必须按此并集去重，否则同一来源会被重复计数。
      * @param {object|null} meta - 清单页面条目。
-     * @param {Map<string, number>} lineCounts - 索引内相对路径 → 行数。
-     * @returns {{outOfRange:number, unchecked:number}} 计数。
+     * @returns {Set<string>} 去重后的引用源字符串集合。
      */
-    function citationIssuesFor(meta, lineCounts) {
-      // 清单页级 sources 是章节 sources 的并集：必须去重，否则越界/
-      // 未检查计数会重复。指纹覆盖率使用同一口径。
+    function manifestSources(meta) {
       const sources = new Set()
       for (const source of Array.isArray(meta?.sources) ? meta.sources : []) {
         if (typeof source === 'string' && source) sources.add(source)
@@ -1463,6 +1461,29 @@ window.__ModuleLoader__.load({
           if (typeof source === 'string' && source) sources.add(source)
         }
       }
+      return sources
+    }
+
+    /**
+     * 判定带行号范围的引用是否越界（起点小于 1、区间倒置或超出文件行数）。
+     * @param {{path:string, start:number, end?:number}} parsed - 解析后的引用。
+     * @param {number} lines - 索引记录的文件行数。
+     * @returns {boolean} 越界为 true。
+     */
+    function citationOutOfRange(parsed, lines) {
+      const end = Number.isInteger(parsed.end) ? parsed.end : parsed.start
+      return parsed.start < 1 || end < parsed.start || parsed.start > lines || end > lines
+    }
+
+    /**
+     * 统计页面清单里的引用问题：索引有行数时可判越界，否则计入未检查。
+     * 面板不做文件系统存在性检查（缺失文件由 repowiki-status 负责）。
+     * @param {object|null} meta - 清单页面条目。
+     * @param {Map<string, number>} lineCounts - 索引内相对路径 → 行数。
+     * @returns {{outOfRange:number, unchecked:number}} 计数。
+     */
+    function citationIssuesFor(meta, lineCounts) {
+      const sources = manifestSources(meta)
       let outOfRange = 0
       let unchecked = 0
       for (const source of sources) {
@@ -1473,10 +1494,73 @@ window.__ModuleLoader__.load({
           unchecked++
           continue
         }
-        const end = Number.isInteger(parsed.end) ? parsed.end : parsed.start
-        if (parsed.start < 1 || end < parsed.start || parsed.start > lines || end > lines) outOfRange++
+        if (citationOutOfRange(parsed, lines)) outOfRange++
       }
       return { outOfRange, unchecked }
+    }
+
+    /**
+     * 取清单页的引用指纹表（字段缺失或非对象时返回 null，即旧清单）。
+     * @param {object|null} meta - 清单页面条目。
+     * @returns {object|null} 引用源 → 指纹字符串。
+     */
+    function manifestCitationDigests(meta) {
+      return meta?.citationDigests && typeof meta.citationDigests === 'object'
+        ? meta.citationDigests
+        : null
+    }
+
+    /**
+     * 取清单页的未命中原因表（字段缺失或非对象时返回 null）。
+     * @param {object|null} meta - 清单页面条目。
+     * @returns {object|null} 引用源 → 原因字符串。
+     */
+    function manifestCitationMisses(meta) {
+      return meta?.citationMisses && typeof meta.citationMisses === 'object'
+        ? meta.citationMisses
+        : null
+    }
+
+    /**
+     * 判定单个引用是否已被指纹跟踪（原因表里有非空字符串指纹）。
+     * @param {string} source - 引用源字符串。
+     * @param {object|null} digests - 指纹表。
+     * @returns {boolean} 已跟踪为 true。
+     */
+    function citationDigestTracked(source, digests) {
+      return Boolean(digests && typeof digests[source] === 'string' && digests[source])
+    }
+
+    /**
+     * 取单个引用的未命中原因（无原因表或表内无对应项时 'unknown'）。
+     * @param {string} source - 引用源字符串。
+     * @param {object|null} misses - 未命中原因表。
+     * @returns {string} 原因（unreadable/range/cap/unknown）。
+     */
+    function citationMissReason(source, misses) {
+      return misses && typeof misses[source] === 'string' ? misses[source] : 'unknown'
+    }
+
+    /**
+     * 把未命中原因归入计数桶（三类已知原因之外的取值统一计 unknown）。
+     * @param {{unreadable:number, range:number, cap:number, unknown:number}} reasons
+     *   原因计数桶。
+     * @param {string} reason - 单条引用的未命中原因。
+     * @returns {void}
+     */
+    function tallyCitationMiss(reasons, reason) {
+      if (reason === 'unreadable' || reason === 'range' || reason === 'cap') reasons[reason]++
+      else reasons.unknown++
+    }
+
+    /**
+     * 指纹表是否含至少一个有效字符串值（无表或全空 → false）。
+     * @param {object|null} digests - 指纹表。
+     * @returns {boolean} 存在有效指纹为 true。
+     */
+    function digestMapHasEntries(digests) {
+      return Boolean(digests
+        && Object.values(digests).some(value => typeof value === 'string' && value))
     }
 
     /**
@@ -1487,38 +1571,23 @@ window.__ModuleLoader__.load({
      *   覆盖率；旧清单无指纹时 tracked 为 0。
      */
     function citationCoverageFor(meta) {
-      const sources = new Set()
-      for (const source of Array.isArray(meta?.sources) ? meta.sources : []) {
-        if (typeof source === 'string' && source) sources.add(source)
-      }
-      for (const section of Array.isArray(meta?.sections) ? meta.sections : []) {
-        for (const source of Array.isArray(section?.sources) ? section.sources : []) {
-          if (typeof source === 'string' && source) sources.add(source)
-        }
-      }
-      const digests = meta?.citationDigests && typeof meta.citationDigests === 'object'
-        ? meta.citationDigests
-        : null
-      const misses = meta?.citationMisses && typeof meta.citationMisses === 'object'
-        ? meta.citationMisses
-        : null
+      const sources = manifestSources(meta)
+      const digests = manifestCitationDigests(meta)
+      const misses = manifestCitationMisses(meta)
       const reasons = { unreadable: 0, range: 0, cap: 0, unknown: 0 }
       let tracked = 0
       for (const source of sources) {
-        if (digests && typeof digests[source] === 'string' && digests[source]) {
+        if (citationDigestTracked(source, digests)) {
           tracked++
           continue
         }
-        const reason = misses && typeof misses[source] === 'string' ? misses[source] : 'unknown'
-        if (reason === 'unreadable' || reason === 'range' || reason === 'cap') reasons[reason]++
-        else reasons.unknown++
+        tallyCitationMiss(reasons, citationMissReason(source, misses))
       }
       return {
         total: sources.size,
         tracked,
         untracked: sources.size - tracked,
-        hasDigests: Boolean(digests
-          && Object.values(digests).some(value => typeof value === 'string' && value)),
+        hasDigests: digestMapHasEntries(digests),
         reasons,
       }
     }
