@@ -73,6 +73,101 @@ function termScore(name, term) {
 }
 
 /**
+ * 解析单个符号锚点输入（`path#name` 或裸名）。
+ * @param {string} raw - 原始输入。
+ * @returns {{input:string, qualifier:string, name:string}|null} 去空格后的
+ *   原文、限定符与符号名；整体为空输入时返回 null（空符号名仍返回，
+ *   由调用方计入 unmatched）。
+ */
+function parseAnchorInput(raw) {
+  const input = String(raw ?? '').trim()
+  if (!input) return null
+  const hash = input.lastIndexOf('#')
+  const qualifier = hash > 0 ? input.slice(0, hash).trim() : ''
+  const name = (hash > 0 ? input.slice(hash + 1) : input).trim()
+  return { input, qualifier, name }
+}
+
+/**
+ * 按限定符（路径）解析候选文件列表：歧义的限定符直接报告（不猜），
+ * 未命中的限定符标记 unmatched，无限定符时返回 null（用全部文件）。
+ * @param {string} input - 原始锚点（用于报告）。
+ * @param {string} qualifier - 限定路径。
+ * @param {ContextIndex} index - 索引。
+ * @param {string} root - 项目根（剥离绝对前缀）。
+ * @returns {{candidates?:string[], ambiguous?:{query:string, candidates:string[]},
+ *   unmatched?:boolean}} 解析指令。
+ */
+function anchorCandidatesFor(input, qualifier, index, root) {
+  if (!qualifier) return { candidates: null }
+  const match = matchChangedPaths(index, [qualifier], root)
+  if (match.ambiguous.length > 0) {
+    return { ambiguous: { query: input, candidates: match.ambiguous[0].candidates } }
+  }
+  if (match.matched.length === 0) return { unmatched: true }
+  return { candidates: match.matched }
+}
+
+/**
+ * 在候选文件中精确查找同名的符号定义（行号缺失或非法记 0，
+ * kind 缺失记空串）。
+ * @param {string} name - 符号名。
+ * @param {string[]} candidates - 候选文件路径。
+ * @param {Map<string, ContextFile>} byPath - 路径 → 文件条目。
+ * @returns {Array<{path:string, name:string, kind:string, line:number}>} 命中。
+ */
+function symbolHitsFor(name, candidates, byPath) {
+  /** @type {Array<{path:string, name:string, kind:string, line:number}>} */
+  const hits = []
+  for (const path of candidates) {
+    const file = byPath.get(path)
+    for (const symbol of file?.symbols ?? []) {
+      if (!symbol || symbol.name !== name) continue
+      hits.push({
+        path,
+        name,
+        kind: typeof symbol.kind === 'string' ? symbol.kind : '',
+        line: Number.isInteger(symbol.line) && symbol.line > 0 ? symbol.line : 0,
+      })
+    }
+  }
+  return hits
+}
+
+/**
+ * 把命中登记进解析结果：零命中记 unmatched；无限定符且跨多文件命中记
+ * ambiguous（附候选）；同一文件内按 `path#name` 去重并保留最小行号。
+ * @param {string} input - 原始锚点（用于报告）。
+ * @param {Array<{path:string, name:string, kind:string, line:number}>} hits - 命中。
+ * @param {boolean} qualifier - 是否有限定符。
+ * @param {Map<string, {path:string, name:string, kind:string, line:number}>} resolved
+ *   解析结果收集表。
+ * @param {string[]} unmatched - 未命中收集表。
+ * @param {Array<{query:string, candidates:string[]}>} ambiguous - 歧义收集表。
+ * @returns {void}
+ */
+function registerAnchorHits(input, hits, qualifier, resolved, unmatched, ambiguous) {
+  if (hits.length === 0) {
+    unmatched.push(input)
+    return
+  }
+  if (!qualifier) {
+    const hitPaths = [...new Set(hits.map(hit => hit.path))].sort()
+    if (hitPaths.length > 1) {
+      ambiguous.push({ query: input, candidates: hitPaths.slice(0, 10) })
+      return
+    }
+  }
+  for (const hit of hits) {
+    const key = `${hit.path}\u0000${hit.name}`
+    const existing = resolved.get(key)
+    if (!existing || (hit.line > 0 && (existing.line === 0 || hit.line < existing.line))) {
+      resolved.set(key, hit)
+    }
+  }
+}
+
+/**
  * 把调用方给出的符号锚点解析到索引定义。
  *
  * 支持 `path#name` 与裸名：
@@ -95,61 +190,24 @@ export function resolveSymbolAnchors(index, inputs = [], root = '') {
   const unmatched = []
   const ambiguous = []
   for (const raw of inputs) {
-    const input = String(raw ?? '').trim()
-    if (!input) continue
-    const hash = input.lastIndexOf('#')
-    const qualifier = hash > 0 ? input.slice(0, hash).trim() : ''
-    const name = (hash > 0 ? input.slice(hash + 1) : input).trim()
+    const parsed = parseAnchorInput(raw)
+    if (!parsed) continue
+    const { input, qualifier, name } = parsed
     if (!name) {
       unmatched.push(input)
       continue
     }
-    /** @type {string[]} */
-    let candidates = files
-    if (qualifier) {
-      const match = matchChangedPaths(index, [qualifier], root)
-      if (match.ambiguous.length > 0) {
-        ambiguous.push({ query: input, candidates: match.ambiguous[0].candidates })
-        continue
-      }
-      if (match.matched.length === 0) {
-        unmatched.push(input)
-        continue
-      }
-      candidates = match.matched
-    }
-    /** @type {Array<{path:string, name:string, kind:string, line:number}>} */
-    const hits = []
-    for (const path of candidates) {
-      const file = byPath.get(path)
-      for (const symbol of file?.symbols ?? []) {
-        if (!symbol || symbol.name !== name) continue
-        hits.push({
-          path,
-          name,
-          kind: typeof symbol.kind === 'string' ? symbol.kind : '',
-          line: Number.isInteger(symbol.line) && symbol.line > 0 ? symbol.line : 0,
-        })
-      }
-    }
-    if (hits.length === 0) {
+    const directive = anchorCandidatesFor(input, qualifier, index, root)
+    if (directive.unmatched) {
       unmatched.push(input)
       continue
     }
-    if (!qualifier) {
-      const hitPaths = [...new Set(hits.map(hit => hit.path))].sort()
-      if (hitPaths.length > 1) {
-        ambiguous.push({ query: input, candidates: hitPaths.slice(0, 10) })
-        continue
-      }
+    if (directive.ambiguous) {
+      ambiguous.push(directive.ambiguous)
+      continue
     }
-    for (const hit of hits) {
-      const key = `${hit.path}\u0000${hit.name}`
-      const existing = resolved.get(key)
-      if (!existing || (hit.line > 0 && (existing.line === 0 || hit.line < existing.line))) {
-        resolved.set(key, hit)
-      }
-    }
+    const hits = symbolHitsFor(name, directive.candidates ?? files, byPath)
+    registerAnchorHits(input, hits, Boolean(qualifier), resolved, unmatched, ambiguous)
   }
   return {
     resolved: [...resolved.values()]
@@ -157,6 +215,46 @@ export function resolveSymbolAnchors(index, inputs = [], root = '') {
     unmatched,
     ambiguous,
   }
+}
+
+/**
+ * 文件的基础分：显式路径 10000，文档命中的源文件 +6，完整查询子串命中
+ * 路径 +25（路径片段另按任务词各 +4）。
+ * @param {{path:string}} file - 索引文件条目。
+ * @param {{explicitSet:Set<string>, documentPaths:Set<string>, fullQuery:string}} ctx
+ *   评分上下文。
+ * @returns {number} 基础分。
+ */
+function baseFileScore(file, { explicitSet, documentPaths, fullQuery }) {
+  let score = explicitSet.has(file.path) ? 10000 : 0
+  if (documentPaths.has(file.path)) score += 6
+  if (fullQuery.length >= 3 && file.path.toLowerCase().includes(fullQuery)) score += 25
+  return score
+}
+
+/**
+ * 任务词在文件符号上的得分：路径子串命中 +4，符号精确/前缀/子串命中
+ * 取最高分（导出符号 +2），返回最高贡献与逐符号得分表。
+ * @param {{path:string, symbols?:ContextSymbol[]}} file - 索引文件条目。
+ * @param {string[]} terms - 已小写的任务词。
+ * @returns {{best:number, symbolScores:Map<object, number>}} 词元贡献。
+ */
+function scoreFileTerms(file, terms) {
+  let best = 0
+  /** @type {Map<object, number>} */
+  const symbolScores = new Map()
+  for (const term of terms) {
+    if (file.path.toLowerCase().includes(term)) best += 4
+    let termBest = 0
+    for (const symbol of file.symbols ?? []) {
+      const value = termScore(symbol.name, term)
+      if (value === 0) continue
+      termBest = Math.max(termBest, value + (symbol.exported === true ? 2 : 0))
+      symbolScores.set(symbol, Math.max(symbolScores.get(symbol) ?? 0, value))
+    }
+    best += termBest
+  }
+  return { best, symbolScores }
 }
 
 /**
@@ -180,22 +278,8 @@ export function rankContextFiles(index, options = {}) {
   const ranked = []
   for (const file of index.files ?? []) {
     if (!file || typeof file.path !== 'string') continue
-    let score = explicitSet.has(file.path) ? 10000 : 0
-    if (documentPaths.has(file.path)) score += 6
-    if (fullQuery.length >= 3 && file.path.toLowerCase().includes(fullQuery)) score += 25
-    /** @type {Map<object, number>} */
-    const symbolScores = new Map()
-    for (const term of terms) {
-      if (file.path.toLowerCase().includes(term)) score += 4
-      let best = 0
-      for (const symbol of file.symbols ?? []) {
-        const value = termScore(symbol.name, term)
-        if (value === 0) continue
-        best = Math.max(best, value + (symbol.exported === true ? 2 : 0))
-        symbolScores.set(symbol, Math.max(symbolScores.get(symbol) ?? 0, value))
-      }
-      score += best
-    }
+    const { best, symbolScores } = scoreFileTerms(file, terms)
+    const score = baseFileScore(file, { explicitSet, documentPaths, fullQuery }) + best
     if (score === 0) continue
     const symbols = (file.symbols ?? [])
       .filter(symbol => symbolScores.has(symbol))
@@ -213,21 +297,15 @@ export function rankContextFiles(index, options = {}) {
 }
 
 /**
- * 从源码构造带行号的证据片段。优先任务词命中的符号；无命中时选择导出
- * 符号；文件没有符号时只给开头少量行。重叠范围合并，单段上限 50 行，
- * 避免一个超长函数耗尽全部预算。
- * @param {string} source - 源码文本。
- * @param {ContextFile} file - 索引文件条目。
- * @param {string[]} [terms] - 任务标识符。
- * @param {{maxSnippets?:number, maxLines?:number}} [options] - 片段数量与行数上限。
- * @returns {Array<{line:number, endLine:number, text:string, truncated:boolean}>} 片段。
+ * 给文件符号按任务词命中打分并排序：分数降序、导出优先、行号升序、
+ * 原顺序兜底。
+ * @param {ContextSymbol[]} symbols - 文件符号。
+ * @param {string[]} lowered - 已小写的任务词。
+ * @returns {Array<{symbol:ContextSymbol, index:number, score:number}>}
+ *   排序后的带分符号。
  */
-export function buildContextSnippets(source, file, terms = [], options = {}) {
-  const lines = String(source ?? '').split('\n')
-  const maxSnippets = Math.max(1, Math.floor(options.maxSnippets ?? 2))
-  const maxLines = Math.min(80, Math.max(10, Math.floor(options.maxLines ?? 50)))
-  const lowered = terms.map(term => term.toLowerCase())
-  const scored = (file.symbols ?? []).map((symbol, index) => {
+function scoredSymbols(symbols, lowered) {
+  const scored = symbols.map((symbol, index) => {
     let score = 0
     for (const term of lowered) score = Math.max(score, termScore(symbol.name, term))
     return { symbol, index, score }
@@ -235,9 +313,32 @@ export function buildContextSnippets(source, file, terms = [], options = {}) {
   scored.sort((a, b) => b.score - a.score
     || Number(b.symbol.exported === true) - Number(a.symbol.exported === true)
     || ((a.symbol.line ?? 0) - (b.symbol.line ?? 0)) || a.index - b.index)
-  const chosen = scored.filter(item => Number.isInteger(item.symbol.line) && item.symbol.line > 0)
+  return scored
+}
+
+/**
+ * 从带分符号中选出片段入口：必须有整型行号；优先词命中的符号，
+ * 无命中时按排序取前 maxSnippets 个。
+ * @param {Array<{symbol:ContextSymbol, index:number, score:number}>} scored - 带分符号。
+ * @param {number} maxSnippets - 片段上限。
+ * @returns {Array<{symbol:ContextSymbol, index:number, score:number}>} 入选符号。
+ */
+function chooseSnippetSymbols(scored, maxSnippets) {
+  return scored
+    .filter(item => Number.isInteger(item.symbol.line) && item.symbol.line > 0)
     .filter((item, index) => item.score > 0 || index < maxSnippets)
     .slice(0, maxSnippets)
+}
+
+/**
+ * 由入选符号构造带行号的证据范围：上下各留 3 行、单段上限 maxLines、
+ * 声明结尾越界标记 truncated；无入选且有非空内容时取文件头 40 行降级。
+ * @param {Array<{symbol:ContextSymbol}>} chosen - 入选符号。
+ * @param {number} maxLines - 单段行数上限。
+ * @param {string[]} lines - 源码行。
+ * @returns {Array<{start:number, end:number, truncated:boolean}>} 范围。
+ */
+function snippetRangesFor(chosen, maxLines, lines) {
   /** @type {Array<{start:number, end:number, truncated:boolean}>} */
   const ranges = []
   for (const item of chosen) {
@@ -253,6 +354,15 @@ export function buildContextSnippets(source, file, terms = [], options = {}) {
   if (ranges.length === 0 && lines.some(line => line.trim())) {
     ranges.push({ start: 1, end: Math.min(lines.length, 40), truncated: lines.length > 40 })
   }
+  return ranges
+}
+
+/**
+ * 合并相邻或重叠的证据范围（间隔 ≤ 1 行即合并，truncated 取或）。
+ * @param {Array<{start:number, end:number, truncated:boolean}>} ranges - 范围。
+ * @returns {Array<{start:number, end:number, truncated:boolean}>} 合并后的范围。
+ */
+function mergeSnippetRanges(ranges) {
   ranges.sort((a, b) => a.start - b.start || a.end - b.end)
   /** @type {Array<{start:number, end:number, truncated:boolean}>} */
   const merged = []
@@ -263,7 +373,26 @@ export function buildContextSnippets(source, file, terms = [], options = {}) {
       previous.truncated = previous.truncated || range.truncated
     } else merged.push({ ...range })
   }
-  return merged.map(range => ({
+  return merged
+}
+
+/**
+ * 从源码构造带行号的证据片段。优先任务词命中的符号；无命中时选择导出
+ * 符号；文件没有符号时只给开头少量行。重叠范围合并，单段上限 50 行，
+ * 避免一个超长函数耗尽全部预算。
+ * @param {string} source - 源码文本。
+ * @param {ContextFile} file - 索引文件条目。
+ * @param {string[]} [terms] - 任务标识符。
+ * @param {{maxSnippets?:number, maxLines?:number}} [options] - 片段数量与行数上限。
+ * @returns {Array<{line:number, endLine:number, text:string, truncated:boolean}>} 片段。
+ */
+export function buildContextSnippets(source, file, terms = [], options = {}) {
+  const lines = String(source ?? '').split('\n')
+  const maxSnippets = Math.max(1, Math.floor(options.maxSnippets ?? 2))
+  const maxLines = Math.min(80, Math.max(10, Math.floor(options.maxLines ?? 50)))
+  const lowered = terms.map(term => term.toLowerCase())
+  const chosen = chooseSnippetSymbols(scoredSymbols(file.symbols ?? [], lowered), maxSnippets)
+  return mergeSnippetRanges(snippetRangesFor(chosen, maxLines, lines)).map(range => ({
     line: range.start,
     endLine: range.end,
     text: lines.slice(range.start - 1, range.end)
@@ -287,6 +416,75 @@ function clip(text, max) {
   let cut = text.lastIndexOf('\n', room)
   if (cut < Math.floor(room * 0.6)) cut = room
   return { text: `${text.slice(0, cut).trimEnd()}${marker}`, truncated: true }
+}
+
+/**
+ * 按字符上限装填源码片段正文：逐块累计，超出上限的整块计省略；
+ * 一块都装不下时退而裁剪首个片段并把其余全部计省略。
+ * @param {Array<{path:string, line:number, endLine:number, text:string}>} snippets
+ *   源码片段。
+ * @param {number} sourceCap - 源码段字符上限。
+ * @param {(text:string, max:number)=>string} fit - 裁剪函数（记录截断）。
+ * @returns {{body:string, omitted:number}} 正文与省略数。
+ */
+function buildSourceBody(snippets, sourceCap, fit) {
+  let body = ''
+  let omitted = 0
+  for (const snippet of snippets) {
+    const block = `${body ? '\n\n' : ''}### ${snippet.path}:${snippet.line}-${snippet.endLine}\n${snippet.text}`
+    if (body.length + block.length > sourceCap) {
+      omitted++
+      continue
+    }
+    body += block
+  }
+  if (!body && snippets.length > 0) {
+    const first = snippets[0]
+    body = fit(`### ${first.path}:${first.line}-${first.endLine}\n${first.text}`, sourceCap)
+    omitted = Math.max(0, snippets.length - 1)
+  }
+  return { body, omitted }
+}
+
+/**
+ * 按字符上限装填文档命中正文（逐块累计，超限整块计省略）。
+ * @param {Array<{type:string, path:string, title:string, snippet:string}>} documents
+ *   文档命中。
+ * @param {number} docsCap - 文档段字符上限。
+ * @returns {{body:string, omitted:number}} 正文与省略数。
+ */
+function buildDocsBody(documents, docsCap) {
+  let body = ''
+  let omitted = 0
+  for (const doc of documents) {
+    const block = `${body ? '\n' : ''}- [${doc.type}] ${doc.title} — ${doc.path}\n  ${doc.snippet || '(no snippet)'}`
+    if (body.length + block.length > docsCap) {
+      omitted++
+      continue
+    }
+    body += block
+  }
+  return { body, omitted }
+}
+
+/**
+ * 按字符上限装填关系行正文（逐行累计，超限整行计省略）。
+ * @param {string[]} relations - 关系行。
+ * @param {number} relationCap - 关系段字符上限。
+ * @returns {{body:string, omitted:number}} 正文与省略数。
+ */
+function buildRelationBody(relations, relationCap) {
+  let body = ''
+  let omitted = 0
+  for (const line of relations) {
+    const block = `${body ? '\n' : ''}- ${line}`
+    if (body.length + block.length > relationCap) {
+      omitted++
+      continue
+    }
+    body += block
+  }
+  return { body, omitted }
 }
 
 /**
@@ -321,49 +519,19 @@ export function packContextPack(input) {
   const inventory = input.files.length > 0 ? input.files.join('\n') : '(no indexed file matched)'
   const fileSection = fit(`\n\n## Relevant files\n${inventory}`, Math.floor(budget * 0.16))
 
-  let sourceBody = ''
-  const sourceCap = Math.floor(budget * 0.55)
-  for (const snippet of input.snippets) {
-    const block = `${sourceBody ? '\n\n' : ''}### ${snippet.path}:${snippet.line}-${snippet.endLine}\n${snippet.text}`
-    if (sourceBody.length + block.length > sourceCap) {
-      omitted.snippets++
-      continue
-    }
-    sourceBody += block
-  }
-  if (!sourceBody && input.snippets.length > 0) {
-    const first = input.snippets[0]
-    sourceBody = fit(`### ${first.path}:${first.line}-${first.endLine}\n${first.text}`, sourceCap)
-    omitted.snippets = Math.max(0, input.snippets.length - 1)
-  }
-
-  let docsBody = ''
-  const docsCap = Math.floor(budget * 0.22)
-  for (const doc of input.documents) {
-    const block = `${docsBody ? '\n' : ''}- [${doc.type}] ${doc.title} — ${doc.path}\n  ${doc.snippet || '(no snippet)'}`
-    if (docsBody.length + block.length > docsCap) {
-      omitted.documents++
-      continue
-    }
-    docsBody += block
-  }
-
-  let relationBody = ''
-  for (const line of input.relations) {
-    const block = `${relationBody ? '\n' : ''}- ${line}`
-    if (relationBody.length + block.length > Math.floor(budget * 0.14)) {
-      omitted.relations++
-      continue
-    }
-    relationBody += block
-  }
+  const source = buildSourceBody(input.snippets, Math.floor(budget * 0.55), fit)
+  omitted.snippets = source.omitted
+  const docs = buildDocsBody(input.documents, Math.floor(budget * 0.22))
+  omitted.documents = docs.omitted
+  const relations = buildRelationBody(input.relations, Math.floor(budget * 0.14))
+  omitted.relations = relations.omitted
   const warningBody = (input.warnings ?? []).map(line => `- ${line}`).join('\n')
   const sections = [
     header,
     fileSection,
-    sourceBody ? `\n\n## Source evidence\n${sourceBody}` : '',
-    docsBody ? `\n\n## Knowledge documents\n${docsBody}` : '',
-    relationBody ? `\n\n## Static relations and risks\n${relationBody}` : '',
+    source.body ? `\n\n## Source evidence\n${source.body}` : '',
+    docs.body ? `\n\n## Knowledge documents\n${docs.body}` : '',
+    relations.body ? `\n\n## Static relations and risks\n${relations.body}` : '',
     warningBody ? `\n\n## Caveats\n${warningBody}` : '',
   ]
   let text = sections.join('')
@@ -372,9 +540,9 @@ export function packContextPack(input) {
     truncated = true
     // 最终硬上限可能切掉某个段的后半部分；即使候选阶段没有溢出，也要把
     // 这种省略计入对应类别，避免 omitted=0 给用户"其实完整"的错觉。
-    if (sourceBody && !text.includes(sourceBody)) omitted.snippets = Math.max(1, omitted.snippets)
-    if (docsBody && !text.includes(docsBody)) omitted.documents = Math.max(1, omitted.documents)
-    if (relationBody && !text.includes(relationBody)) omitted.relations = Math.max(1, omitted.relations)
+    if (source.body && !text.includes(source.body)) omitted.snippets = Math.max(1, omitted.snippets)
+    if (docs.body && !text.includes(docs.body)) omitted.documents = Math.max(1, omitted.documents)
+    if (relations.body && !text.includes(relations.body)) omitted.relations = Math.max(1, omitted.relations)
   }
   return { text, usedChars: text.length, truncated, omitted }
 }
