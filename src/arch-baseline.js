@@ -272,6 +272,80 @@ export function snapshotArchitecture(input = {}) {
  * @param {unknown} raw - JSON.parse 的结果。
  * @returns {{baseline:ArchitectureSnapshot|null, problems:string[]}} 归一结果与问题描述。
  */
+/**
+ * 归一化基线循环依赖条目：非数组条目、去重后不足 2 成员的条目丢弃并
+ * 计数；成员排序拼接为键去重（同一循环不同排列只保留一份）。
+ * @param {Record<string, any>} record - 原始基线对象。
+ * @returns {{list:string[][], dropped:number}} 干净条目列表与丢弃计数。
+ */
+function normalizeBaselineCycles(record) {
+  const list = []
+  const seen = new Set()
+  let dropped = 0
+  for (const item of Array.isArray(record.cycles) ? record.cycles : []) {
+    if (!Array.isArray(item)) { dropped++; continue }
+    const members = [...new Set(item.filter(value => typeof value === 'string' && value !== ''))].sort()
+    if (members.length < 2) { dropped++; continue }
+    const key = members.join(KEY_SEP)
+    if (seen.has(key)) continue
+    seen.add(key)
+    list.push(members)
+  }
+  return { list, dropped }
+}
+
+/**
+ * 归一化基线分层违规条目：from/to 均为非空字符串才保留，同键取较大
+ * count（手工编辑可能让两份条目计数不一致）。
+ * @param {Record<string, any>} record - 原始基线对象。
+ * @returns {{map:Map<string, {from:string, to:string, count:number}>, dropped:number}}
+ *   键值映射与丢弃计数。
+ */
+function normalizeBaselineLayerViolations(record) {
+  const map = new Map()
+  let dropped = 0
+  for (const item of Array.isArray(record.layerViolations) ? record.layerViolations : []) {
+    if (!item || typeof item.from !== 'string' || item.from === ''
+      || typeof item.to !== 'string' || item.to === '') {
+      dropped++
+      continue
+    }
+    const count = Number.isInteger(item.count) && item.count > 0 ? item.count : 1
+    const key = `${item.from}${KEY_SEP}${item.to}`
+    const existing = map.get(key)
+    map.set(key, {
+      from: item.from,
+      to: item.to,
+      count: existing ? Math.max(existing.count, count) : count,
+    })
+  }
+  return { map, dropped }
+}
+
+/**
+ * 归一化基线未解析导入条目：path/specifier 均为非空字符串才保留，
+ * 同键去重。
+ * @param {Record<string, any>} record - 原始基线对象。
+ * @returns {{map:Map<string, {path:string, specifier:string}>, dropped:number}}
+ *   键值映射与丢弃计数。
+ */
+function normalizeBaselineUnresolvedImports(record) {
+  const map = new Map()
+  let dropped = 0
+  for (const item of Array.isArray(record.unresolvedImports) ? record.unresolvedImports : []) {
+    if (!item || typeof item.path !== 'string' || item.path === ''
+      || typeof item.specifier !== 'string' || item.specifier === '') {
+      dropped++
+      continue
+    }
+    map.set(`${item.path}${KEY_SEP}${item.specifier}`, {
+      path: item.path,
+      specifier: item.specifier,
+    })
+  }
+  return { map, dropped }
+}
+
 export function normalizeBaseline(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { baseline: null, problems: ['architecture baseline is not a JSON object'] }
@@ -287,54 +361,15 @@ export function normalizeBaseline(raw) {
     }
   }
   const problems = []
-  const cycles = []
-  const seenCycles = new Set()
-  let droppedCycles = 0
-  for (const item of Array.isArray(record.cycles) ? record.cycles : []) {
-    if (!Array.isArray(item)) { droppedCycles++; continue }
-    const members = [...new Set(item.filter(value => typeof value === 'string' && value !== ''))].sort()
-    if (members.length < 2) { droppedCycles++; continue }
-    const key = members.join(KEY_SEP)
-    if (seenCycles.has(key)) continue
-    seenCycles.add(key)
-    cycles.push(members)
-  }
-  if (droppedCycles > 0) problems.push(`ignored ${droppedCycles} malformed cycle entr${droppedCycles === 1 ? 'y' : 'ies'}`)
+  const cycles = normalizeBaselineCycles(record)
+  if (cycles.dropped > 0) problems.push(`ignored ${cycles.dropped} malformed cycle entr${cycles.dropped === 1 ? 'y' : 'ies'}`)
 
-  const pairMap = new Map()
-  let droppedPairs = 0
-  for (const item of Array.isArray(record.layerViolations) ? record.layerViolations : []) {
-    if (!item || typeof item.from !== 'string' || item.from === ''
-      || typeof item.to !== 'string' || item.to === '') {
-      droppedPairs++
-      continue
-    }
-    const count = Number.isInteger(item.count) && item.count > 0 ? item.count : 1
-    const key = `${item.from}${KEY_SEP}${item.to}`
-    const existing = pairMap.get(key)
-    pairMap.set(key, {
-      from: item.from,
-      to: item.to,
-      count: existing ? Math.max(existing.count, count) : count,
-    })
-  }
-  if (droppedPairs > 0) problems.push(`ignored ${droppedPairs} malformed layer violation entr${droppedPairs === 1 ? 'y' : 'ies'}`)
+  const pairs = normalizeBaselineLayerViolations(record)
+  if (pairs.dropped > 0) problems.push(`ignored ${pairs.dropped} malformed layer violation entr${pairs.dropped === 1 ? 'y' : 'ies'}`)
 
-  const unresolvedMap = new Map()
-  let droppedUnresolved = 0
-  for (const item of Array.isArray(record.unresolvedImports) ? record.unresolvedImports : []) {
-    if (!item || typeof item.path !== 'string' || item.path === ''
-      || typeof item.specifier !== 'string' || item.specifier === '') {
-      droppedUnresolved++
-      continue
-    }
-    unresolvedMap.set(`${item.path}${KEY_SEP}${item.specifier}`, {
-      path: item.path,
-      specifier: item.specifier,
-    })
-  }
-  if (droppedUnresolved > 0) {
-    problems.push(`ignored ${droppedUnresolved} malformed unresolved import entr${droppedUnresolved === 1 ? 'y' : 'ies'}`)
+  const unresolved = normalizeBaselineUnresolvedImports(record)
+  if (unresolved.dropped > 0) {
+    problems.push(`ignored ${unresolved.dropped} malformed unresolved import entr${unresolved.dropped === 1 ? 'y' : 'ies'}`)
   }
 
   const rawCeilings = record.ceilings
@@ -375,11 +410,11 @@ export function normalizeBaseline(raw) {
       schemaVersion: version,
       config,
       totals,
-      cycles: cycles
+      cycles: cycles.list
         .sort((a, b) => a.join(KEY_SEP).localeCompare(b.join(KEY_SEP)))
         .slice(0, MAX_BASELINE_CYCLES),
-      layerViolations: [...pairMap.values()].sort(comparePairs).slice(0, MAX_BASELINE_LAYER_PAIRS),
-      unresolvedImports: [...unresolvedMap.values()]
+      layerViolations: [...pairs.map.values()].sort(comparePairs).slice(0, MAX_BASELINE_LAYER_PAIRS),
+      unresolvedImports: [...unresolved.map.values()]
         .sort((a, b) => a.path.localeCompare(b.path) || a.specifier.localeCompare(b.specifier))
         .slice(0, MAX_BASELINE_UNRESOLVED),
       ceilings,
@@ -400,12 +435,14 @@ export function normalizeBaseline(raw) {
  * @returns {{ok:boolean, regressions:Array<{kind:string, key:string, message:string}>,
  *   improvements:Array<{kind:string, key:string, message:string}>}} 比较结果。
  */
-export function compareArchitecture(baseline, current) {
-  /** @type {Array<{kind:string, key:string, message:string}>} */
-  const regressions = []
-  /** @type {Array<{kind:string, key:string, message:string}>} */
-  const improvements = []
-
+/**
+ * 比较循环依赖：当前新增的循环组为回归，已消解的为改进。
+ * @param {ArchitectureSnapshot} baseline - 归一化后的基线。
+ * @param {ArchitectureSnapshot} current - 当前快照。
+ * @param {Array} regressions - 回归项输出数组（追加）。
+ * @param {Array} improvements - 改进项输出数组（追加）。
+ */
+function compareCycles(baseline, current, regressions, improvements) {
   const baseCycles = new Map(
     (baseline.cycles ?? []).map(members => [members.join(KEY_SEP), members]),
   )
@@ -428,7 +465,16 @@ export function compareArchitecture(baseline, current) {
       message: `import cycle group resolved: ${cycleLabel(members)}`,
     })
   }
+}
 
+/**
+ * 比较分层违规：新增为回归、消解为改进，既有键计数上升为回归、下降为改进。
+ * @param {ArchitectureSnapshot} baseline - 归一化后的基线。
+ * @param {ArchitectureSnapshot} current - 当前快照。
+ * @param {Array} regressions - 回归项输出数组（追加）。
+ * @param {Array} improvements - 改进项输出数组（追加）。
+ */
+function compareLayerViolations(baseline, current, regressions, improvements) {
   const basePairs = new Map(
     (baseline.layerViolations ?? []).map(pair => [`${pair.from}${KEY_SEP}${pair.to}`, pair]),
   )
@@ -467,7 +513,16 @@ export function compareArchitecture(baseline, current) {
       message: `cross-layer imports ${pair.from} → ${pair.to} resolved (was ${pair.count})`,
     })
   }
+}
 
+/**
+ * 比较未解析导入：当前新增为回归，已修复为改进。
+ * @param {ArchitectureSnapshot} baseline - 归一化后的基线。
+ * @param {ArchitectureSnapshot} current - 当前快照。
+ * @param {Array} regressions - 回归项输出数组（追加）。
+ * @param {Array} improvements - 改进项输出数组（追加）。
+ */
+function compareUnresolvedImports(baseline, current, regressions, improvements) {
   const baseUnresolved = new Map(
     (baseline.unresolvedImports ?? []).map(item => [`${item.path}${KEY_SEP}${item.specifier}`, item]),
   )
@@ -490,75 +545,97 @@ export function compareArchitecture(baseline, current) {
       message: `unresolved import fixed: ${item.path} → ${item.specifier}`,
     })
   }
+}
 
-  if (baseline.ceilings && current.ceilings) {
-    const ceilingLabels = {
-      duplicateBlocks: 'duplicate code blocks',
-      highComplexity: 'high-complexity functions',
-      maxComplexity: 'max function complexity',
-      complexityBurden: 'complexity burden (sum of excess over threshold)',
-    }
-    // 复杂度上限是难分对：highComplexity 计数对拆分敏感（一个 176 拆成
-    // 64+54+25+20+16 计数 +5 而负担 −63），complexityBurden 按超出量计、
-    // 只随真实复杂度增长。规则：负担为硬棘轮；计数增长仅在负担未同步改善
-    // 时判回归（兜底"批量新增刚好达标函数、负担零增长"的漏洞）。
-    const burdenCompared = typeof baseline.ceilings.complexityBurden === 'number'
-      && typeof current.ceilings.complexityBurden === 'number'
-    const baseBurden = countOf(baseline.ceilings.complexityBurden)
-    const nowBurden = countOf(current.ceilings.complexityBurden)
-    if (burdenCompared) {
-      if (nowBurden > baseBurden) {
-        regressions.push({
-          kind: 'ceiling',
-          key: 'complexityBurden',
-          message: `${ceilingLabels.complexityBurden} increased from ${baseBurden} to ${nowBurden}`,
-        })
-      } else if (nowBurden < baseBurden) {
-        improvements.push({
-          kind: 'ceiling',
-          key: 'complexityBurden',
-          message: `${ceilingLabels.complexityBurden} decreased from ${baseBurden} to ${nowBurden}`,
-        })
-      }
-    }
-    for (const key of /** @type {const} */ (['duplicateBlocks', 'maxComplexity'])) {
-      const before = countOf(baseline.ceilings[key])
-      const now = countOf(current.ceilings[key])
-      if (now > before) {
-        regressions.push({
-          kind: 'ceiling',
-          key,
-          message: `${ceilingLabels[key]} increased from ${before} to ${now}`,
-        })
-      } else if (now < before) {
-        improvements.push({
-          kind: 'ceiling',
-          key,
-          message: `${ceilingLabels[key]} decreased from ${before} to ${now}`,
-        })
-      }
-    }
-    // highComplexity 计数：兜底棘轮（见上方难分对说明）
-    const beforeHigh = countOf(baseline.ceilings.highComplexity)
-    const nowHigh = countOf(current.ceilings.highComplexity)
-    if (nowHigh > beforeHigh) {
-      const burdenImproved = burdenCompared && nowBurden < baseBurden
-      if (!burdenImproved) {
-        regressions.push({
-          kind: 'ceiling',
-          key: 'highComplexity',
-          message: `${ceilingLabels.highComplexity} increased from ${beforeHigh} to ${nowHigh}`,
-        })
-      }
-      // 负担同步下降时，计数增长来自拆分：不判回归（负担改善已单独列出）
-    } else if (nowHigh < beforeHigh) {
+/**
+ * 比较上限棘轮：duplicateBlocks/maxComplexity 双向判定；complexityBurden
+ * 为硬棘轮；highComplexity 计数增长仅在负担未同步改善时判回归
+ * （兜底"批量新增刚好达标函数、负担零增长"的漏洞）。
+ * @param {ArchitectureSnapshot} baseline - 归一化后的基线。
+ * @param {ArchitectureSnapshot} current - 当前快照。
+ * @param {Array} regressions - 回归项输出数组（追加）。
+ * @param {Array} improvements - 改进项输出数组（追加）。
+ */
+function compareCeilings(baseline, current, regressions, improvements) {
+  if (!baseline.ceilings || !current.ceilings) return
+  const ceilingLabels = {
+    duplicateBlocks: 'duplicate code blocks',
+    highComplexity: 'high-complexity functions',
+    maxComplexity: 'max function complexity',
+    complexityBurden: 'complexity burden (sum of excess over threshold)',
+  }
+  // 复杂度上限是难分对：highComplexity 计数对拆分敏感（一个 176 拆成
+  // 64+54+25+20+16 计数 +5 而负担 −63），complexityBurden 按超出量计、
+  // 只随真实复杂度增长。规则：负担为硬棘轮；计数增长仅在负担未同步改善
+  // 时判回归（兜底"批量新增刚好达标函数、负担零增长"的漏洞）。
+  const burdenCompared = typeof baseline.ceilings.complexityBurden === 'number'
+    && typeof current.ceilings.complexityBurden === 'number'
+  const baseBurden = countOf(baseline.ceilings.complexityBurden)
+  const nowBurden = countOf(current.ceilings.complexityBurden)
+  if (burdenCompared) {
+    if (nowBurden > baseBurden) {
+      regressions.push({
+        kind: 'ceiling',
+        key: 'complexityBurden',
+        message: `${ceilingLabels.complexityBurden} increased from ${baseBurden} to ${nowBurden}`,
+      })
+    } else if (nowBurden < baseBurden) {
       improvements.push({
         kind: 'ceiling',
-        key: 'highComplexity',
-        message: `${ceilingLabels.highComplexity} decreased from ${beforeHigh} to ${nowHigh}`,
+        key: 'complexityBurden',
+        message: `${ceilingLabels.complexityBurden} decreased from ${baseBurden} to ${nowBurden}`,
       })
     }
   }
+  for (const key of /** @type {const} */ (['duplicateBlocks', 'maxComplexity'])) {
+    const before = countOf(baseline.ceilings[key])
+    const now = countOf(current.ceilings[key])
+    if (now > before) {
+      regressions.push({
+        kind: 'ceiling',
+        key,
+        message: `${ceilingLabels[key]} increased from ${before} to ${now}`,
+      })
+    } else if (now < before) {
+      improvements.push({
+        kind: 'ceiling',
+        key,
+        message: `${ceilingLabels[key]} decreased from ${before} to ${now}`,
+      })
+    }
+  }
+  // highComplexity 计数：兜底棘轮（见上方难分对说明）
+  const beforeHigh = countOf(baseline.ceilings.highComplexity)
+  const nowHigh = countOf(current.ceilings.highComplexity)
+  if (nowHigh > beforeHigh) {
+    const burdenImproved = burdenCompared && nowBurden < baseBurden
+    if (!burdenImproved) {
+      regressions.push({
+        kind: 'ceiling',
+        key: 'highComplexity',
+        message: `${ceilingLabels.highComplexity} increased from ${beforeHigh} to ${nowHigh}`,
+      })
+    }
+    // 负担同步下降时，计数增长来自拆分：不判回归（负担改善已单独列出）
+  } else if (nowHigh < beforeHigh) {
+    improvements.push({
+      kind: 'ceiling',
+      key: 'highComplexity',
+      message: `${ceilingLabels.highComplexity} decreased from ${beforeHigh} to ${nowHigh}`,
+    })
+  }
+}
+
+export function compareArchitecture(baseline, current) {
+  /** @type {Array<{kind:string, key:string, message:string}>} */
+  const regressions = []
+  /** @type {Array<{kind:string, key:string, message:string}>} */
+  const improvements = []
+
+  compareCycles(baseline, current, regressions, improvements)
+  compareLayerViolations(baseline, current, regressions, improvements)
+  compareUnresolvedImports(baseline, current, regressions, improvements)
+  compareCeilings(baseline, current, regressions, improvements)
 
   if (Number.isInteger(baseline.architectureScore) && Number.isInteger(current.architectureScore)) {
     const before = baseline.architectureScore
