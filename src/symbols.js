@@ -2503,9 +2503,128 @@ function extractGleam(lines) {
 }
 
 /**
+/**
+ * 判定该行是否为 heredoc 结束行（`<<-` 规则允许前导制表符）。
+ * @param {string} raw - 当前行。
+ * @param {{delim:string, stripTabs:boolean}} heredoc - heredoc 上下文。
+ * @returns {boolean} 结束行返回 true。
+ */
+function shellHeredocEnded(raw, heredoc) {
+  const candidate = heredoc.stripTabs ? raw.replace(/^\t+/, '') : raw
+  return candidate.trimEnd() === heredoc.delim
+}
+
+/**
+ * 识别行内 heredoc 重定向 `<<DELIM` / `<<-DELIM`（可带引号修饰）。
+ * @param {string} raw - 当前行。
+ * @param {number} i - 首个 `<` 的位置。
+ * @param {boolean} atLineEnd - 引号上下文：要求重定向后直至行尾
+ *   （避免把字符串中段的 `<<` 文本误判为重定向）。
+ * @returns {{delim:string, stripTabs:boolean, matched:string}|null}
+ *   heredoc 上下文片段（含匹配文本）；未命中返回 null。
+ */
+function shellHeredocStart(raw, i, atLineEnd) {
+  const tail = atLineEnd ? '[ \\t]*$' : ''
+  const m = new RegExp(`^<<(-)?\\s*(['"]?)([\\w.-]+)\\2${tail}`).exec(raw.slice(i))
+  if (!m) return null
+  return { delim: m[3], stripTabs: Boolean(m[1]), matched: m[0] }
+}
+
+/**
+ * 引号上下文的行段扫描：保留字符串内容到 code，掩码行以空格替换。
+ * 转义仅双引号内生效（行尾 `\\` 续接由跨行 quote 状态承担）；识别
+ * 行尾 heredoc 重定向——命令替换嵌套形态 `"$("${PY}" … <<'PY'` 的
+ * `<<` 出现在奇数引号之后，若不识别会把整段 heredoc 正文当成跨行
+ * 字符串，正文中任何引号对都会切换状态、把引号之间的代码泄漏成
+ * Shell 调用点。heredoc 起始时挂起引号状态（结束行恢复）。
+ * @param {string} raw - 当前行。
+ * @param {number} start - 段起始位置。
+ * @param {string} quote - 当前引号字符。
+ * @returns {{code:string, masked:string, nextI:number, quote:string|null,
+ *   heredoc:object|null}} 段结果与行内状态。
+ */
+function shellScanQuoted(raw, start, quote) {
+  let code = ''
+  let masked = ''
+  let i = start
+  let heredoc = null
+  while (i < raw.length) {
+    const ch = raw[i]
+    code += ch
+    if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
+      code += raw[i + 1]
+      masked += '  '
+      i += 2
+      continue
+    }
+    if (ch === '<' && raw[i + 1] === '<' && raw[i + 2] !== '<') {
+      const hd = shellHeredocStart(raw, i, true)
+      if (hd) {
+        heredoc = { delim: hd.delim, stripTabs: hd.stripTabs, quote }
+        code += hd.matched.slice(1)
+        masked += hd.matched
+        i += hd.matched.length - 1
+        return { code, masked, nextI: i + 1, quote: null, heredoc }
+      }
+    }
+    if (ch === quote) {
+      masked += ch
+      return { code, masked, nextI: i + 1, quote: null, heredoc }
+    }
+    masked += ' '
+    i++
+  }
+  return { code, masked, nextI: i, quote, heredoc }
+}
+
+/**
+ * 代码上下文的行段扫描：`#` 注释（仅行首或空白/分隔符之后——
+ * `${x#p}` 与 `foo#bar` 不是）、引号开启、heredoc 重定向起始
+ * （`<<DELIM` 后行尾残余仍按代码续扫）、普通字符累积。
+ * @param {string} raw - 当前行。
+ * @param {number} start - 段起始位置。
+ * @returns {{code:string, masked:string, nextI:number, quote:string|null,
+ *   heredoc:object|null}} 段结果与行内状态。
+ */
+function shellScanCodeMode(raw, start) {
+  let code = ''
+  let masked = ''
+  let i = start
+  let quote = null
+  let heredoc = null
+  while (i < raw.length) {
+    const ch = raw[i]
+    // `#` 仅在行首或空白/分隔符之后才是注释（`${x#p}` 与 `foo#bar` 不是）
+    if (ch === '#' && (i === 0 || /\s|;|&|\||\(/.test(raw[i - 1]))) {
+      return { code, masked, nextI: raw.length, quote, heredoc }
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      code += ch
+      masked += ch
+      return { code, masked, nextI: i + 1, quote, heredoc }
+    }
+    if (ch === '<' && raw[i + 1] === '<' && raw[i + 2] !== '<') {
+      const hd = shellHeredocStart(raw, i, false)
+      if (hd) {
+        heredoc = { delim: hd.delim, stripTabs: hd.stripTabs, quote }
+        code += hd.matched
+        masked += hd.matched
+        i += hd.matched.length
+        continue
+      }
+    }
+    code += ch
+    masked += ch
+    i++
+  }
+  return { code, masked, nextI: raw.length, quote, heredoc }
+}
+
+/**
  * 扫描 Shell 源码行：去除 `#` 注释，屏蔽 heredoc 内容，并分别返回
- * “保留字符串内容的代码行”（依赖提取读取路径）与“字符串内容替换为空格的
- * 掩码行”（符号匹配与花括号配平）。引号状态跨行延续（Shell 字符串可跨行）。
+ * "保留字符串内容的代码行"（依赖提取读取路径）与"字符串内容替换为空格的
+ * 掩码行"（符号匹配与花括号配平）。引号状态跨行延续（Shell 字符串可跨行）。
  * heredoc 结束行按 `<<-` 规则允许前导制表符。命令替换嵌套形态
  * （`out="$("${PY}" - args <<'PY' … PY\n)"`）里 `<<` 出现在奇数引号之后：
  * heredoc 起始时保存并挂起引号状态，结束行恢复，使外层双引号正确跨越
@@ -2519,63 +2638,34 @@ export function shellScan(lines) {
   let heredoc = null
   for (const raw of lines) {
     if (heredoc) {
-      const candidate = heredoc.stripTabs ? raw.replace(/^\t+/, '') : raw
-      if (candidate.trimEnd() === heredoc.delim) {
-        // 恢复合并前的引号状态：`"$("${PY}" … <<'PY' … PY\n)"` 里外层双引号
-        // 跨越 heredoc，闭合发生在 heredoc 之后的 `)"` 上
-        quote = heredoc.quote
-        heredoc = null
-      }
+      // 恢复合并前的引号状态：`"$("${PY}" … <<'PY' … PY\n)"` 里外层双引号
+      // 跨越 heredoc，闭合发生在 heredoc 之后的 `)"` 上
+      if (shellHeredocEnded(raw, heredoc)) { quote = heredoc.quote; heredoc = null }
       out.push({ code: '', masked: '' })
       continue
     }
     let code = ''
     let masked = ''
-    for (let i = 0; i < raw.length; i++) {
-      const ch = raw[i]
+    let i = 0
+    while (i < raw.length) {
       if (quote) {
-        code += ch
-        if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
-          code += raw[i + 1]
-          masked += '  '
-          i++
-          continue
-        }
-        // 引号上下文里识别行尾 heredoc 重定向：命令替换嵌套形态
-        // `PRE_OUT="$("${PY}" - args <<'PY'` 的 `<<` 出现在奇数引号之后，
-        // 若不识别会把整段 heredoc 正文当成跨行字符串，正文中任何引号对
-        // 都会切换状态、把引号之间的代码泄漏成 Shell 调用点。行尾约束
-        // 避免把字符串中段的 `<<` 文本误判为重定向。
-        if (ch === '<' && raw[i + 1] === '<' && raw[i + 2] !== '<') {
-          const m = /^<<(-)?\s*(['"]?)([\w.-]+)\2[ \t]*$/.exec(raw.slice(i))
-          if (m) {
-            heredoc = { delim: m[3], stripTabs: Boolean(m[1]), quote }
-            quote = null
-            code += m[0].slice(1)
-            masked += m[0]
-            i += m[0].length - 1
-            continue
-          }
-        }
-        if (ch === quote) { quote = null; masked += ch; continue }
-        masked += ' '
-        continue
+        const seg = shellScanQuoted(raw, i, quote)
+        code += seg.code
+        masked += seg.masked
+        quote = seg.quote
+        if (seg.heredoc) { heredoc = seg.heredoc; break }
+        i = seg.nextI
+      } else {
+        const seg = shellScanCodeMode(raw, i)
+        code += seg.code
+        masked += seg.masked
+        // 同行可能同时开启引号与 heredoc（`$PY - <<'EOF' || fail "…"`）：
+        // 两个状态都要携带——heredoc 存活后下一行即进入整体屏蔽，
+        // 结束行再以 heredoc.quote 恢复引号状态
+        if (seg.quote) { quote = seg.quote; if (seg.heredoc) heredoc = seg.heredoc; i = seg.nextI; continue }
+        if (seg.heredoc) { heredoc = seg.heredoc; break }
+        i = seg.nextI
       }
-      // `#` 仅在行首或空白/分隔符之后才是注释（`${x#p}` 与 `foo#bar` 不是）
-      if (ch === '#' && (i === 0 || /\s|;|&|\||\(/.test(raw[i - 1]))) break
-      if (ch === '"' || ch === "'") { quote = ch; code += ch; masked += ch; continue }
-      if (ch === '<' && raw[i + 1] === '<' && raw[i + 2] !== '<') {
-        const m = /^<<(-)?\s*(['"]?)([\w.-]+)\2/.exec(raw.slice(i))
-        if (m) {
-          heredoc = { delim: m[3], stripTabs: Boolean(m[1]), quote }
-          code += m[0]
-          masked += m[0]
-          i += m[0].length - 1
-          continue
-        }
-      }
-      code += ch
-      masked += ch
     }
     out.push({ code, masked })
   }
