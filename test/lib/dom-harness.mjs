@@ -10,13 +10,33 @@
  */
 
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
-import { createRoot } from 'react-dom/client'
+import React from 'react'
 import { makeCorpusWf } from './corpus-fixture.mjs'
 
 // 动态 import 需 file:// URL：Windows 下传原生路径会以
 // ERR_UNSUPPORTED_ESM_URL_SCHEME 失败（'d:' 被当协议解析）
 const CLIENT_URL = new URL('../../client.js', import.meta.url).href
+
+/**
+ * react-dom 在模块求值时判定 canUseDOM，此后文本输入的 onChange 才走
+ * 原生 input 事件路径；若在 jsdom 全局建立之前导入，canUseDOM 为 false，
+ * 受控输入会退化到 IE `attachEvent` polyfill（jsdom 无此 API，input
+ * onChange 永远不触发）。故先建 jsdom 全局，再动态导入 react-dom/client。
+ * @type {Promise<void>}
+ */
+const reactDomReady = (async () => {
+  const bootstrap = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true })
+  globalThis.window = bootstrap.window
+  globalThis.document = bootstrap.window.document
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  moduleCreateRoot = (await import('react-dom/client')).createRoot
+})()
+
+/** @type {Function|null} react-dom/client 的 createRoot（reactDomReady 后可用）。 */
+let moduleCreateRoot = null
+
+/** @type {Function} react-dom/client 的 act（与 react 自带的 act 同源）。 */
+const act = React.act
 
 let captured = null
 let dom = null
@@ -24,9 +44,10 @@ let dom = null
 /**
  * 初始化 jsdom 全局并加载 client.js，返回 main 组件。
  * 须在每个测试文件顶层调用一次（client.js 顶层注册 ModuleLoader）。
- * @returns {{dom:object, Page:Function}} jsdom 窗口与 RepoWikiPage 组件。
+ * @returns {{dom:object, Page:Function, Icon?:Function}} jsdom 窗口、RepoWikiPage 与侧栏图标组件。
  */
 export async function loadClient() {
+  await reactDomReady
   dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true })
   globalThis.window = dom.window
   globalThis.window.__ModuleLoader__ = { load: (mod) => { captured = mod } }
@@ -74,6 +95,7 @@ export async function loadClient() {
  * @returns {Promise<{container:HTMLElement, root:object}>} 挂载结果。
  */
 export async function mountLoaded(opts = {}) {
+  await reactDomReady
   const wf = opts.wf ?? makeCorpusWf()
   if (opts.wrapRead) wf.read = opts.wrapRead(wf.read.bind(wf))
   const workspaces = opts.workspaces ?? {
@@ -89,7 +111,7 @@ export async function mountLoaded(opts = {}) {
   }
   const container = globalThis.document.createElement('div')
   globalThis.document.body.appendChild(container)
-  const root = createRoot(container)
+  const root = moduleCreateRoot(container)
   await act(async () => {
     root.render(React.createElement(opts.Page, {
       t: opts.t ?? ((key) => key), tt: opts.tt ?? ((key, _params) => key),

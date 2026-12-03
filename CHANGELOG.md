@@ -5,6 +5,38 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.367.0] - 2026-12-04
+
+### Changed
+
+- **Client render-branch batch (test-only)**: `client.js` line coverage
+  99.54% → 99.93% (85.82% → 87.53% branches, 94.53% → 94.99% functions;
+  only four lines remain, see below) with
+  `test/client-render-branches.test.js` (4 tests, no product-code
+  changes). The suite covers the detail-panel truncation hints for
+  imports, dependents and symbol references beyond 8 entries, the empty
+  card-body summary fallback, the copy-path success state (clipped
+  `navigator.clipboard` stub), the detail auto-scroll (`scrollIntoView`
+  stub), the tag-filter chip selection and clear button, the Wiki tab's
+  module group heading (manifest `module` field), the no-match empty
+  state, the memory-panel empty state, and the mermaid `graph TD`
+  back-edge geometry (cycle `a → b → a`) rendered from a Markdown fence.
+  The batch also repairs shared `test/lib/dom-harness.mjs`:
+  `react-dom/client` is now imported dynamically only after the jsdom
+  globals exist, because react-dom evaluates `canUseDOM` at module load
+  — importing it before jsdom was up made controlled text inputs fall
+  back to the IE `attachEvent` polyfill path (which jsdom does not
+  implement), so no text input `onChange` could ever fire in the client
+  test harness. All 77 existing client DOM tests stay green.
+  Uncovered lines 2898-2899 and 2902-2903 (`guard`'s async-rejection
+  and sync-throw branches) are documented as unreachable: every wrapped
+  handler is a synchronous `setState` wrapper that can neither throw nor
+  return a thenable through the current UI. The full suite grows
+  1238 → 1242 and repo-wide branch coverage 90.18% → 90.36% (lines
+  99.15% → 99.18%, functions 97.34% → 97.41%); lint, both typecheck
+  configs, the secret scan, `verify:arch`, `verify:wiki` and
+  `verify:bench` stay green.
+
 ## [0.366.0] - 2026-12-03
 
 ### Changed

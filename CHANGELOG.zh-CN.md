@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.367.0] - 2026-12-04
+
+- **客户端渲染分支批次（纯测试）**：新增
+  `test/client-render-branches.test.js`（4 个测试，产品代码零改动），
+  `client.js` 行覆盖率 99.54% → 99.93%（分支 85.82% → 87.53%、函数
+  94.53% → 94.99%）。覆盖详情面板 imports/dependents/符号引用超过 8
+  条的截断提示、空正文卡片的摘要兜底、复制路径成功态（剪贴板桩）、
+  详情自动滚动（scrollIntoView 桩）、标签筛选 chip 选中与清除、Wiki
+  页签的模块分组标题（清单 module 字段）、搜索无结果空态、记忆面板
+  空态、以及 Markdown 代码围栏里 mermaid graph TD 环回边的对边几何。
+  同时修复共享 `test/lib/dom-harness.mjs` 的一个真实缺陷：react-dom 在
+  模块求值时判定 canUseDOM，此前 react-dom/client 在 jsdom 全局建立
+  之前静态导入，导致受控文本输入退化到 IE attachEvent polyfill
+  （jsdom 无此 API），客户端测试 harness 里文本输入的 onChange 从来
+  无法触发；改为先建 jsdom 全局再动态导入。77 个既有客户端 DOM 测试
+  保持全绿。剩 4 行（2898-2899/2902-2903，guard 的异步拒绝与同步抛错
+  分支）经评估不可达：所有被包装的处理器都是同步 setState 包装，既不
+  抛错也不返回 thenable。全量测试 1238 → 1242，全仓分支覆盖率
+  90.18% → 90.36%（行 99.15% → 99.18%、函数 97.34% → 97.41%）；
+  lint、双 typecheck、密钥扫描、`verify:arch`、`verify:wiki` 与
+  `verify:bench` 保持全绿。
+
 ## [0.366.0] - 2026-12-03
 
 - **客户端数据层与故障路径批次（纯测试）**：新增
