@@ -542,6 +542,89 @@ function pushJsFunctionDecl(symbols, lines, i, rest, exported, isDefault) {
 }
 
 /**
+ * 匹配类方法头：先剥离方法修饰符（static/async/get/set 等），再匹配
+ * 三种方法形态（`name(...) {`、`name = (args) =>`、生成器 `*name(...)`）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @returns {string|null} 方法名；不是方法形态返回 null。
+ */
+function matchClassMethodHead(rest) {
+  const methodRest = rest.replace(JS_METHOD_PREFIXES, '')
+  // 形态一：name(...) { 或 name(...): T {
+  let meth = /^(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={]*)?\{/.exec(methodRest)
+  if (!meth) {
+    // 形态二：name = (args) => {  /  name = async (args) => {
+    meth = /^(?<name>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/.exec(methodRest)
+  }
+  if (!meth) {
+    // 形态三：生成器 *name(...) {
+    meth = /^\*(?<name>[A-Za-z_$][\w$]*)\s*\(/.exec(methodRest)
+  }
+  return meth ? meth.groups.name : null
+}
+
+/**
+ * 类方法符号推送：块体（行内有 `{`）按括号配平封顶到类块结尾，
+ * 表达式体止于本行。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} j - 方法所在行下标（0-based）。
+ * @param {string} methodRest - 方法声明的剩余片段（判断块体用）。
+ * @param {string} methName - 方法名。
+ * @param {string} className - 所属类名。
+ * @param {number} classEnd - 类块结束行（1-based）。
+ * @returns {void}
+ */
+function pushJsClassMethod(symbols, lines, j, methodRest, methName, className, classEnd) {
+  const hasBlock = methodRest.includes('{')
+  symbols.push({
+    name: methName,
+    kind: 'method',
+    line: j + 1,
+    endLine: hasBlock ? Math.min(findBlockEnd(lines, j), classEnd) : j + 1,
+    exported: false,
+    parent: className,
+  })
+}
+
+/**
+ * 单行 class 开启行上的方法序列：`class A { a() { … } b() { … } }`。
+ *
+ * 多行形态由类块内逐行扫描，但开启行首个 `{` 之后若还有内容，此前
+ * 完全不扫描（单行类的 findBlockEnd 在同行配平，块内循环为空）——
+ * 方法漏登符号表，且定义行的 `name(` 会被调用点提取当作调用点：
+ * 若 name 在别处唯一定义，解析出假的跨文件调用边。逐个提取
+ * （花括号配平跳过已处理方法的方法体，上限 20 个，异常输入有界）。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @param {string} className - 所属类名。
+ * @param {number} classEnd - 类块结束行（1-based）。
+ * @returns {void}
+ */
+function pushJsClassMethodsOnOpener(symbols, lines, i, rest, className, classEnd) {
+  const braceAt = rest.indexOf('{')
+  if (braceAt < 0) return
+  let tail = rest.slice(braceAt + 1).replace(/^\s+/, '')
+  for (let guard = 0; guard < 20 && tail.trim(); guard += 1) {
+    const methName = matchClassMethodHead(tail)
+    if (!methName || JS_METHOD_BLACKLIST.has(methName)) return
+    pushJsClassMethod(symbols, lines, i, tail, methName, className, classEnd)
+    // 表达式体（箭头属性）没有可定位的块边界，停止同行扫描
+    const open = tail.indexOf('{')
+    if (open < 0) return
+    let depth = 1
+    let cursor = open + 1
+    for (; cursor < tail.length && depth > 0; cursor += 1) {
+      if (tail[cursor] === '{') depth += 1
+      else if (tail[cursor] === '}') depth -= 1
+    }
+    // 类方法的分隔符是分号或可省略，与对象字面量的逗号不同
+    tail = tail.slice(cursor).replace(/^\s*[;,]?\s*/, '')
+  }
+}
+
+/**
  * class 声明及其块内方法（三种方法形态 + 修饰符剥离）。
  * @param {object[]} symbols - 符号数组（引用传递）。
  * @param {string[]} lines - 代码行。
@@ -564,38 +647,18 @@ function pushJsClassDecl(symbols, lines, i, rest, exported, isDefault) {
     parent: undefined,
   }
   symbols.push(sym)
-  // 类方法：在该类块内扫描方法声明形态
+  // 类方法：在该类块内扫描方法声明形态；单行类的开启行另由 opener 扫描
   const classEnd = sym.endLine
   for (let j = i + 1; j < classEnd; j++) {
-    const mline = lines[j]
-    const mm = matchDeclare(mline)
+    const mm = matchDeclare(lines[j])
     if (!mm) continue
-    let methodRest = mm.groups.rest
-    // 剥离方法修饰符
-    methodRest = methodRest.replace(JS_METHOD_PREFIXES, '')
-    // 形态一：name(...) {  或  name(...): T {  或  name(...) {
-    let meth = /^(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={]*)?\{/.exec(methodRest)
-    if (!meth) {
-      // 形态二：name = (args) => {  /  name = async (args) => {
-      meth = /^(?<name>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/.exec(methodRest)
-    }
-    if (!meth) {
-      // 形态三：生成器 *name(...) {
-      meth = /^\*(?<name>[A-Za-z_$][\w$]*)\s*\(/.exec(methodRest)
-    }
-    if (meth && !JS_METHOD_BLACKLIST.has(meth.groups.name)) {
-      // 表达式体（无 {）止于本行；块体（含 {）才做括号匹配
-      const hasBlock = methodRest.includes('{')
-      symbols.push({
-        name: meth.groups.name,
-        kind: 'method',
-        line: j + 1,
-        endLine: hasBlock ? Math.min(findBlockEnd(lines, j), classEnd) : j + 1,
-        exported: false,
-        parent: sym.name,
-      })
+    const methName = matchClassMethodHead(mm.groups.rest)
+    if (methName && !JS_METHOD_BLACKLIST.has(methName)) {
+      pushJsClassMethod(symbols, lines, j, mm.groups.rest, methName, sym.name, classEnd)
     }
   }
+  // 单行 class：开启行 `{` 之后还有方法定义，立即登记并消除假调用点
+  pushJsClassMethodsOnOpener(symbols, lines, i, rest, sym.name, classEnd)
   return true
 }
 

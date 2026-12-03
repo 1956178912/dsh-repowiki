@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.379.0] - 2026-12-04
+
+### Fixed
+
+- **Symbol extraction: register one-line class methods**: the last sibling
+  of the one-line compact-form defect family. `class A { run() { victim(); } }`
+  extracted no method symbol and the definition line's `run(` signature
+  became a phantom call site attributed to the module — when `run` was
+  uniquely defined in another file the resolver built a phantom cross-file
+  edge. Multi-line classes were correct because the block scanner walks
+  each line, but a one-line class braces-balance on the opener line so the
+  block loop never ran. `pushJsClassDecl` now also scans the opener line
+  after the first `{` with `pushJsClassMethodsOnOpener` (brace-balancing
+  over each body, class semicolon separators, bounded at 20 methods), and
+  the inlined three-form method matcher is extracted into shared helpers
+  (`matchClassMethodHead` / `pushJsClassMethod`) reused by both the
+  block loop and the opener scan. Async methods, accessors and
+  constructors on one line are now registered consistently with the
+  multi-line form. Parser version 63 → 64 (existing indexes rebuild once);
+  AITester and skillspector indexes are byte-identical apart from the
+  version bump (no one-line classes in those corpora). Six regression
+  tests in `test/symbols-oneline-classes.test.js` cover each form, the
+  constructor multi/one-line consistency, a multi-line guard and an
+  end-to-end `buildIndex` phantom-edge check.
+
 ## [0.378.0] - 2026-12-04
 
 ### Fixed

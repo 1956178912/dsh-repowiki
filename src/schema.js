@@ -173,8 +173,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       跨文件调用边。旧缓存需重提取。
  *  v63：JS/TS 对象字面量方法形态补齐——async 前缀（`async run() {`）、
  *       getter/setter（`get x() {` / `set x(v) {`）、单行 `return {…}`
- *       对象；这些形态此前同样漏符号并产生假调用点。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 63
+ *       对象；这些形态此前同样漏符号并产生假调用点。旧缓存需重提取。
+ *  v64：JS/TS 单行 class 方法登记——`class A { run() { … } }` 的开启行
+ *       `{` 之后此前不扫描（单行类的块内循环为空）：方法不进符号表，
+ *       定义行签名成为假调用点，名字在别处唯一定义时产生假的跨文件
+ *       调用边。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 64
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

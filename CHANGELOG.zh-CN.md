@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.379.0] - 2026-12-04
+
+- **符号提取修复：登记单行 class 方法**："单行紧凑写法漏符号+假调用点"
+  缺陷族的最后一个同族缺口。`class A { run() { victim(); } }` 此前不
+  登记方法，定义行 `run(` 签名成为归属模块的假调用点——run 在别处
+  唯一定义时解析出假跨文件边。多行 class 正常（块内逐行扫描），但
+  单行类的花括号在开启行配平，块内循环从未执行。pushJsClassDecl 现以
+  pushJsClassMethodsOnOpener 扫描开启行首个 `{` 之后的方法（花括号
+  配平跳过方法体、类方法分号分隔、上限 20），内联三形态匹配抽为共享
+  helper（matchClassMethodHead/pushJsClassMethod，块内循环与开启行
+  扫描复用）。单行的 async 方法、存取器、constructor 与多行形态一致
+  登记。解析器 63 → 64（存量索引重建一次）；AITester 与 skillspector
+  索引除版本号外逐字节一致（语料无单行 class）。6 个回归测试
+  （test/symbols-oneline-classes.test.js）覆盖各形态、constructor
+  单多行一致性、多行守卫与端到端假边检查。
+
 ## [0.378.0] - 2026-12-04
 
 - **符号提取修复：补齐对象字面量方法的 async 前缀、getter/setter 与
