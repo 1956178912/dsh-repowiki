@@ -5,6 +5,42 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.374.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for context packing, module grouping and memory
+  entries (test-only)**: three new test files (19 tests, no product-code
+  changes). `test/context-edges.test.js` (9 tests) lifts `context.js`
+  branches 82.95% → 95.16% with term extraction guards (null query, duplicate
+  tokens, 12-token cap), symbol anchor guards (index without files, null or
+  whitespace inputs, same-file overload dedup across the smallest-line,
+  zero-line-replaced, and valid-line-kept branches), rank input guards
+  (non-array paths, non-string document paths, null query, missing files,
+  null file rows), limit clamping (>12 caps at 12, 0 rises to 1), the
+  full-query path-substring bonus, line-less symbol name tie-breaks, snippet
+  parameter clamping (`endLine` non-integer resolves to `line + 20`, `maxLines`
+  1 rises to 10), budget clamping (min 2000 / max 40000) with empty sections
+  omitted, document snippet defaults, and the all-snippets-overflow source
+  fallback that clips the first block and counts the rest as omitted.
+  `test/modules-edges.test.js` (5 tests) lifts `modules.js` branches
+  84.21% → 100% (lines/branches/functions) with empty path-segment
+  normalization, trailing/leading slashes, non-string inputs, `maxDepth`,
+  parent-module traversal, root-first sorting, summarize guards (null inputs,
+  unindexed endpoints falling back to `moduleOf`, missing `module` field,
+  same-count same-source destination tie-break) and build guards (pathless
+  rows, non-array symbols counted as 0, levels past `maxDepth` not created).
+  `test/memory-edges.test.js` (5 tests) lifts `memory.js` branches
+  87.27% → 100% with non-markdown, subdirectory and bad-frontmatter entries
+  skipped, frontmatter field defaults (title falls back to slug, unknown
+  status normalizes to pending, optional keys omitted when absent), status
+  filtering, the `path` metadata written into the JSON frontmatter, and
+  `setMemoryStatus` returning null for unparseable entries without overwriting
+  them. Repo-wide coverage rises branches 90.98% → 91.22% (lines 99.37% /
+  functions 97.56%); the full suite grows 1310 → 1329 and lint, both typecheck
+  configs, the secret scan, `verify:arch`, `verify:wiki` and `verify:bench`
+  stay green.
+
 ## [0.373.0] - 2026-12-04
 
 ### Changed
