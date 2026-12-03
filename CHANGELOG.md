@@ -5,6 +5,38 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.368.0] - 2026-12-04
+
+### Changed
+
+- **Analysis-layer edge-path batch (test-only)**: five more modules reach
+  100% line coverage with `test/analysis-edge-paths.test.js` (12 tests, no
+  product-code changes). `knowledge.js` 94.67% → 100% (wiki page loading
+  through `readWikiDocuments`, unreadable-page degradation, directory
+  listing failure, unreadable knowledge card skip), `impact.js` 98.08% →
+  100% (absolute path outside root falling back to basename match, empty
+  input, basename ambiguity, `path#` symbol input with empty name),
+  `deps.js` 99.78% → 100% (GDScript triple-quote strings keeping `#` out
+  of comment stripping), `memory.js` 98.97% → 100% (memory listing
+  degradation on directory failure) and `sfc.js` 98.37% → 100% (Astro
+  single-line `<script>` after frontmatter); plus `git.js` 97.22% →
+  98.15% (ref not found in packed-refs), `duplicates.js` 98.30% → 99.57%
+  (files beyond `maxFiles` skipped and counted) and subprocess coverage
+  of the direct-execution entry guards of `scripts/bench.mjs` /
+  `scripts/verify-bench.mjs`. The full suite grows 1242 → 1254 and
+  repo-wide branch coverage 90.24% → 90.46% (lines 99.18% → 99.30%,
+  functions 97.41%); lint, both typecheck configs, the secret scan,
+  `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+  Reachability assessments documented in the decision log: the remaining
+  uncovered lines are benchmark self-check throws
+  (`bench.mjs`/`verify-bench.mjs` drift guards, reachable only with a
+  broken engine), `check-coverage.mjs` `main()` (spawning the test suite
+  from inside the suite recurses — structurally untestable),
+  `bench-report.mjs` `main()` (writes the committed benchmark document
+  and reruns the heavy bench), `git.js` outer catch (all fallible reads
+  are already wrapped), and `duplicates.js` sort tie-break (two distinct
+  windows cannot share a file and start position).
+
 ## [0.367.0] - 2026-12-04
 
 ### Changed

@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.368.0] - 2026-12-04
+
+- **分析层边缘路径批次（纯测试）**：新增
+  `test/analysis-edge-paths.test.js`（12 个测试，产品代码零改动），
+  五个模块达到 100% 行覆盖：knowledge.js 94.67% → 100%（维基页装载、
+  不可读页降级、目录列举失败、坏卡跳过）、impact.js 98.08% → 100%
+  （根外绝对路径按 basename 兜底、空输入、basename 歧义、# 后无名字
+  的符号输入）、deps.js 99.78% → 100%（GDScript 三引号字符串内的 #
+  不按注释截断）、memory.js 98.97% → 100%（记忆目录列举失败降级）、
+  sfc.js 98.37% → 100%（frontmatter 后的 Astro 单行 script）；另有
+  git.js 97.22% → 98.15%（packed-refs 引用未命中）、duplicates.js
+  98.30% → 99.57%（超 maxFiles 的源文件跳过计数）、以及
+  scripts/bench.mjs 与 scripts/verify-bench.mjs 直接执行入口的子进程
+  覆盖。全量测试 1242 → 1254，全仓分支覆盖率 90.24% → 90.46%
+  （行 99.18% → 99.30%、函数 97.41%）；lint、双 typecheck、密钥
+  扫描、`verify:arch`、`verify:wiki` 与 `verify:bench` 保持全绿。
+  剩余未覆盖行的可达性评估已记入决策日志：基准自检的 throw（引擎
+  坏掉才触发）、check-coverage.mjs main（在测试里起测试套件会递归）、
+  bench-report.mjs main（写已提交的基准文档并重跑重负载）、git.js
+  外层 catch（所有可失败读已各自包裹）、duplicates.js 排序并列
+  分支（两个不同窗口不可能共享同一文件与起始行）。
+
 ## [0.367.0] - 2026-12-04
 
 - **客户端渲染分支批次（纯测试）**：新增
