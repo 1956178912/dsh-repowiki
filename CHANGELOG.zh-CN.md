@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.385.0] - 2026-12-04
+
+- **分支覆盖率批次四：extract 与 context 工具（纯测试）**：
+  两个新测试文件（14 个测试，无产品代码变更）。
+  test/tool-extract-edges.test.js（6）把 tool-extract.js 分支
+  86.43 → 90.73——render 分支矩阵（并发/重试/孤儿/失败/封顶/多 locale
+  开关）、卡片防护纯函数、重试语义（坏输出后成功计一次重试；
+  subagent 明确 skip 不重试）、超 MAX_SOURCE_CHARS 源文件的截断
+  prompt、纯非 ASCII 文件名的 bad-slug 守卫。
+  test/tool-context-edges2.test.js（8）把 tool-context.js 分支
+  87.07 → 87.92——repo-map 兜底（无锚点且无命中时有边仓库按静态
+  PageRank 给起点）与有锚点时不兜底、budget/limit 钳制到模块常量、
+  循环组渲染、索引后源文件被删的不可读披露、usages 未解析时整段
+  省略、render 降级矩阵。全仓分支保持约 91.8，九项门禁全绿；
+  无解析器或 schema 变更。
+
 ## [0.384.0] - 2026-12-04
 
 - **分支覆盖率批次三：影响面工具 / 混合检索 / 调用洞察（纯测试）**：

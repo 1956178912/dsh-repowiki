@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.385.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for the extract and context tools (test-only)**:
+  two new test files (14 tests, no product-code changes).
+  `test/tool-extract-edges.test.js` (6) lifts `tool-extract.js` branches
+  86.43 → 90.73 — the render branch matrix (concurrency / retry / orphaned /
+  failed / capped / per-locale switches), the card-protection pure functions,
+  retry semantics (bad output then success counts one retry; an explicit
+  subagent `skip` does not retry), the source-truncation prompt note for
+  files over `MAX_SOURCE_CHARS`, and the bad-slug guard for purely
+  non-ASCII file names.
+  `test/tool-context-edges2.test.js` (8) lifts `tool-context.js` branches
+  87.07 → 87.92 — the repo-map fallback (no anchors, no hit, edges present
+  → static PageRank seeds) and its refusal when anchors were given, budget
+  and limit clamping to the module constants, cycle rendering, the
+  "source unreadable after indexing" disclosure, the usages=null key
+  omission, and the render degradation matrix.
+  Whole-suite branches stay at ~91.8 with all nine gates green; no parser
+  or schema change.
+
 ## [0.384.0] - 2026-12-04
 
 ### Changed
