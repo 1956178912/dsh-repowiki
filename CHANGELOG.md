@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.375.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for the cards search paths and citation digests
+  (test-only)**: `test/tool-cards-edges.test.js` (10 tests, no product-code
+  changes) lifts `tool-cards.js` branches 85.92% → 89.29% and functions
+  89.47% → 91.23% by covering the three previously untested execute paths:
+  `target=docs` BM25 hits with the empty-query hint, `target=all` combined
+  symbol and document totals, `hybrid=true` reranking (including the empty
+  query that leaves hybrid off and the kind/lang/module filter pass-through),
+  docs pagination with limit/offset, `includeMemory` accepted-memory filtering
+  by title/tags/body (match, miss, and empty query) with the path field, the
+  session-locale fallback hint, `presentResult` summaries (symbols, zero-hit
+  docs, unindexed fallback), and `presentCall` rawInput defaults.
+  `test/citation-digest-edges.test.js` (2 tests) lifts
+  `citation-digest.js` branches 85.71% → 100% (lines/branches/functions) with
+  null text, string and fractional line numbers, a non-integer end falling
+  back to the start, and `citationDigest` falling back to a full-text digest
+  for non-integer starts. Repo-wide coverage stays at lines 99.36% /
+  branches 91.24% / functions 97.60%; the full suite grows 1329 → 1341 and
+  lint, both typecheck configs, the secret scan, `verify:arch`, `verify:wiki`
+  and `verify:bench` stay green.
+
 ## [0.374.0] - 2026-12-04
 
 ### Changed

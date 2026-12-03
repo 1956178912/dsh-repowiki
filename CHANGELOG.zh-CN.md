@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.375.0] - 2026-12-04
+
+- **卡片搜索路径与引用指纹的分支覆盖率批次（纯测试）**：新增
+  `test/tool-cards-edges.test.js`（10 个测试，产品代码零改动），
+  tool-cards.js 分支 85.92% → 89.29%、函数 89.47% → 91.23%——覆盖此前
+  完全未测的三条 execute 路径：target=docs 的 BM25 命中与空查询提示、
+  target=all 的符号+文档合计、hybrid=true 重排（含空查询不启用与
+  kind/lang/module 过滤透传）、docs 分页、includeMemory 已采信记忆过滤
+  与 path 透传、会话 locale 回退提示、presentResult/presentCall 摘要。
+  新增 `test/citation-digest-edges.test.js`（2 个测试），
+  citation-digest.js 分支 85.71% → 100%（全指标）：null 文本、字符串/
+  小数行号、end 非整数回退 start、非整数 start 回退全文指纹。
+  全量测试 1329 → 1341；覆盖率保持 lines 99.36% / branches 91.24% /
+  functions 97.60%；lint、双 typecheck、密钥扫描、`verify:arch`、
+  `verify:wiki` 与 `verify:bench` 保持全绿。
+
 ## [0.374.0] - 2026-12-04
 
 - **上下文打包、模块归组与记忆条目的分支覆盖率批次（纯测试）**：
