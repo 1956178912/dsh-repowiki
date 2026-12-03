@@ -208,11 +208,26 @@ export async function readSnapshotManifest(fs, dirAbs, opts = {}) {
  *   missing:number, unreadable:number, invalid:number, capped:boolean,
  *   partial:boolean, mismatchedPaths:string[], missingPaths:string[]}>} 校验结果。
  */
-export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
-  const limit = Number.isInteger(opts.limit) && opts.limit > 0
+/**
+ * 归一化快照校验的比对上限。
+ * @param {{limit?:number}} opts - 调用方上限覆盖。
+ * @returns {number} 生效上限。
+ */
+function snapshotVerifyLimit(opts) {
+  return Number.isInteger(opts.limit) && opts.limit > 0
     ? opts.limit
     : MAX_SNAPSHOT_VERIFY
-  const result = {
+}
+
+/**
+ * 构造空校验结果（verified 恒为 false，后续逐步填充）。
+ * @param {object} manifest - 原始清单（取 partial 标记）。
+ * @returns {{verified:boolean, checked:number, mismatched:number, missing:number,
+ *   unreadable:number, invalid:number, capped:boolean, partial:boolean,
+ *   mismatchedPaths:string[], missingPaths:string[]}} 空结果。
+ */
+function emptyVerifyResult(manifest) {
+  return {
     verified: false,
     checked: 0,
     mismatched: 0,
@@ -224,17 +239,27 @@ export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
     mismatchedPaths: [],
     missingPaths: [],
   }
-  // 未知 schema 的清单不能按当前语义解释（字段含义可能已变），直接判无效
-  if (manifest?.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
-    result.invalid++
-    return result
-  }
-  const files = Array.isArray(manifest?.files) ? manifest.files : []
-  // 显式 count 与 files 长度不符：清单被截断/拼接，不能按“逐文件校验通过”
-  // 就声称完整；缺省 count 的旧清单不判无效（保持兼容）。
-  if (Number.isInteger(manifest?.count) && manifest.count !== files.length) {
-    result.invalid++
-  }
+}
+
+/**
+ * 判定清单的显式 count 与 files 长度是否不符（清单被截断/拼接的证据）。
+ * 缺省 count 的旧清单不判无效（保持兼容）。
+ * @param {object} manifest - 原始清单。
+ * @param {Array<unknown>} files - 清单 files 数组。
+ * @returns {boolean} 不符为 true。
+ */
+function snapshotCountMismatch(manifest, files) {
+  return Number.isInteger(manifest?.count) && manifest.count !== files.length
+}
+
+/**
+ * 过滤清单条目为安全比对集：逐条按不可信输入校验（字段类型、绝对路径、
+ * `..` 穿越、重复路径），非法条目计入 result.invalid 并跳过。
+ * @param {Array<unknown>} files - 清单 files 数组。
+ * @param {{invalid:number}} result - 用于累计非法条目数的结果对象。
+ * @returns {Array<{path:string, digest:string}>} 安全比对集（保持清单顺序）。
+ */
+function safeSnapshotEntries(files, result) {
   const safe = []
   const seen = new Set()
   for (const item of files) {
@@ -250,9 +275,28 @@ export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
     seen.add(rel)
     safe.push({ path: rel, digest: item.digest })
   }
-  // 有界并发：结果写入固定槽位，聚合仍按清单顺序，输出可复现。
-  const candidates = safe.slice(0, limit)
-  result.capped = safe.length > limit
+  return safe
+}
+
+/**
+ * 判定读取失败是否属于"目标缺失"（ENOENT 或 not found 语义）。
+ * @param {{code?:string, message?:string}} err - 读取异常。
+ * @returns {boolean} 缺失为 true（其余判为不可读）。
+ */
+function isMissingError(err) {
+  return err?.code === 'ENOENT' || /not found/i.test(err?.message ?? '')
+}
+
+/**
+ * 有界并发逐文件比对摘要：结果写入固定槽位，聚合仍按清单顺序，
+ * 输出可复现。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} dirAbs - 快照根目录绝对路径。
+ * @param {Array<{path:string, digest:string}>} candidates - 待比对条目。
+ * @returns {Promise<Array<'ok'|'mismatched'|'missing'|'unreadable'>>}
+ *   与 candidates 等长的逐条比对结果。
+ */
+async function runSnapshotWorkers(fs, dirAbs, candidates) {
   /** @type {Array<'ok'|'mismatched'|'missing'|'unreadable'>} */
   const outcomes = new Array(candidates.length)
   let cursor = 0
@@ -266,9 +310,7 @@ export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
         const target = await fs.resolve(item.path, { cwd: dirAbs })
         text = await fs.readText(target)
       } catch (err) {
-        outcomes[index] = (err?.code === 'ENOENT' || /not found/i.test(err?.message ?? ''))
-          ? 'missing'
-          : 'unreadable'
+        outcomes[index] = isMissingError(err) ? 'missing' : 'unreadable'
         continue
       }
       outcomes[index] = digestText(text, 16) === item.digest ? 'ok' : 'mismatched'
@@ -278,6 +320,18 @@ export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
     { length: Math.max(1, Math.min(SNAPSHOT_VERIFY_CONCURRENCY, candidates.length)) },
     () => worker(),
   ))
+  return outcomes
+}
+
+/**
+ * 聚合逐条比对结果到校验结果对象（缺失/不可读/一致/不一致计数与前 5 个路径）。
+ * @param {Array<'ok'|'mismatched'|'missing'|'unreadable'>} outcomes - 逐条结果。
+ * @param {Array<{path:string}>} candidates - 与 outcomes 对应的条目。
+ * @param {{checked:number, mismatched:number, missing:number, unreadable:number,
+ *   mismatchedPaths:string[], missingPaths:string[]}} result - 待填充的结果对象。
+ * @returns {void}
+ */
+function aggregateSnapshotOutcomes(outcomes, candidates, result) {
   for (let index = 0; index < outcomes.length; index++) {
     const outcome = outcomes[index]
     const item = candidates[index]
@@ -296,9 +350,48 @@ export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
       if (result.mismatchedPaths.length < 5) result.mismatchedPaths.push(item.path)
     }
   }
-  result.verified = !result.capped && !result.partial
+}
+
+/**
+ * 判定校验结果是否算"完整通过"：未截断、非 partial 且四类问题计数全零。
+ * @param {{capped:boolean, partial:boolean, invalid:number, missing:number,
+ *   unreadable:number, mismatched:number}} result - 聚合后的校验结果。
+ * @returns {boolean} 完整通过为 true。
+ */
+function snapshotVerified(result) {
+  return !result.capped && !result.partial
     && result.invalid === 0 && result.missing === 0
     && result.unreadable === 0 && result.mismatched === 0
+}
+
+/**
+ * 校验快照清单与实际文件的一致性（只读；默认上限 20000 个文件、8 路并发）。
+ * 清单本身也按不可信输入校验：schemaVersion 必须为当前版本，显式 `count`
+ * 必须与 `files` 长度一致，否则计入 invalid 并使校验失败。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} dirAbs - 快照根目录绝对路径。
+ * @param {object} manifest - readSnapshotManifest 的 value。
+ * @param {{limit?:number}} [opts] - 覆盖比对上限（仅测试/特殊场景使用）。
+ * @returns {Promise<{verified:boolean, checked:number, mismatched:number,
+ *   missing:number, unreadable:number, invalid:number, capped:boolean,
+ *   partial:boolean, mismatchedPaths:string[], missingPaths:string[]}>} 校验结果。
+ */
+export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
+  const limit = snapshotVerifyLimit(opts)
+  const result = emptyVerifyResult(manifest)
+  // 未知 schema 的清单不能按当前语义解释（字段含义可能已变），直接判无效
+  if (manifest?.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
+    result.invalid++
+    return result
+  }
+  const files = Array.isArray(manifest?.files) ? manifest.files : []
+  if (snapshotCountMismatch(manifest, files)) result.invalid++
+  const safe = safeSnapshotEntries(files, result)
+  const candidates = safe.slice(0, limit)
+  result.capped = safe.length > limit
+  const outcomes = await runSnapshotWorkers(fs, dirAbs, candidates)
+  aggregateSnapshotOutcomes(outcomes, candidates, result)
+  result.verified = snapshotVerified(result)
   return result
 }
 
