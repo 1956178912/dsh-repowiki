@@ -61,19 +61,98 @@ function countBranches(lines, startLine, endLine) {
  *   函数按超出量累加——补齐 highTotal 计数在拆分激增时的口径盲区），
  *   `high` 为有界明细。
  */
-export function computeComplexity(files, sources, opts = {}) {
+/**
+ * 归一化阈值与明细上限。
+ * @param {{threshold?:number, limit?:number}} opts - 调用方覆盖。
+ * @returns {{threshold:number, limit:number}} 生效阈值与上限。
+ */
+function complexityOptions(opts) {
   const threshold = Number.isInteger(opts.threshold) && opts.threshold > 0
     ? opts.threshold
     : COMPLEXITY_THRESHOLD
   const limit = Number.isInteger(opts.limit) && opts.limit > 0
     ? opts.limit
     : MAX_COMPLEXITY_ENTRIES
+  return { threshold, limit }
+}
+
+/**
+ * 源码条目转 路径 → 文本 表（非法条目跳过）。
+ * @param {Array<{path?:string, text?:string}>} sources - 已读取的源码。
+ * @returns {Map<string, string>} 路径 → 文本。
+ */
+function sourceTextByPath(sources) {
   const textByPath = new Map()
   for (const source of sources) {
     if (typeof source?.path === 'string' && typeof source?.text === 'string') {
       textByPath.set(source.path, source.text)
     }
   }
+  return textByPath
+}
+
+/**
+ * 取一个文件参与统计的函数符号（function/method，行号合法，有界）。
+ * @param {{symbols?:Array}} file - 索引文件条目。
+ * @returns {Array} 参与统计的符号（前 MAX_FUNCTIONS_PER_FILE 个）。
+ */
+function complexityFunctions(file) {
+  return (Array.isArray(file.symbols) ? file.symbols : [])
+    .filter(symbol => symbol
+      && (symbol.kind === 'function' || symbol.kind === 'method')
+      && Number.isInteger(symbol.line) && Number.isInteger(symbol.endLine)
+      && symbol.endLine >= symbol.line)
+    .slice(0, MAX_FUNCTIONS_PER_FILE)
+}
+
+/**
+ * 达阈值的函数构造明细条目（未达阈返回 null）。
+ * @param {{path:string}} file - 索引文件条目。
+ * @param {{name?:string, line:number, endLine:number}} symbol - 函数符号。
+ * @param {number} complexity - 已计算的复杂度。
+ * @param {number} threshold - 阈值。
+ * @returns {{path:string, name:string, line:number, endLine:number, complexity:number}|null} 明细条目。
+ */
+function highComplexityEntry(file, symbol, complexity, threshold) {
+  if (complexity < threshold) return null
+  return {
+    path: file.path,
+    name: String(symbol.name ?? ''),
+    line: symbol.line,
+    endLine: symbol.endLine,
+    complexity,
+  }
+}
+
+/**
+ * 高复杂度明细排序（复杂度降序，路径与行号升序）。
+ * @param {Array<{path:string, name:string, line:number, endLine:number, complexity:number}>} high
+ *   高复杂度条目。
+ * @returns {Array<{path:string, name:string, line:number, endLine:number,
+ *   complexity:number}>} 排序后的明细（新数组，不改变入参顺序）。
+ */
+function sortedHighEntries(high) {
+  return [...high].sort((a, b) => b.complexity - a.complexity
+    || a.path.localeCompare(b.path)
+    || a.line - b.line)
+}
+
+/**
+ * 计算函数级复杂度。
+ * @param {Array<{path:string, symbols?:Array}>} files - 索引文件条目。
+ * @param {Array<{path:string, text:string}>} sources - 已读取的源码。
+ * @param {{threshold?:number, limit?:number}} [opts] - 阈值与明细上限。
+ * @returns {{total:number, threshold:number, average:number, max:number, highTotal:number,
+ *   burden:number,
+ *   high:Array<{path:string, name:string, line:number, endLine:number, complexity:number}>}}
+ *   统计结果：`total` 为参与统计的函数数，`highTotal` 为达到阈值的精确函数数，
+ *   `burden` 为复杂度负担（各函数超出阈值的部分之和：拆分不增（次可加）、新增复杂
+ *   函数按超出量累加——补齐 highTotal 计数在拆分激增时的口径盲区），
+ *   `high` 为有界明细。
+ */
+export function computeComplexity(files, sources, opts = {}) {
+  const { threshold, limit } = complexityOptions(opts)
+  const textByPath = sourceTextByPath(sources)
   /** @type {Array<{path:string, name:string, line:number, endLine:number, complexity:number}>} */
   const high = []
   let total = 0
@@ -86,34 +165,19 @@ export function computeComplexity(files, sources, opts = {}) {
     const text = textByPath.get(file.path)
     if (text === undefined) continue
     const lines = text.replace(/\r\n?/g, '\n').split('\n')
-    const functions = (Array.isArray(file.symbols) ? file.symbols : [])
-      .filter(symbol => symbol
-        && (symbol.kind === 'function' || symbol.kind === 'method')
-        && Number.isInteger(symbol.line) && Number.isInteger(symbol.endLine)
-        && symbol.endLine >= symbol.line)
-      .slice(0, MAX_FUNCTIONS_PER_FILE)
-    for (const symbol of functions) {
+    for (const symbol of complexityFunctions(file)) {
       if (total >= MAX_FUNCTIONS_TOTAL) break
       const complexity = 1 + countBranches(lines, symbol.line, symbol.endLine)
       total++
       sum += complexity
       if (complexity > max) max = complexity
       if (complexity >= threshold) burden += complexity - threshold
-      if (complexity >= threshold) {
-        high.push({
-          path: file.path,
-          name: String(symbol.name ?? ''),
-          line: symbol.line,
-          endLine: symbol.endLine,
-          complexity,
-        })
-      }
+      const entry = highComplexityEntry(file, symbol, complexity, threshold)
+      if (entry) high.push(entry)
     }
     if (total >= MAX_FUNCTIONS_TOTAL) break
   }
-  high.sort((a, b) => b.complexity - a.complexity
-    || a.path.localeCompare(b.path)
-    || a.line - b.line)
+  const sorted = sortedHighEntries(high)
   return {
     total,
     threshold,
@@ -121,7 +185,7 @@ export function computeComplexity(files, sources, opts = {}) {
     max,
     burden,
     // 明细有界，但调用方（健康分、架构基线）需要精确计数
-    highTotal: high.length,
-    high: high.slice(0, limit),
+    highTotal: sorted.length,
+    high: sorted.slice(0, limit),
   }
 }
