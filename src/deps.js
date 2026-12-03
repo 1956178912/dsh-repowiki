@@ -107,42 +107,112 @@ function jsDefaultLocalName(clause) {
  * @param {string[]} lines - 代码行。
  * @returns {ImportInfo[]} 引用记录。
  */
+/**
+ * 拼接格式化的多行具名导入/导出语句：只拼接以 `{` 结束的静态语句头，
+ * 保留起始行号；避免把动态 import 或任意后续代码吞进来。100 行上限
+ * 保证畸形文件也有界。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标。
+ * @returns {{line:string, statementEnd:number}} 拼接后的语句文本与结束行下标。
+ */
+function jsMultilineStatement(lines, i) {
+  let line = lines[i]
+  let statementEnd = i
+  if (/^\s*(?:import|export)\b/.test(line) && /\{\s*$/.test(line)) {
+    const end = Math.min(lines.length, i + 100)
+    for (let j = i + 1; j < end; j++) {
+      line += `\n${lines[j]}`
+      statementEnd = j
+      if (/\bfrom\s*['"][^'"]+['"]/.test(line) || /;/.test(lines[j])) break
+    }
+  }
+  return { line, statementEnd }
+}
+
+/**
+ * `import … from 'mod'` 的导入记录：具名/default 前缀、分组别名，
+ * 以及 `import * as ns` 的命名空间单独记录。
+ * @param {{groups:{mod:string, clause:string}}} im - 已匹配的导入正则结果。
+ * @param {string} line - 语句文本（多行拼接形态）。
+ * @param {number} lineNo - 起始行号（1-based）。
+ * @returns {ImportInfo} 引用记录。
+ */
+function jsImportFromRecord(im, line, lineNo) {
+  const mod = im.groups.mod
+  const imported = jsImportedNames(im.groups.clause.startsWith('{') ? line : im.groups.clause)
+  const defaultLocal = jsDefaultLocalName(im.groups.clause)
+  if (defaultLocal) imported.unshift(`${JS_DEFAULT_PREFIX}${defaultLocal}`)
+  const aliases = jsBraceAliases(line)
+  // `import * as ns from 'mod'`：ns 绑定整个模块对象，既不是具名导入也
+  // 不是 default；单独记录本地名，供外部导入证明把 ns 当模块对象
+  const ns = /\*\s+as\s+(?<ns>[A-Za-z_$][\w$]*)/.exec(im.groups.clause)
+  return {
+    specifier: mod,
+    line: lineNo,
+    kind: 'import',
+    relative: isJsRelative(mod),
+    imported,
+    ...(aliases.length > 0 ? { aliases } : {}),
+    ...(ns ? { namespace: ns.groups.ns } : {}),
+  }
+}
+
+/**
+ * `export … from 'mod'` 的再导出记录：`export * as ns from` 只导出命名空间
+ * 不展开目标符号；`export * from` 记通配符；具名再导出记别名。
+ * @param {{groups:{mod:string}}} em - 已匹配的再导出正则结果。
+ * @param {string} line - 语句文本（多行拼接形态）。
+ * @param {number} lineNo - 起始行号（1-based）。
+ * @returns {ImportInfo} 引用记录。
+ */
+function jsExportFromRecord(em, line, lineNo) {
+  // `export * from` 再导出目标文件的全部符号；`export * as ns from`
+  // 只导出一个命名空间对象（ns 是 barrel 自身的新绑定），不展开目标
+  // 符号，因此不记通配符（避免下游具名导入误归到目标文件）。
+  const starNamespace = /^\s*export\s+\*\s+as\s+[\w$]+\s+from\b/.test(line)
+  const reexportAll = !starNamespace && /^\s*export\s+\*\s*from\b/.test(line)
+  const aliases = reexportAll || starNamespace ? [] : jsBraceAliases(line)
+  return {
+    specifier: em.groups.mod,
+    line: lineNo,
+    kind: 'export-from',
+    relative: isJsRelative(em.groups.mod),
+    imported: starNamespace ? [] : (reexportAll ? ['*'] : jsImportedNames(line)),
+    ...(aliases.length > 0 ? { aliases } : {}),
+  }
+}
+
+/**
+ * `require('mod')` 与动态 `import('mod')`：逐字符正则捕获字符串字面量。
+ * @param {string} line - 代码行文本。
+ * @param {number} lineNo - 行号（1-based）。
+ * @returns {ImportInfo[]} 引用记录。
+ */
+function jsRequireRecords(line, lineNo) {
+  const records = []
+  for (const re of [/\brequire\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g, /\bimport\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g]) {
+    let m
+    while ((m = re.exec(line)) !== null) {
+      records.push({
+        specifier: m.groups.mod,
+        line: lineNo,
+        kind: 'require',
+        relative: isJsRelative(m.groups.mod),
+        imported: [],
+      })
+    }
+  }
+  return records
+}
+
 function extractJsImports(lines) {
   const result = []
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i]
-    let statementEnd = i
-    // 常见的格式化多行具名导入/导出：import {\n a,\n b\n} from './x'。
-    // 只拼接以 { 结束的静态语句头，保留起始行号；避免把动态 import 或任意
-    // 后续代码吞进来。100 行上限保证畸形文件也有界。
-    if (/^\s*(?:import|export)\b/.test(line) && /\{\s*$/.test(line)) {
-      const end = Math.min(lines.length, i + 100)
-      for (let j = i + 1; j < end; j++) {
-        line += `\n${lines[j]}`
-        statementEnd = j
-        if (/\bfrom\s*['"][^'"]+['"]/.test(line) || /;/.test(lines[j])) break
-      }
-    }
+    const { line, statementEnd } = jsMultilineStatement(lines, i)
     // import ... from 'mod' / import 'mod' / import type ... from 'mod'
     const im = /^\s*import\s+(?:type\s+)?(?<clause>[^;]*?)\s*from\s*['"](?<mod>[^'"]+)['"]/.exec(line)
     if (im) {
-      const mod = im.groups.mod
-      const imported = jsImportedNames(im.groups.clause.startsWith('{') ? line : im.groups.clause)
-      const defaultLocal = jsDefaultLocalName(im.groups.clause)
-      if (defaultLocal) imported.unshift(`${JS_DEFAULT_PREFIX}${defaultLocal}`)
-      const aliases = jsBraceAliases(line)
-      // `import * as ns from 'mod'`：ns 绑定整个模块对象，既不是具名导入也
-      // 不是 default；单独记录本地名，供外部导入证明把 ns 当模块对象
-      const ns = /\*\s+as\s+(?<ns>[A-Za-z_$][\w$]*)/.exec(im.groups.clause)
-      result.push({
-        specifier: mod,
-        line: i + 1,
-        kind: 'import',
-        relative: isJsRelative(mod),
-        imported,
-        ...(aliases.length > 0 ? { aliases } : {}),
-        ...(ns ? { namespace: ns.groups.ns } : {}),
-      })
+      result.push(jsImportFromRecord(im, line, i + 1))
       i = statementEnd
       continue
     }
@@ -161,36 +231,11 @@ function extractJsImports(lines) {
     // export { x } from 'mod' / export * from 'mod' / export * as ns from 'mod'
     const em = /^\s*export\s+(?:(?:type\s+)?\{[^}]*\}|\*)\s*(?:as\s+[\w$]+\s*)?from\s*['"](?<mod>[^'"]+)['"]/.exec(line)
     if (em) {
-      // `export * from` 再导出目标文件的全部符号；`export * as ns from`
-      // 只导出一个命名空间对象（ns 是 barrel 自身的新绑定），不展开目标
-      // 符号，因此不记通配符（避免下游具名导入误归到目标文件）。
-      const starNamespace = /^\s*export\s+\*\s+as\s+[\w$]+\s+from\b/.test(line)
-      const reexportAll = !starNamespace && /^\s*export\s+\*\s*from\b/.test(line)
-      const aliases = reexportAll || starNamespace ? [] : jsBraceAliases(line)
-      result.push({
-        specifier: em.groups.mod,
-        line: i + 1,
-        kind: 'export-from',
-        relative: isJsRelative(em.groups.mod),
-        imported: starNamespace ? [] : (reexportAll ? ['*'] : jsImportedNames(line)),
-        ...(aliases.length > 0 ? { aliases } : {}),
-      })
+      result.push(jsExportFromRecord(em, line, i + 1))
       i = statementEnd
       continue
     }
-    // require('mod') 与动态 import('mod')：逐字符正则捕获字符串字面量
-    for (const re of [/\brequire\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g, /\bimport\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g]) {
-      let m
-      while ((m = re.exec(line)) !== null) {
-        result.push({
-          specifier: m.groups.mod,
-          line: i + 1,
-          kind: 'require',
-          relative: isJsRelative(m.groups.mod),
-          imported: [],
-        })
-      }
-    }
+    result.push(...jsRequireRecords(line, i + 1))
   }
   return result
 }
@@ -694,50 +739,51 @@ function extractKotlinImports(lines) {
 }
 
 /**
- * 提取 PHP 的 use（含分组、function/const、别名）与字面量 require/include。
- * 命名空间反斜杠统一归一为点号，供点分路径索引匹配。
+ * 登记一条 PHP 导入：引用归到原名，`as` 本地别名写入 aliases。
+ * @param {string} specifier - 点分说明符。
+ * @param {string} original - 原名（叶子标识符）。
+ * @param {string|undefined} alias - `as` 后的本地名。
+ * @param {number} line - 行号（1-based）。
+ * @returns {ImportInfo|null} 引用记录；无原名时 null。
+ */
+function phpImportRecord(specifier, original, alias, line) {
+  if (!original) return null
+  const aliases = alias && alias !== original ? [{ from: original, to: alias }] : []
+  return {
+    specifier,
+    line,
+    kind: 'import',
+    relative: true,
+    imported: [original],
+    ...(aliases.length > 0 ? { aliases } : {}),
+  }
+}
+
+/**
+ * 登记一条 use 叶子：分组内可混写 `function f` / `const C`
+ * （修饰词不是名字的一部分），名字去前导反斜杠后按点分说明符登记。
+ * @param {string} prefix - 命名空间前缀（点分，可为空）。
+ * @param {string} leaf - 叶子名（可含 `as` 别名）。
+ * @param {number} line - 行号（1-based）。
+ * @returns {ImportInfo|null} 引用记录；不可解析时 null。
+ */
+function phpUseLeafRecord(prefix, leaf, line) {
+  const trimmed = leaf.trim().replace(/^(?:function|const)\s+/i, '')
+  const m = /^(?<name>[\\\w]+)\s*(?:as\s+(?<alias>\w+))?$/.exec(trimmed)
+  if (!m) return null
+  const original = m.groups.name.replace(/^\\+/, '')
+  if (!original) return null
+  const specifier = (prefix ? `${prefix}.` : '') + original.replace(/\\/g, '.')
+  return phpImportRecord(specifier, original.split('\\').pop(), m.groups.alias, line)
+}
+
+/**
+ * 提取 PHP 的 use/require/include 引用（支持分组、别名、`__DIR__` 相对拼接）。
  * @param {string[]} lines - 代码行。
  * @returns {ImportInfo[]} 引用记录。
  */
 function extractPhpImports(lines) {
   const result = []
-  /**
-   * 登记一条导入：引用归到原名，`as` 本地别名写入 aliases。
-   * @param {string} specifier - 点分说明符。
-   * @param {string} original - 原名（叶子标识符）。
-   * @param {string|undefined} alias - `as` 后的本地名。
-   * @param {number} line - 行号。
-   * @returns {void}
-   */
-  const pushEntry = (specifier, original, alias, line) => {
-    if (!original) return
-    const aliases = alias && alias !== original ? [{ from: original, to: alias }] : []
-    result.push({
-      specifier,
-      line,
-      kind: 'import',
-      relative: true,
-      imported: [original],
-      ...(aliases.length > 0 ? { aliases } : {}),
-    })
-  }
-  /**
-   * 登记一条 use 叶子。
-   * @param {string} prefix - 命名空间前缀（点分，可为空）。
-   * @param {string} leaf - 叶子名（可含 `as` 别名）。
-   * @param {number} line - 行号。
-   * @returns {void}
-   */
-  const push = (prefix, leaf, line) => {
-    // 分组 use 内可混写 `function f` / `const C`，修饰词不是名字的一部分
-    const trimmed = leaf.trim().replace(/^(?:function|const)\s+/i, '')
-    const m = /^(?<name>[\\\w]+)\s*(?:as\s+(?<alias>\w+))?$/.exec(trimmed)
-    if (!m) return
-    const original = m.groups.name.replace(/^\\+/, '')
-    if (!original) return
-    const specifier = (prefix ? `${prefix}.` : '') + original.replace(/\\/g, '.')
-    pushEntry(specifier, original.split('\\').pop(), m.groups.alias, line)
-  }
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim()
     if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('#')) continue
@@ -762,10 +808,14 @@ function extractPhpImports(lines) {
     const rawPath = um.groups.path.replace(/^\\+/, '')
     if (um.groups.group) {
       const prefix = rawPath.replace(/\\+$/, '').replace(/\\/g, '.')
-      for (const leaf of um.groups.group.replace(/^\\?\{|\}$/g, '').split(',')) push(prefix, leaf, i + 1)
+      for (const leaf of um.groups.group.replace(/^\\?\{|\}$/g, '').split(',')) {
+        const record = phpUseLeafRecord(prefix, leaf, i + 1)
+        if (record) result.push(record)
+      }
     } else {
       const dotted = rawPath.replace(/\\/g, '.')
-      pushEntry(dotted, dotted.split('.').pop(), um.groups.alias, i + 1)
+      const record = phpImportRecord(dotted, dotted.split('.').pop(), um.groups.alias, i + 1)
+      if (record) result.push(record)
     }
   }
   return result
@@ -1630,6 +1680,49 @@ const PERL_PRAGMAS = new Set([
  * @param {string[]} lines - 代码行。
  * @returns {ImportInfo[]} 引用记录。
  */
+/**
+ * 解析 `use parent`/`use base` 参数里的父类名（引号列表与 qw// 两种形态）。
+ * @param {string} text - 参数原文（正则第 1 组）。
+ * @returns {Set<string>} 父类名集合。
+ */
+function perlParentBaseNames(text) {
+  const names = new Set()
+  for (const m of text.matchAll(/['"]([A-Za-z_]\w*(?:::\w+)*)['"]/g)) names.add(m[1])
+  const qw = /\bqw\s*[({[]([^)}\]]*)[)}\]]/.exec(text)
+  if (qw) {
+    for (const token of qw[1].split(/\s+/)) {
+      if (/^[A-Za-z_]\w*(?:::\w+)*$/.test(token)) names.add(token)
+    }
+  }
+  return names
+}
+
+/**
+ * Perl 普通行：相对 require（`. 前缀或含 /`）记 require，
+ * `use/require Module` 记 import（跳过版本号与 pragma），其余返回 null。
+ * @param {string} line - 屏蔽后的代码行。
+ * @param {string} codeLine - 原始代码行（未屏蔽，用于取字符串字面量）。
+ * @param {number} lineNo - 行号（1-based）。
+ * @returns {ImportInfo|null} 引用记录；不匹配时 null。
+ */
+function perlModuleRecord(line, codeLine, lineNo) {
+  const relRequire = /^require\s+(['"])(.+?)\1/.exec(codeLine)
+  if (relRequire && (relRequire[2].startsWith('.') || relRequire[2].includes('/'))) {
+    return { specifier: relRequire[2], line: lineNo, kind: 'require', relative: true, imported: [] }
+  }
+  const moduleRef = /^(?:use|require)\s+([A-Za-z_]\w*(?:::\w+)*)/.exec(line)
+  if (!moduleRef) return null
+  const name = moduleRef[1]
+  if (/^v\d/i.test(name) || PERL_PRAGMAS.has(name)) return null
+  return { specifier: name, line: lineNo, kind: 'import', relative: false, imported: [] }
+}
+
+/**
+ * 提取 Perl 的 use/require：`use parent|base` 的父类列表、相对 require
+ * 与模块名引用（版本号与 pragma 跳过）。
+ * @param {string[]} lines - 代码行。
+ * @returns {ImportInfo[]} 引用记录。
+ */
 function extractPerlImports(lines) {
   const result = []
   const { code, masked } = perlScan(lines)
@@ -1640,29 +1733,13 @@ function extractPerlImports(lines) {
     if (parentUse) {
       const args = /^(?:use|require)\s+(?:parent|base)\b(.*)$/.exec(code[i].trim())
       const text = args ? args[1] : ''
-      const names = new Set()
-      for (const m of text.matchAll(/['"]([A-Za-z_]\w*(?:::\w+)*)['"]/g)) names.add(m[1])
-      const qw = /\bqw\s*[({[]([^)}\]]*)[)}\]]/.exec(text)
-      if (qw) {
-        for (const token of qw[1].split(/\s+/)) {
-          if (/^[A-Za-z_]\w*(?:::\w+)*$/.test(token)) names.add(token)
-        }
-      }
-      for (const name of names) {
+      for (const name of perlParentBaseNames(text)) {
         result.push({ specifier: name, line: i + 1, kind: 'import', relative: false, imported: [] })
       }
       continue
     }
-    const relRequire = /^require\s+(['"])(.+?)\1/.exec(code[i].trim())
-    if (relRequire && (relRequire[2].startsWith('.') || relRequire[2].includes('/'))) {
-      result.push({ specifier: relRequire[2], line: i + 1, kind: 'require', relative: true, imported: [] })
-      continue
-    }
-    const moduleRef = /^(?:use|require)\s+([A-Za-z_]\w*(?:::\w+)*)/.exec(line)
-    if (!moduleRef) continue
-    const name = moduleRef[1]
-    if (/^v\d/i.test(name) || PERL_PRAGMAS.has(name)) continue
-    result.push({ specifier: name, line: i + 1, kind: 'import', relative: false, imported: [] })
+    const record = perlModuleRecord(line, code[i].trim(), i + 1)
+    if (record) result.push(record)
   }
   return result
 }
