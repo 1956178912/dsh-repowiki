@@ -177,6 +177,37 @@ function isJsConfigName(name) {
 }
 
 /**
+ * 判断文件名是否为构建/包管理清单（构建系统与语言生态）。
+ * @param {string} name - 文件基名。
+ * @returns {boolean} 是则为 true。
+ */
+function isBuildSystemManifest(name) {
+  return name === 'CMakeLists.txt' || name === 'go.mod'
+    || name === 'pubspec.yaml' || name === 'composer.json' || name === 'mix.exs'
+    || name === 'gleam.toml' || name === 'build.zig.zon' || name === 'dune-project'
+    || name === 'Cargo.toml'
+}
+
+/**
+ * 判断文件名是否为 Apple 生态清单（CocoaPods / Carthage）。
+ * @param {string} name - 文件基名。
+ * @returns {boolean} 是则为 true。
+ */
+function isAppleManifest(name) {
+  return name === 'Podfile' || name === 'Cartfile' || name === 'Cartfile.private'
+    || name.endsWith('.podspec') || name.endsWith('.podspec.json')
+}
+
+/**
+ * 判断文件名是否为 Haskell/OCaml/Erlang 生态清单后缀。
+ * @param {string} name - 文件基名。
+ * @returns {boolean} 是则为 true。
+ */
+function isEcosystemManifestSuffix(name) {
+  return name.endsWith('.nimble') || name.endsWith('.opam') || name.endsWith('.cabal')
+}
+
+/**
  * 判断文件是否参与依赖解析/技术栈识别（含嵌套 CMake、Go module 与
  * composer 清单）。
  * @param {string} rel - 文件相对路径。
@@ -184,12 +215,8 @@ function isJsConfigName(name) {
  * @returns {boolean} 是则为 true。
  */
 function isConfigManifest(rel, name) {
-  return isJsConfigName(name) || name === 'CMakeLists.txt' || name === 'go.mod'
-    || name === 'pubspec.yaml' || name === 'composer.json' || name === 'mix.exs'
-    || name === 'gleam.toml' || name === 'build.zig.zon' || name === 'dune-project'
-    || name.endsWith('.nimble') || name.endsWith('.opam') || name.endsWith('.cabal')
-    || name === 'Cargo.toml' || name === 'Podfile' || name === 'Cartfile' || name === 'Cartfile.private'
-    || name.endsWith('.podspec') || name.endsWith('.podspec.json')
+  return isJsConfigName(name) || isBuildSystemManifest(name)
+    || isAppleManifest(name) || isEcosystemManifestSuffix(name)
 }
 
 /**
@@ -1839,6 +1866,83 @@ function resolveWorkspaceSpecifier(specifier, packages, indexed) {
 }
 
 /**
+ * 归一一个候选导入根；绝对路径与包含 `..` 的值返回 null（避免把导入根
+ * 指到仓库外）。
+ * @param {string} raw - 原始值。
+ * @returns {string|null} 归一后的根；非法值为 null。
+ */
+function cleanPyprojectRoot(raw) {
+  const cleaned = String(raw).trim()
+    .replace(/^\.\//, '')
+    .replace(/\/+$/, '')
+  if (!cleaned || cleaned.startsWith('/') || cleaned.split('/').includes('..')) return null
+  return cleaned
+}
+
+/**
+ * 提取 `package-dir` 的两种形式：setuptools 的 `{"" = "backend"}`（只取
+ * `key = "value"` 的值，空键会让朴素引号配对错位）与 PDM 的字符串形式。
+ * @param {string} text - pyproject.toml 文本。
+ * @returns {string[]} 候选导入根。
+ */
+function pyprojectPackageDirRoots(text) {
+  const out = []
+  for (const m of text.matchAll(/package-dir\s*=\s*\{([^}]*)\}/g)) {
+    for (const s of m[1].matchAll(/=\s*["']([^"']+)["']/g)) out.push(s[1])
+  }
+  for (const m of text.matchAll(/package-dir\s*=\s*["']([^"']+)["']/g)) out.push(m[1])
+  return out
+}
+
+/**
+ * 提取 `[tool.setuptools.packages.find] where = ["src", "libs"]` 的目录。
+ * @param {string} text - pyproject.toml 文本。
+ * @returns {string[]} 候选导入根。
+ */
+function pyprojectWhereRoots(text) {
+  const out = []
+  for (const m of text.matchAll(/where\s*=\s*\[([^\]]*)\]/g)) {
+    for (const s of m[1].matchAll(/["']([^"']+)["']/g)) out.push(s[1])
+  }
+  return out
+}
+
+/**
+ * 提取 `[tool.poetry]` 段内 `packages = [{ include = "pkg", from = "python" }]`
+ * 的 from 目录。
+ * @param {string} text - pyproject.toml 文本。
+ * @returns {string[]} 候选导入根。
+ */
+function pyprojectPoetryFromRoots(text) {
+  const out = []
+  const poetry = /\[tool\.poetry\][\s\S]*?(?=\n\[|$)/.exec(text)?.[0]
+  if (poetry) {
+    for (const m of poetry.matchAll(/\bfrom\s*=\s*["']([^"']+)["']/g)) out.push(m[1])
+  }
+  return out
+}
+
+/**
+ * 提取 Hatch 段内 `packages = ["src/foo"]` 的父目录（packages 列的是包目录，
+ * 导入根是其父目录；单段值等于项目根，忽略）。
+ * @param {string} text - pyproject.toml 文本。
+ * @returns {string[]} 候选导入根。
+ */
+function pyprojectHatchRoots(text) {
+  const out = []
+  // Hatch：packages 列的是包目录，导入根是其父目录；单段值等于项目根，忽略
+  for (const m of text.matchAll(/\[tool\.hatch\.build(?:\.targets\.(?:wheel|sdist))?\][\s\S]*?(?=\n\[|$)/g)) {
+    const packages = /\bpackages\s*=\s*\[([^\]]*)\]/.exec(m[0])
+    if (!packages) continue
+    for (const s of packages[1].matchAll(/["']([^"']+)["']/g)) {
+      const parts = s[1].replace(/^\.\//, '').replace(/\/+$/, '').split('/').filter(Boolean)
+      if (parts.length > 1) out.push(parts.slice(0, -1).join('/'))
+    }
+  }
+  return out
+}
+
+/**
  * 从 pyproject.toml 提取自定义源码根（setuptools / PDM / poetry / Hatch）。
  * 只做行级正则提取，不引入 TOML 解析器：
  * - `[tool.setuptools] package-dir = {"" = "backend"}` 的值；
@@ -1860,33 +1964,13 @@ function pyprojectRoots(text) {
    * @returns {void}
    */
   const add = (raw) => {
-    const cleaned = String(raw).trim()
-      .replace(/^\.\//, '')
-      .replace(/\/+$/, '')
-    if (!cleaned || cleaned.startsWith('/') || cleaned.split('/').includes('..')) return
-    roots.add(cleaned)
+    const cleaned = cleanPyprojectRoot(raw)
+    if (cleaned !== null) roots.add(cleaned)
   }
-  for (const m of text.matchAll(/package-dir\s*=\s*\{([^}]*)\}/g)) {
-    // 只取 `key = "value"` 的值：空键 `"" = "src"` 会让朴素引号配对错位
-    for (const s of m[1].matchAll(/=\s*["']([^"']+)["']/g)) add(s[1])
-  }
-  for (const m of text.matchAll(/package-dir\s*=\s*["']([^"']+)["']/g)) add(m[1])
-  for (const m of text.matchAll(/where\s*=\s*\[([^\]]*)\]/g)) {
-    for (const s of m[1].matchAll(/["']([^"']+)["']/g)) add(s[1])
-  }
-  const poetry = /\[tool\.poetry\][\s\S]*?(?=\n\[|$)/.exec(text)?.[0]
-  if (poetry) {
-    for (const m of poetry.matchAll(/\bfrom\s*=\s*["']([^"']+)["']/g)) add(m[1])
-  }
-  // Hatch：packages 列的是包目录，导入根是其父目录；单段值等于项目根，忽略
-  for (const m of text.matchAll(/\[tool\.hatch\.build(?:\.targets\.(?:wheel|sdist))?\][\s\S]*?(?=\n\[|$)/g)) {
-    const packages = /\bpackages\s*=\s*\[([^\]]*)\]/.exec(m[0])
-    if (!packages) continue
-    for (const s of packages[1].matchAll(/["']([^"']+)["']/g)) {
-      const parts = s[1].replace(/^\.\//, '').replace(/\/+$/, '').split('/').filter(Boolean)
-      if (parts.length > 1) add(parts.slice(0, -1).join('/'))
-    }
-  }
+  for (const raw of pyprojectPackageDirRoots(text)) add(raw)
+  for (const raw of pyprojectWhereRoots(text)) add(raw)
+  for (const raw of pyprojectPoetryFromRoots(text)) add(raw)
+  for (const raw of pyprojectHatchRoots(text)) add(raw)
   return [...roots]
 }
 
