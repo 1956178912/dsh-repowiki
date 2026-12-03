@@ -5,6 +5,34 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.360.0] - 2026-12-03
+
+### Changed
+
+- **Language-parser edge batches: C++, Julia, Lua, Python, Scala (test-only)**:
+  `symbols.js` branch coverage 92.16% → 92.93% (98.22% lines, 99.44%
+  functions) with five focused suites and no product-code changes —
+  `test/symbols-cpp-edges.test.js` (5 tests) drives `cppTerminator`'s
+  state machine (a string containing `{` in a member-initializer list, a
+  trailing `//` comment with the body on the next line, `;`-terminated
+  prototypes ending on the declaration line, out-of-line qualified
+  constructors `Outer::Outer()` attributing to the class, bare non-ctor
+  calls never registering, and the 60-line terminator window refusing an
+  oversized signature), `test/symbols-julia-edges.test.js` covers the
+  dotted short-function form (`Base.show(io, x) = …` → method with
+  `parent` and not exported), `test/symbols-lua-edges.test.js` covers the
+  undotted assignment-function form (`handler = function … end` →
+  function, `local … = function` not exported),
+  `test/symbols-python-edges.test.js` covers multi-line `__all__`
+  continuation joining with the 20-line cap semantics (in-window names
+  collected, out-of-window not), and `test/symbols-scala-edges.test.js`
+  covers multi-line declaration headers containing escaped strings,
+  in-string braces and trailing `//` comments without misjudging the
+  terminator. The full suite grows 1140 → 1151 and repo-wide branch
+  coverage 88.54% → 88.78% (lines 98.54%, functions 96.97%); lint, both
+  typecheck configs, the secret scan, `verify:arch`, `verify:wiki` and
+  `verify:bench` stay green.
+
 ## [0.359.0] - 2026-12-03
 
 ### Changed
