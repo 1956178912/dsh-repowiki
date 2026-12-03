@@ -419,48 +419,126 @@ function assembleCardsResult({
  * @param {object} value - execute 的结果。
  * @returns {Array<{type:string, text:string}>} 文本片段。
  */
-function renderCardsResult(value) {
-  if (!value.indexed) {
-    return [{ type: 'text', text: value.hint }]
-  }
-  const lines = value.matches.map(f =>
+/**
+ * 匹配文件行（前 8 个符号，超出标省略号）。
+ * @param {Array<{path:string, symbols:Array<{name:string, kind:string, line:number, parent?:string}>}>} matches
+ *   匹配结果。
+ * @returns {string[]} 文件行。
+ */
+function cardMatchLines(matches) {
+  return matches.map(f =>
     `${f.path} — ${f.symbols.length} symbol(s): ${f.symbols.slice(0, 8).map(s => `${s.name} (${s.kind}:${s.line}${s.parent ? `, in ${s.parent}` : ''})`).join(', ')}${f.symbols.length > 8 ? ', …' : ''}`)
-  const knowledgeLines = Array.isArray(value.knowledge) && value.knowledge.length > 0
-    ? value.knowledge.map(k => `[${k.type}] ${k.title} — ${k.path || '(no path)'} (score ${k.score})\n  ${k.snippet}`)
+}
+
+/**
+ * 知识命中文本行（type/title/path/score/摘要）。
+ * @param {Array<{type:string, title:string, path?:string, score:number, snippet:string}>|undefined} knowledge
+ *   知识命中。
+ * @returns {string[]} 知识行（无命中为空）。
+ */
+function cardKnowledgeLines(knowledge) {
+  return Array.isArray(knowledge) && knowledge.length > 0
+    ? knowledge.map(k => `[${k.type}] ${k.title} — ${k.path || '(no path)'} (score ${k.score})\n  ${k.snippet}`)
     : []
-  const fileRange = value.matches.length > 0
-    ? `${value.offset + 1}–${value.offset + value.matches.length}`
+}
+
+/**
+ * 分页范围文本（"offset+1–offset+count"，无结果为 'none'）。
+ * @param {number} offset - 当前偏移。
+ * @param {number} count - 本页条目数。
+ * @returns {string} 范围文本。
+ */
+function cardResultRange(offset, count) {
+  return count > 0
+    ? `${offset + 1}–${offset + count}`
     : 'none'
-  const knowledgeRange = Array.isArray(value.knowledge) && value.knowledge.length > 0
-    ? `${value.offset + 1}–${value.offset + value.knowledge.length}`
-    : 'none'
-  const tail = value.truncated || value.offset > 0
-    ? `\n… ${value.total} matching file(s) total, showing ${fileRange}`
+}
+
+/**
+ * "还有更多"尾部提示（截断或非首页时显示总数与范围）。
+ * @param {boolean} truncated - 是否截断。
+ * @param {number} offset - 当前偏移。
+ * @param {number} total - 总数。
+ * @param {string} range - 分页范围文本。
+ * @param {string} label - 条目量词（"matching file(s)" / "knowledge hit(s)"）。
+ * @returns {string} 尾部文本（无则为空串）。
+ */
+function cardResultTail(truncated, offset, total, range, label) {
+  return truncated || offset > 0
+    ? `\n… ${total} ${label} total, showing ${range}`
     : ''
-  const knowledgeTail = value.knowledgeTruncated || value.offset > 0
-    ? `\n… ${value.knowledgeTotal} knowledge hit(s) total, showing ${knowledgeRange}`
+}
+
+/**
+ * 采信记忆行。
+ * @param {Array<{title:string, path?:string}>|undefined} memories - 记忆条目。
+ * @returns {string} 记忆行（无则为空串）。
+ */
+function cardMemoryLine(memories) {
+  return Array.isArray(memories) && memories.length > 0
+    ? `\nMemory: ${memories.map(m => `${m.title}${m.path ? ` (${m.path})` : ''}`).join('; ')}`
     : ''
-  const memoryLine = Array.isArray(value.memories) && value.memories.length > 0
-    ? `\nMemory: ${value.memories.map(m => `${m.title}${m.path ? ` (${m.path})` : ''}`).join('; ')}`
+}
+
+/**
+ * 符号引用行（前 10 条）。
+ * @param {Array<{symbol:string, path:string, referencedBy:Array}>|undefined} references - 引用条目。
+ * @param {boolean} truncated - 是否有更多被省略。
+ * @returns {string} 引用块（无则为空串）。
+ */
+function cardReferenceLines(references, truncated) {
+  return Array.isArray(references) && references.length > 0
+    ? `\nReferences:\n${references.slice(0, 10).map(r => `- ${r.symbol} in ${r.path} ← ${r.referencedBy.map(formatReferenceSite).join(', ')}`).join('\n')}${truncated ? '\n… more reference entries omitted' : ''}`
     : ''
-  const hybridLine = value.hybrid ? '\nRanking: hybrid BM25' : ''
-  const localeLine = value.localeSource === 'fallback'
-    ? `\nLocale: ${value.locale} (requested ${value.localeRequested} has no assets)`
+}
+
+/**
+ * Wiki 引用行（前 10 条）。
+ * @param {Array<{path:string, title:string, sections:string[]}>|undefined} wikiReferences - Wiki 引用。
+ * @param {boolean} truncated - 是否有更多被省略。
+ * @returns {string} Wiki 引用块（无则为空串）。
+ */
+function cardWikiLines(wikiReferences, truncated) {
+  return Array.isArray(wikiReferences) && wikiReferences.length > 0
+    ? `\nWiki citations:\n${wikiReferences.slice(0, 10).map(r => `- ${r.path} ← ${r.title}${r.sections.length > 0 ? ` (${r.sections.join(' / ')})` : ''}`).join('\n')}${truncated ? '\n… more wiki citations omitted' : ''}`
     : ''
-  const referenceLines = Array.isArray(value.references) && value.references.length > 0
-    ? `\nReferences:\n${value.references.slice(0, 10).map(r => `- ${r.symbol} in ${r.path} ← ${r.referencedBy.map(formatReferenceSite).join(', ')}`).join('\n')}${value.referencesTruncated ? '\n… more reference entries omitted' : ''}`
+}
+
+/**
+ * 导入方行（依赖边表格式化）。
+ * @param {Array|undefined} imports - 导入条目。
+ * @param {boolean} truncated - 是否有更多被省略。
+ * @returns {string} 导入块（无则为空串）。
+ */
+function cardImportLines(imports, truncated) {
+  return Array.isArray(imports) && imports.length > 0
+    ? `\nImports:\n${formatEdgeEntries(imports, '→', '⇢')}${truncated ? '\n… more import entries omitted' : ''}`
     : ''
-  const wikiLines = Array.isArray(value.wikiReferences) && value.wikiReferences.length > 0
-    ? `\nWiki citations:\n${value.wikiReferences.slice(0, 10).map(r => `- ${r.path} ← ${r.title}${r.sections.length > 0 ? ` (${r.sections.join(' / ')})` : ''}`).join('\n')}${value.wikiReferencesTruncated ? '\n… more wiki citations omitted' : ''}`
+}
+
+/**
+ * 依赖方行（反向依赖边表格式化）。
+ * @param {Array|undefined} dependents - 依赖方条目。
+ * @param {boolean} truncated - 是否有更多被省略。
+ * @returns {string} 依赖方块（无则为空串）。
+ */
+function cardDependentLines(dependents, truncated) {
+  return Array.isArray(dependents) && dependents.length > 0
+    ? `\nDependents:\n${formatEdgeEntries(dependents, '←', '⇠')}${truncated ? '\n… more dependent entries omitted' : ''}`
     : ''
-  const importLines = Array.isArray(value.imports) && value.imports.length > 0
-    ? `\nImports:\n${formatEdgeEntries(value.imports, '→', '⇢')}${value.importsTruncated ? '\n… more import entries omitted' : ''}`
-    : ''
-  const dependentLines = Array.isArray(value.dependents) && value.dependents.length > 0
-    ? `\nDependents:\n${formatEdgeEntries(value.dependents, '←', '⇠')}${value.dependentsTruncated ? '\n… more dependent entries omitted' : ''}`
-    : ''
-  const callGraphLines = Array.isArray(value.callGraph) && value.callGraph.length > 0
-    ? `\nCall graph:\n${value.callGraph.slice(0, 10).map((entry) => {
+}
+
+/**
+ * 调用图行（前 10 条，每条前 5 个入边/出边，超过上限的匹配符号计数标记）。
+ * @param {Array<{symbol:string, path:string, calledBy:Array, calls:Array}>|undefined} callGraph
+ *   调用图条目。
+ * @param {boolean} truncated - 是否有更多被省略。
+ * @param {number} skipped - 未展开的匹配符号数。
+ * @returns {string} 调用图块（无则为空串）。
+ */
+function cardCallGraphLines(callGraph, truncated, skipped) {
+  return Array.isArray(callGraph) && callGraph.length > 0
+    ? `\nCall graph:\n${callGraph.slice(0, 10).map((entry) => {
       const incoming = entry.calledBy.length > 0
         ? ` ← ${entry.calledBy.slice(0, 5).map(site => `${site.symbol || 'module'}:${site.path}:L${site.line}`).join(', ')}`
         : ''
@@ -468,18 +546,53 @@ function renderCardsResult(value) {
         ? ` → ${entry.calls.slice(0, 5).map(site => `${site.symbol} (${site.path}:L${site.line})`).join(', ')}`
         : ''
       return `- ${entry.symbol} in ${entry.path}${incoming}${outgoing}`
-    }).join('\n')}${value.callGraphTruncated ? '\n… more call entries omitted' : ''}${value.callGraphSkipped > 0 ? `\n… ${value.callGraphSkipped} matched symbol(s) not expanded (cap 5)` : ''}`
+    }).join('\n')}${truncated ? '\n… more call entries omitted' : ''}${skipped > 0 ? `\n… ${skipped} matched symbol(s) not expanded (cap 5)` : ''}`
     : ''
-  const usageLines = Array.isArray(value.symbolUsages) && value.symbolUsages.length > 0
-    ? `\nUsages:\n${value.symbolUsages.map((entry) => {
+}
+
+/**
+ * 使用点行（每符号前 5 个站点，不可读文件单列，超上限的符号计数标记）。
+ * @param {Array<{symbol:string, path:string, usages:Array, filesScanned:number,
+ *   importers:Array, truncated:boolean, unreadable:Array}>|undefined} symbolUsages
+ *   使用点条目。
+ * @param {boolean} truncated - 是否有更多被省略。
+ * @param {number} skipped - 未扫描的匹配符号数。
+ * @returns {string} 使用点块（无则为空串）。
+ */
+function cardUsageLines(symbolUsages, truncated, skipped) {
+  return Array.isArray(symbolUsages) && symbolUsages.length > 0
+    ? `\nUsages:\n${symbolUsages.map((entry) => {
       const head = `- ${entry.symbol} in ${entry.path} — ${entry.usages.length} site(s) in ${entry.filesScanned} file(s)${entry.importers.length === 0 ? ' (no named importer)' : ''}${entry.truncated ? ' [truncated]' : ''}`
       const sites = entry.usages.slice(0, 5).map(site => `  ${site.path}:L${site.line}: ${site.text}`)
       const unreadable = entry.unreadable.length > 0
         ? [`  unreadable: ${entry.unreadable.join(', ')} (usage unknown, not absent)`]
         : []
       return [head, ...sites, ...unreadable].join('\n')
-    }).join('\n')}${value.symbolUsagesTruncated ? '\n… more usage sites or importer files omitted' : ''}${value.symbolUsagesSkipped > 0 ? `\n… ${value.symbolUsagesSkipped} matched symbol(s) not scanned (cap 5)` : ''}`
+    }).join('\n')}${truncated ? '\n… more usage sites or importer files omitted' : ''}${skipped > 0 ? `\n… ${skipped} matched symbol(s) not scanned (cap 5)` : ''}`
     : ''
+}
+
+function renderCardsResult(value) {
+  if (!value.indexed) {
+    return [{ type: 'text', text: value.hint }]
+  }
+  const lines = cardMatchLines(value.matches)
+  const knowledgeLines = cardKnowledgeLines(value.knowledge)
+  const fileRange = cardResultRange(value.offset, value.matches.length)
+  const knowledgeRange = cardResultRange(value.offset, knowledgeLines.length)
+  const tail = cardResultTail(value.truncated, value.offset, value.total, fileRange, 'matching file(s)')
+  const knowledgeTail = cardResultTail(value.knowledgeTruncated, value.offset, value.knowledgeTotal, knowledgeRange, 'knowledge hit(s)')
+  const memoryLine = cardMemoryLine(value.memories)
+  const hybridLine = value.hybrid ? '\nRanking: hybrid BM25' : ''
+  const localeLine = value.localeSource === 'fallback'
+    ? `\nLocale: ${value.locale} (requested ${value.localeRequested} has no assets)`
+    : ''
+  const referenceLines = cardReferenceLines(value.references, value.referencesTruncated)
+  const wikiLines = cardWikiLines(value.wikiReferences, value.wikiReferencesTruncated)
+  const importLines = cardImportLines(value.imports, value.importsTruncated)
+  const dependentLines = cardDependentLines(value.dependents, value.dependentsTruncated)
+  const usageLines = cardUsageLines(value.symbolUsages, value.symbolUsagesTruncated, value.symbolUsagesSkipped)
+  const callGraphLines = cardCallGraphLines(value.callGraph, value.callGraphTruncated, value.callGraphSkipped)
   return [{ type: 'text', text: [...lines, ...knowledgeLines].join('\n') + tail + knowledgeTail + memoryLine + hybridLine + localeLine + referenceLines + wikiLines + importLines + dependentLines + usageLines + callGraphLines + (value.hint ? `\n${value.hint}` : '') }]
 }
 
