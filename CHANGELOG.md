@@ -5,6 +5,37 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.373.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for hybrid search, call insights and import
+  provenance (test-only)**: three new test files (18 tests, no product-code
+  changes). `test/hybrid-search-edges.test.js` (3 tests) lifts
+  `hybrid-search.js` branches 80.95% → 85.39% with the null-index and
+  document-array guards, `kind` + `parent` summary composition, line-less
+  symbols in ranking, and the path-localeCompare tie-break when two files tie
+  on the same best symbol score. `test/call-insights-edges.test.js`
+  (6 tests) lifts `call-insights.js` branches 81.73% → 85.71% with non-array
+  and malformed call rows, explicit insight limit overrides (valid values
+  apply, 0/-1 fall back to defaults), a self-recursive node that also sits in
+  a two-member cycle (the BFS self-loop skip), same-size cycle groups and
+  same-caller-count hubs falling back to path-then-symbol ordering, multiple
+  recursive functions in one file, and `callCyclesContaining` with non-array
+  or malformed targets plus an explicit limit.
+  `test/import-provenance-edges.test.js` (9 tests) lifts
+  `import-provenance.js` branches 83.52% → 97.66% with path-segment edges
+  (src/lib second level, `.pyi` suffix stripping, empty first segment), the
+  language guard (ruby skipped) and malformed imports/edges, relative/dot/star
+  imports staying internal, JS accepting only the `node:` prefix, side-effect
+  imports binding the module object, star imports binding no name, malformed
+  aliases, dotted module bases resolving via the imported top segment, a
+  10-deep inheritance chain past the 8-level backtracking cap, cyclic local
+  inheritance, and `inheritanceByFile` guards. Repo-wide coverage rises
+  branches 90.84% → 90.96% (lines 99.35% / functions 97.52%); the full suite
+  grows 1292 → 1310 and lint, both typecheck configs, the secret scan,
+  `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+
 ## [0.372.0] - 2026-12-04
 
 ### Changed
