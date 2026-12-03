@@ -32,6 +32,64 @@ test('JS：@import(...) 不是动态 import——Zig/CSS 式前缀不登记引�
   assert.deepEqual(refs.map(r => r.specifier), ['./real-dynamic'])
 })
 
+test('JS：require/import 位于注释内不登记（行注释、同行与跨行块注释）', () => {
+  // 注释里的 require/import 是文档文本不是依赖；跨行块注释需要
+  // 按行推进的遮蔽状态（块注释开合可能不在同一行）
+  const code = [
+    "// see require('./doc-only') for history",
+    "/* block: require('./also-doc') */ const a = 1;",
+    "/*",
+    "multi-line require('./in-block')",
+    "*/",
+    "require('./real-require');",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  assert.deepEqual(refs.map(r => r.specifier), ['./real-require'])
+})
+
+test('JS：export class/function 头不参与多行语句拼接，体内 require 只按真实行号登记一次', () => {
+  // 多行拼接本意只覆盖 import/export-from 的静态头；`/^\s*(?:import|export)\b/`
+  // 过宽会把 export class/function 的函数体拼进来，体内 require 被重复登记
+  // （一次归属头部行号、一次归属真实行号）
+  const code = [
+    'export class Foo {',
+    '  bar() {',
+    "    return require('./in-method')",
+    '  }',
+    '}',
+    "import { a } from './real';",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  assert.deepEqual(refs.map(r => ({ s: r.specifier, l: r.line })), [
+    { s: './in-method', l: 3 },
+    { s: './real', l: 6 },
+  ])
+})
+
+test('JS：require/import 位于跨行模板字面量内不登记', () => {
+  // 反引号字符串跨行时，续行整体仍是字符串内容；遮蔽状态需延续到闭合反引号
+  const code = [
+    "const t = `head",
+    "require('./in-template')",
+    "tail`;",
+    "require('./real-require');",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  assert.deepEqual(refs.map(r => r.specifier), ['./real-require'])
+})
+
+test('JS：注释与字符串穿插时遮蔽状态不互相污染', () => {
+  // `/* ' */` 里的引号是注释文本，不得开启字符串状态吞掉注释结束符；
+  // `//` 出现在字符串内（如 URL）也不得开启行注释
+  const code = [
+    "const a = /* ' */ 1;",
+    "const url = 'http://example.com/x';",
+    "require('./after-string');",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  assert.deepEqual(refs.map(r => r.specifier), ['./after-string'])
+})
+
 test('JS：各类 import 形态均可提取', () => {
   const code = [
     "import react from 'react';",

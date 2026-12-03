@@ -5,6 +5,38 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.371.0] - 2026-12-04
+
+### Fixed
+
+- **Comment-aware and cross-line masking for require/import extraction**:
+  `jsRequireRecords` in `deps.js` only masked single-line string literals, so
+  `require(...)`/`import(...)` inside `//` line comments, same-line or
+  multi-line `/* … */` block comments, and multi-line template-literal
+  continuation lines were still recorded as real imports (JSDoc references
+  like `@param {import('./deps.js').ImportInfo}` produced 20 false import
+  records and 14 duplicate edge instances in this repo's own index). The
+  masking is now one character-level state machine (`maskJsCodeSpans`)
+  carrying `{quote, inBlock}` state across lines, and `extractJsImports`
+  pre-scans the file so statement skipping cannot desynchronize the state.
+  Also fixed an over-eager multi-line statement joiner: the head regex
+  `/^\s*(?:import|export)\b/` plus a trailing `{` also matched
+  `export class X {` / `export function f() {`, folding function bodies into
+  "statement text" so a `require(...)` inside them was recorded twice with
+  the line number misattributed to the declaration head; only named
+  import/export heads (`import {` / `import x, {` / `import type {` /
+  `export {` / `export type {`) are joined now. `INDEX_PARSER_VERSION` bumps
+  60 → 61. Regression coverage in `test/deps.test.js` (3 new tests). The
+  architecture gate initially failed because the new state machine reached
+  function complexity 15 (baseline 14); rather than regenerating the
+  baseline, the dispatch was simplified (a `Set` lookup replaces chained
+  comparisons, comment prefix detection uses nested `if`), keeping max
+  complexity at 14 with zero high-complexity functions. Repo imports
+  885 → 865 and edges 479 → 465 with no unique edge lost; the full suite
+  grows 1263 → 1267 and repo-wide coverage stays at lines 99.34% /
+  branches 90.46% / functions 97.41%; lint, both typecheck configs, the
+  secret scan, `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+
 ## [0.370.0] - 2026-12-04
 
 ### Fixed

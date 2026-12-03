@@ -162,8 +162,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v60：JS/TS 的 require 与动态 import 提取改为字符串字面量感知——
  *       关键字位于字符串内部（文档示例、测试 fixture 里的示例代码）时
  *       不再登记真实引用，`@import("x.zig")` 也不再被 import( 正则误捕；
- *       unresolved 导入只保留真实引用。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 60
+ *       unresolved 导入只保留真实引用。旧缓存需重提取。
+ *  v61：JS/TS 提取改为字符串+注释双遮蔽状态机（跨行模板字面量与
+ *       行/块注释内的 require/import 不登记），多行语句拼接收紧到
+ *       具名导入/导出头——export class/function 头不再吞入函数体，
+ *       体内 require 不再重复登记且行号不再错挂声明头。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 61
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

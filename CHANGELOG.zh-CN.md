@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.371.0] - 2026-12-04
+
+- **修复注释与跨行模板字面量内的 require/import 误提取**：R16 的字符串
+  遮蔽只按单行处理，行注释、同行/跨行块注释、跨行模板字面量续行里的
+  `require(...)`/`import(...)` 仍被登记为真实导入（本仓 JSDoc 的
+  `@param {import('./deps.js').ImportInfo}` 一类写法产生了 20 条假导入与
+  14 条重复边）。现改为单一逐字符状态机（`{quote, inBlock}` 状态跨行
+  推进），extractJsImports 预扫描全文件使多行语句跳行不破坏状态。同时
+  修复多行语句拼接过度：头正则此前还命中 `export class X {`/
+  `export function f() {`，函数体被并入语句文本，体内 require 被重复登记
+  且行号错挂声明头；现在只拼接具名导入/导出头。INDEX_PARSER_VERSION
+  60 → 61。新增 3 个回归测试。架构门禁曾因新状态机复杂度 15（基线 14）
+  一度失败——未重生成基线掩盖，而是重构分派逻辑降回 14。全仓导入
+  885 → 865、边 479 → 465 且无唯一边丢失；全量测试 1263 → 1267，
+  覆盖率保持 lines 99.34% / branches 90.46% / functions 97.41%；
+  lint、双 typecheck、密钥扫描、`verify:arch`、`verify:wiki` 与
+  `verify:bench` 保持全绿。
+
 ## [0.370.0] - 2026-12-04
 
 - **修复 require/动态 import 的字符串字面量误提取**：deps.js 的

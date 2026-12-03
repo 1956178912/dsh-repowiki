@@ -103,9 +103,11 @@ function jsDefaultLocalName(clause) {
 }
 
 /**
- * 拼接格式化的多行具名导入/导出语句：只拼接以 `{` 结束的静态语句头，
- * 保留起始行号；避免把动态 import 或任意后续代码吞进来。100 行上限
- * 保证畸形文件也有界。
+ * 拼接格式化的多行具名导入/导出语句：只拼接静态语句头
+ * （`import {`、`import x, {`、`import type {`、`export {`、`export type {`），
+ * 保留起始行号；`export class/function/const` 等声明头不参与拼接——
+ * 否则函数体被并入语句文本，体内的 require/import 会重复登记且
+ * 行号错挂到声明头。100 行上限保证畸形文件也有界。
  * @param {string[]} lines - 代码行。
  * @param {number} i - 当前行下标。
  * @returns {{line:string, statementEnd:number}} 拼接后的语句文本与结束行下标。
@@ -113,7 +115,7 @@ function jsDefaultLocalName(clause) {
 function jsMultilineStatement(lines, i) {
   let line = lines[i]
   let statementEnd = i
-  if (/^\s*(?:import|export)\b/.test(line) && /\{\s*$/.test(line)) {
+  if (/^\s*(?:import\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?|export\s+(?:type\s+)?)\{\s*$/.test(line)) {
     const end = Math.min(lines.length, i + 100)
     for (let j = i + 1; j < end; j++) {
       line += `\n${lines[j]}`
@@ -177,45 +179,64 @@ function jsExportFromRecord(em, line, lineNo) {
   }
 }
 
+/** JS 字符串引号字符：单/双/反引号皆可开字符串（遮蔽状态机查表，避免链式比较膨胀分支）。 */
+const JS_QUOTE_CHARS = new Set(['"', "'", '`'])
+
 /**
- * 把一行 JS 代码里的字符串字面量内容替换为等长空白（引号字符保留，
- * 长度与原行逐字符 1:1 对齐）：转义序列按两个字符计。
+ * JS 代码遮蔽状态机：逐字符跟踪字符串字面量、`//` 行注释与
+ * `/* … *\/` 块注释，把这三类区间的内容替换为等长空白（定界符与
+ * 引号字符保留，长度与原始行逐字符 1:1 对齐；转义序列按两个字符计）。
+ * 跨行的未闭合状态（模板字面量、行尾续行的字符串、块注释）经 state
+ * 传入传出，续行也被遮蔽——文档示例与测试夹具里写的 require/import
+ * 位于字符串或注释内时不会出现在代码位上。局限：正则字面量与嵌套
+ * 模板插值不按 JS 语法解析（本提取器只做关键词定位，不做语法分析）。
  * @param {string} raw - 原始代码行。
- * @returns {string} 遮蔽后的行；字符串内部的代码文本（如夹具里写的
- *   `require('./x')`）不再出现在代码位上。
+ * @param {{quote:string|null, inBlock:boolean}} state - 行首状态（就地
+ *   推进到行尾，供下一行继续使用）。
+ * @returns {string} 遮蔽后的行。
  */
-function maskJsStringSpans(raw) {
+function maskJsCodeSpans(raw, state) {
   let masked = ''
-  let quote = null
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i]
-    if (quote) {
+    if (state.quote) {
       if (ch === '\\') { masked += '  '; i++; continue }
-      if (ch === quote) { quote = null; masked += ch; continue }
+      if (ch === state.quote) { state.quote = null; masked += ch; continue }
       masked += ' '
-    } else if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch
-      masked += ch
-    } else {
-      masked += ch
+      continue
     }
+    if (state.inBlock) {
+      if (ch === '*' && raw[i + 1] === '/') { state.inBlock = false; masked += '*/'; i++; continue }
+      masked += ' '
+      continue
+    }
+    if (ch === '/') {
+      const next = raw[i + 1]
+      if (next === '/') {
+        masked += raw.slice(i).replace(/[^\s]/g, ' ')
+        break
+      }
+      if (next === '*') { state.inBlock = true; masked += '/*'; i++; continue }
+    }
+    if (JS_QUOTE_CHARS.has(ch)) { state.quote = ch; masked += ch; continue }
+    masked += ch
   }
   return masked
 }
 
 /**
- * `require('mod')` 与动态 `import('mod')`：字符串字面量感知——
- * 关键字位置在遮蔽行上匹配（位于字符串内部的 require/import 不可见），
- * 说明符再从原始行的同偏移区间读取。动态 import 的词边界排除 `@`：
- * `@import("x.zig")` 是 Zig/CSS 语法，不是 JS 动态导入（`\b` 在 @ 与 i
- * 之间成立，必须显式排除）。
- * @param {string} line - 代码行文本。
+ * `require('mod')` 与动态 `import('mod')`：字符串/注释感知——
+ * 关键字位置在遮蔽行上匹配（位于字符串或注释内部的 require/import
+ * 不可见），说明符再从原始行的同偏移区间读取（遮蔽保留长度与引号
+ * 字符）。动态 import 的词边界排除 `@`：`@import("x.zig")` 是
+ * Zig/CSS 语法，不是 JS 动态导入（`\b` 在 @ 与 i 之间成立，必须显式排除）。
+ * @param {string} line - 原始代码行文本（多行语句的拼接形态）。
+ * @param {string} masked - 与 line 逐字符对齐的遮蔽文本。
  * @param {number} lineNo - 行号（1-based）。
  * @returns {ImportInfo[]} 引用记录。
  */
-function jsRequireRecords(line, lineNo) {
+function jsRequireRecords(line, masked, lineNo) {
   const records = []
-  const masked = maskJsStringSpans(line)
   for (const re of [/\brequire\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g, /(?<![@\w])import\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g]) {
     let m
     while ((m = re.exec(masked)) !== null) {
@@ -236,35 +257,48 @@ function jsRequireRecords(line, lineNo) {
 
 function extractJsImports(lines) {
   const result = []
+  // 预扫描：逐行推进字符串/注释遮蔽状态（模板字面量与块注释可跨行）。
+  // startedInLiteral 记录行首是否位于字符串或块注释内——此时行首锚定
+  // 的 import/export 语句不可信（注释里的示例代码不是真实导入）。
+  const maskedLines = []
+  const startedInLiteral = []
+  const state = { quote: null, inBlock: false }
+  for (const raw of lines) {
+    startedInLiteral.push(state.quote !== null || state.inBlock)
+    maskedLines.push(maskJsCodeSpans(raw, state))
+  }
   for (let i = 0; i < lines.length; i++) {
     const { line, statementEnd } = jsMultilineStatement(lines, i)
-    // import ... from 'mod' / import 'mod' / import type ... from 'mod'
-    const im = /^\s*import\s+(?:type\s+)?(?<clause>[^;]*?)\s*from\s*['"](?<mod>[^'"]+)['"]/.exec(line)
-    if (im) {
-      result.push(jsImportFromRecord(im, line, i + 1))
-      i = statementEnd
-      continue
+    const masked = maskedLines.slice(i, statementEnd + 1).join('\n')
+    if (!startedInLiteral[i]) {
+      // import ... from 'mod' / import 'mod' / import type ... from 'mod'
+      const im = /^\s*import\s+(?:type\s+)?(?<clause>[^;]*?)\s*from\s*['"](?<mod>[^'"]+)['"]/.exec(line)
+      if (im) {
+        result.push(jsImportFromRecord(im, line, i + 1))
+        i = statementEnd
+        continue
+      }
+      // 副作用 import：import 'mod'
+      const sm = /^\s*import\s*['"](?<mod>[^'"]+)['"]/.exec(line)
+      if (sm) {
+        result.push({
+          specifier: sm.groups.mod,
+          line: i + 1,
+          kind: 'import',
+          relative: isJsRelative(sm.groups.mod),
+          imported: [],
+        })
+        continue
+      }
+      // export { x } from 'mod' / export * from 'mod' / export * as ns from 'mod'
+      const em = /^\s*export\s+(?:(?:type\s+)?\{[^}]*\}|\*)\s*(?:as\s+[\w$]+\s*)?from\s*['"](?<mod>[^'"]+)['"]/.exec(line)
+      if (em) {
+        result.push(jsExportFromRecord(em, line, i + 1))
+        i = statementEnd
+        continue
+      }
     }
-    // 副作用 import：import 'mod'
-    const sm = /^\s*import\s*['"](?<mod>[^'"]+)['"]/.exec(line)
-    if (sm) {
-      result.push({
-        specifier: sm.groups.mod,
-        line: i + 1,
-        kind: 'import',
-        relative: isJsRelative(sm.groups.mod),
-        imported: [],
-      })
-      continue
-    }
-    // export { x } from 'mod' / export * from 'mod' / export * as ns from 'mod'
-    const em = /^\s*export\s+(?:(?:type\s+)?\{[^}]*\}|\*)\s*(?:as\s+[\w$]+\s*)?from\s*['"](?<mod>[^'"]+)['"]/.exec(line)
-    if (em) {
-      result.push(jsExportFromRecord(em, line, i + 1))
-      i = statementEnd
-      continue
-    }
-    result.push(...jsRequireRecords(line, i + 1))
+    result.push(...jsRequireRecords(line, masked, i + 1))
   }
   return result
 }
