@@ -39,22 +39,6 @@ const DART_KEYWORDS = new Set([
 ])
 
 /**
- * 剥离一行内的注释、字符串/模板与正则字面量，只保留参与花括号配平的代码。
- *
- * findBlockEnd 与 dartBraceDelta 共用这一口径：`includes('{')` 这类
- * 字符串里的括号、JSDoc `@param {string}` 里的类型括号、正则字符类
- * 与转义里的 `[^={]`/`\{`、模板字符串里的 `\{`（RegExp 构造常用）
- * 都不参与块配平。模板体内的花括号一律不计数（`${}` 插值不是块作用域）。
- * 正则判定用经典启发式：`/` 前是单词字符或 `)`/`]` 视为除法，否则视为
- * 正则起始——括号内除法是已知 edge；跨行状态由调用方（findBlockEnd）
- * 经 blockComment/template 传入续接。
- * @param {string} line - 源码行。
- * @param {{blockComment?:boolean, template?:boolean}} [state] - 进入该行
- *   前的跨行状态（上次返回值的续接）。
- * @returns {{text:string, blockComment:boolean, template:boolean}} 剩余
- *   代码与行末是否仍处于块注释/模板字符串中。
- */
-/**
  * 块注释跳过：从位置 i 找块注释的闭合序列。
  * @param {string} line - 源码行。
  * @param {number} i - 起始下标。
@@ -909,12 +893,6 @@ function goReceiverName(receiver) {
 }
 
 /**
- * 提取 Go 符号：func / 方法（接收者归属）/ type（struct/interface/别名）/
- * 导出常量与变量。导出判定按 Go 约定：首字母大写。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
- */
-/**
  * 登记 Go func：有接收者（`(r *T)`）记为 method 并带 parent，
  * 否则记为 function；导出按首字母大写判定。
  * @param {SymbolInfo[]} symbols - 符号输出数组。
@@ -1413,11 +1391,6 @@ function phpMethod(line) {
 }
 
 /**
- * 提取 PHP 符号：class/interface/trait/enum 与方法/顶层函数。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
- */
-/**
  * 登记 PHP 类型声明（class/interface/trait/enum）：interface 记为
  * interface、enum 记为 type、其余记为 class；花括号体推入 ranges
  * 供成员归属。
@@ -1610,11 +1583,6 @@ function rubyBlockEnd(lines, startIdx, inert) {
 }
 
 /**
- * 提取 Ruby 符号：class / module / def（含 self. 与 ?!= 后缀）/ attr_* / 常量。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
- */
-/**
  * 登记 Ruby class/module：module 记为 type（命名空间容器）以区别于
  * class；块跨多行时推入范围栈供成员归属。
  * @param {SymbolInfo[]} symbols - 符号输出数组。
@@ -1735,12 +1703,6 @@ function extractRuby(lines) {
 /** Swift 声明修饰符（含属性包装器与可见性）。 */
 const SWIFT_MODIFIERS = '(?:(?:@\\w+(?:\\([^)]*\\))?|public|private|fileprivate|internal|open|final|static|class|override|mutating|nonmutating|required|convenience|indirect|dynamic|lazy|weak|unowned|nonisolated|async|throws|rethrows)\\s+)*'
 
-/**
- * 提取 Swift 符号：class/struct/enum/actor/protocol/extension 与 func/init/typealias。
- * extension 只作为方法归属范围（不重复产出同名类型符号）。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
- */
 /**
  * 登记 Swift 类型声明（class/struct/enum/protocol/actor）：protocol
  * 记为 interface、enum 记为 type、其余记为 class；extension 只作为
@@ -3858,13 +3820,6 @@ function extractNim(lines) {
 }
 
 /**
- * 扫描 OCaml 源码行：注释 `(* … *)`（可嵌套）、字符串内容（`"` 转义）
- * 与原始字符串 `{|…|}`/`{id|…|id}` 替换为空格，保留行数与列位；返回
- * 掩码后的行数组。
- * @param {string[]} lines - 源码行。
- * @returns {string[]} 等长掩码行。
- */
-/**
  * OCaml 原始字符串段掩码（`{id| … |id}`）：内容置空，直到闭合的
  * `|id}`（终止符连同定界符保留进 masked，与原实现配平口径一致）。
  * @param {string} raw - 当前行。
@@ -4357,16 +4312,6 @@ function haskellModuleHeader(masked) {
   return { name: null, exported: null }
 }
 
-/**
- * 提取 Haskell 符号：`module`、`data`/`newtype`、`type`（含 `family`）、
- * `class` 与其类方法签名、`pattern`、顶层值签名（`name ::`，含名称与
- * `::` 分行的多行签名）与定义（含中缀操作符定义）。只识别缩进 0 的
- * 顶层声明；`where`/`let` 缩进体与实例方法不登记。
- * 同一名称的签名与定义合并为一个符号（行号取签名，范围覆盖定义）。
- * 模块声明带导出列表时，未列出的顶层符号标记为非导出；类方法跟随其类。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
- */
 /** Haskell 定义排除关键字：`type`/`data` 等保留字后跟 `=` 不算函数定义。 */
 const HASKELL_DEF_KEYWORDS = new Set([
   'type', 'data', 'newtype', 'class', 'module', 'import', 'instance', 'deriving',
@@ -4706,13 +4651,6 @@ function extractErlang(lines) {
 }
 
 /**
- * 扫描 Solidity 源码行：`//` 行注释截断、`/* … *\/` 块注释与字符串内容
- * 在掩码视图替换为空格；同时返回保留字符串原文的 code 视图，供
- * `import "…"` 路径提取使用。
- * @param {string[]} lines - 源码行。
- * @returns {Array<{code:string, masked:string}>} 双视图行。
- */
-/**
  * C 风格代码模式段扫描（Solidity/HCL 通用）：行注释起始串（Solidity
  * 仅 `//`；HCL 额外 `#`）截断行、`/*` 开块注释、参数化引号字符
  * （Solidity `"`/`'`；HCL 仅 `"`）开字符串；返回段双视图与切换目标模式。
@@ -4801,14 +4739,6 @@ function solidityMemberEnd(masked, startIdx, line) {
   return findBlockEnd(masked, startIdx)
 }
 
-/**
- * 提取 Solidity 符号：`contract`/`library`/`interface`（class）及其中
- * 的 `function`/`constructor`/`receive`/`fallback`/`modifier`（method）、
- * `event`/`error`/`type`（type）、`struct`/`enum`（class）；文件级函数与
- * 类型同样登记。`private`/`internal` 标记非导出；注释与字符串先屏蔽。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
- */
 /**
  * 登记 Solidity 成员符号（统一形状）。
  * @param {SymbolInfo[]} symbols - 符号输出数组。
@@ -5790,15 +5720,6 @@ function extractPerl(lines) {
 }
 
 /**
- * 扫描 Object Pascal 源码行：`//` 行注释、`{ … }`（含 `{$…}` 指令）与
- * `(* … *)` 块注释、单引号字符串（`''` 双写转义）内容替换为空格。
- *
- * 返回双视图：`masked` 供符号提取配平；`code` 保留字符串原文，供
- * `uses Unit in 'path.pas'` 读取路径。
- * @param {string[]} lines - 源码行。
- * @returns {{code:string[], masked:string[]}} 双视图（行注释后截断）。
- */
-/**
  * Pascal 花括号注释段掩码（不可嵌套）：`{ … }` 内容双视图各置空，
  * 遇 `}` 交还调用方续扫代码模式。
  * @param {string} raw - 当前行。
@@ -6621,14 +6542,6 @@ function fsharpTypeEnd(masked, startIdx, indent) {
 }
 
 /**
- * 提取 F# 符号：`namespace`/`module`（class）、`type`（class/interface/
- * type）、`member`/`abstract member`/`override`（method + `parent`）与
- * 顶层/模块内 `let`（function/variable）。缩进块确定范围；注释与字符串
- * 内的伪声明不登记。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表。
- */
-/**
  * 登记 F# 符号；在容器（namespace/module/type）内时附带 parent。
  * @param {SymbolInfo[]} symbols - 符号输出数组。
  * @param {string} name - 符号名。
@@ -7000,18 +6913,6 @@ function adaEnclosingUnit(stack) {
   return null
 }
 
-/**
- * 提取 Ada 符号：package（spec/body，含嵌套与点分子单元）、
- * procedure/function（声明单行、body 按 `end` 收尾）、type/subtype、
- * task/protected type 与包级对象声明。
- *
- * 语义边界：`end if/loop/case/record/select/block` 不关闭单元；
- * 匿名 `declare … begin … end;` 块单独记账，避免其 `end;` 提前关闭外层
- * 子程序；`generic` 形式参数（`type T is private;`、`with procedure P;`）
- * 不登记为符号。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表（按行序）。
- */
 /** 包级符号的导出判定：未落入 private 单元帧即公开。 */
 function adaExported(stack) {
   return !stack.some(frame => frame.kind === 'unit' && frame.private === true)
@@ -7453,25 +7354,6 @@ function verilogSubName(text) {
   return { name, scope: parts.slice(0, -1).join('::') }
 }
 
-/**
- * 提取 Verilog/SystemVerilog 符号。
- *
- * 覆盖的声明：
- * - `module` / `interface` / `program` / `package` / `class`（含
- *   `virtual class`、`interface class`）作为容器，分别以对应 `end*`
- *   收尾，嵌套容器带 `parent`；
- * - `function` / `task`（含 `automatic`/`static`/`virtual`/`local` 等
- *   修饰与类外 `C::f` 定义），体内到 `endfunction`/`endtask` 收尾；
- *   `extern`/`pure virtual` 原型只登记声明头，不进入块栈；
- * - `typedef`（含 enum/struct/union 体，别名取最后一个标识符）；
- * - 容器内的 `parameter`/`localparam`（按 `name =` 提取，`localparam`
- *   非导出）与 `` `define `` 宏（variable）。
- *
- * 一个文件可包含多个模块（Verilog 常见写法），全部登记。函数/任务在
- * class/interface 内或带 `C::` 限定名时为 method，其余为 function。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表（按行序）。
- */
 /**
  * 登记一个 Verilog 容器/子程序符号。
  * @param {Array} symbols - 符号累积数组（引用传递）。
@@ -7920,17 +7802,6 @@ function objcPropertyName(header) {
 }
 
 /**
- * 提取 Objective-C 声明符号。
- *
- * 覆盖 `@interface`/`@implementation`/`@protocol` 容器（`@end` 收尾；
- * 类扩展 `@interface Foo ()` 内的成员非导出；category 归到所属类名）、
- * 方法（`-`/`+`，选择器含冒号段，原型止于 `;`，实现按花括号配平）、
- * `@property`（variable；block 属性取 `(^name)`）。C/C++ 声明由调用方
- * 与 `extractCpp` 结果合并，因此 `.h`/`.m` 里的结构体与函数不会丢失。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表（按行序）。
- */
-/**
  * 登记 Objective-C 容器（@interface/@implementation/@protocol）并推入
  * 范围栈：容器本身恒为导出（类扩展只是补充声明，类本身仍公开），
  * 类扩展（`()`)的成员段标记私有。
@@ -8091,13 +7962,6 @@ function extractObjc(lines) {
 const MATLAB_BLOCK_KEYWORDS = /^(?:classdef|properties|methods|events|enumeration|function|if|for|parfor|while|switch|try|spmd|arguments)\b/
 
 /**
- * 扫描 MATLAB 源码行：行注释 `%`、块注释 `%{`…`%}` 与单/双引号字符串
- * 内容替换为空格。单引号既可能是字符串也可能是转置运算符，按前一非空
- * 字符判定：标识符、数字、`)`/`]`/`}`/`.` 之后视为转置。
- * @param {string[]} lines - 源码行。
- * @returns {string[]} 等长掩码行（行注释后截断）。
- */
-/**
  * MATLAB 单引号转置运算符判定：单引号既可能是字符串起始也可能是转置
  * 运算符，按前一非空白字符判定——标识符、数字、`)`/`]`/`}`/`.` 之后
  * 视为转置（`a'`、`x(1)'`），其余视为字符串起始。
@@ -8237,14 +8101,6 @@ function matlabUnitEnd(masked, startIdx) {
 }
 
 /**
- * 提取 MATLAB 符号：`classdef`（class）、`properties` 块成员（variable，
- * `(Access=private)` 块非导出）、类内 `function`（method）、独立/嵌套
- * `function`（function，嵌套带 parent）。范围按块配平，注释、块注释与
- * 字符串屏蔽，`x'` 转置不误判为字符串。
- * @param {string[]} lines - 代码行。
- * @returns {SymbolInfo[]} 符号列表（按行序）。
- */
-/**
  * 找到包住某行的最内层 classdef 范围。
  * @param {Array<{name:string, start:number, end:number}>} classes - classdef 范围栈。
  * @param {number} idx - 行索引（0-based）。
@@ -8375,12 +8231,6 @@ function extractMatlab(lines) {
   return symbols
 }
 
-/**
- * 从源码提取符号（纯函数入口）。
- * @param {string} code - 源码文本。
- * @param {string} lang - 语言标识（见 schema.js 的 EXTENSION_LANGS）。
- * @returns {SymbolInfo[]} 符号列表；不支持的语言返回空数组。
- */
 /**
  * 屏蔽 GDScript 注释与字符串内容（保留行结构与引号位置）。
  *

@@ -1,16 +1,4 @@
 // @ts-check
-/**
- * Wiki 引用反查（纯函数）。
- *
- * `wiki/<locale>/_index.json` 记录了每个 Wiki 页面引用的源文件：
- * - 页面级 `sources`（所有章节引用的并集）；
- * - v2 起每页 `sections: [{heading, sources}]`，可定位到具体章节。
- *
- * 本模块把清单反转成 `源文件 → [{slug, title, sections}]`，供
- * `repowiki-cards wikiReferences=true` 与面板详情回答"这个文件被哪些
- * Wiki 页面/章节引用"。引用值中的 `#Lx-Ly` 片段在匹配前剥离。
- */
-
 /** 单次反查返回的条目上限。 */
 export const MAX_WIKI_REFERENCE_ENTRIES = 100
 

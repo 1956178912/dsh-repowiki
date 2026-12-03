@@ -1,17 +1,4 @@
 // @ts-check
-/**
- * 模块耦合与不稳定性（纯函数）。
- *
- * 在模块级 import 图上计算 Martin 指标：
- * - Ca（afferent）：有多少个其他模块依赖本模块；
- * - Ce（efferent）：本模块依赖多少个其他模块；
- * - instability = Ce / (Ca + Ce)，0 表示稳定（被依赖多、依赖少），
- *   1 表示不稳定（依赖多、被依赖少）。
- *
- * 只统计跨模块边；同模块内部引用、未知模块与自引用不计。指标是静态
- * import 图的描述性统计，不是运行时调用关系，也不评价模块好坏。
- */
-
 /** 返回的模块数上限。 */
 export const MAX_COUPLING_MODULES = 10
 
@@ -25,15 +12,6 @@ export const MAX_COUPLING_MODULES = 10
  * @typedef {{from:string, to:string}} CouplingEdge
  */
 
-/**
- * 计算模块级 Ca/Ce/不稳定性排行。
- * @param {CouplingFile[]} [files] - 索引文件（需带 module 字段）。
- * @param {CouplingEdge[]} [edges] - 依赖边。
- * @param {{limit?:number, minCoupling?:number}} [options] - 返回上限与最小
- *   Ca+Ce 门槛（默认 1，即排除完全孤立的模块）。
- * @returns {{modules:Array<{module:string, ca:number, ce:number, instability:number}>,
- *   truncated:boolean}} 按不稳定性降序（同分按耦合总量、模块名）。
- */
 /**
  * 建造文件路径 → 模块名映射（仅取带有效 module 字段的文件）。
  * @param {CouplingFile[]} files - 索引文件。

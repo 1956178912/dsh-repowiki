@@ -1,17 +1,4 @@
 // @ts-check
-/**
- * 文件级 import 循环依赖检测（纯函数）。
- *
- * index.json 的 edges 构成有向图：from 文件依赖 to 文件。循环依赖是架构
- * 坏味道，但"找出所有简单环"数量可爆炸且不唯一，因此这里采用业界常用
- * 的强连通分量（SCC）口径：一个 size ≥ 2 的 SCC 表示组内任意两个文件
- * 互相可达——即每个文件都至少位于一个环上。组内文件按字典序输出，
- * 组间按组大小降序、首文件字典序，结果确定可复现。
- *
- * 语义边界：仅基于静态 import/use/require 边，不含运行时动态加载；
- * 自引用边（from === to）不构成跨文件循环，直接忽略。
- */
-
 /** 单次报告返回的循环组上限（与其它有界输出一致）。 */
 export const MAX_CYCLE_GROUPS = 10
 
@@ -31,15 +18,6 @@ export const MAX_SAMPLE_NODES = 12
  * @typedef {{files:string[], size:number, truncated:boolean, sample:string[]}} ImportCycle
  */
 
-/**
- * 在强连通分量内找一条从 start 出发回到 start 的最短环。
- * 取"最短"是为了给断链提供最小改动参考；并列时按路径字典序取小，
- * 保证输出确定。环长超过 MAX_SAMPLE_NODES 时返回空数组（避免超长输出）。
- * @param {string} start - 起点（组内字典序最小的文件）。
- * @param {Map<string, string[]>} adjacency - 全图邻接表。
- * @param {Set<string>} members - 当前分量成员集合。
- * @returns {string[]} 环路径（首尾均为 start）；无可用短环时为空。
- */
 /**
  * 分量内从 start 做 BFS，记录每个首次到达节点的父节点。
  * 仅在分量成员内传播（跨分量节点不可达，不计入）。

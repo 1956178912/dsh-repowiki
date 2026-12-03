@@ -92,15 +92,6 @@ function normalizeInputs(value) {
 }
 
 /**
- * 收集符号级使用点：在直接具名导入方里按标识符边界定位出现行。这是词法
- * 证据（可能命中字符串/行尾注释），不是解析后的调用点；读取有上限，
- * 失败的文件单独披露，绝不把"没读到"当成"没使用"。Dart 同库文件
- * （主库 + part）单独限额扫描，不占依赖方名额。
- * @param {object} opts - { fs, root, index, symbolChanges }。
- * @returns {Promise<object>} { usages, usagesScanned, usagesSkippedFiles,
- *   usagesTruncated, usagesUnreadable }。
- */
-/**
  * 扫描一个候选文件里的若干符号（排序后逐个词法扫描，预算从 usages 长度推算）。
  * @param {FsService} fs - ctx.fs 服务。
  * @param {string} root - 项目根。
@@ -266,12 +257,6 @@ function collectImpactNotes({
   return notes
 }
 
-/**
- * 渲染 symbol 作用域专属的文本行（符号/调用证据/调用环/爆炸半径/使用点）。
- * @param {object} value - execute 的输出。
- * @param {string[]} lines - 就地追加的行数组。
- * @returns {void}
- */
 /**
  * Symbols 摘要行（变更符号的 path#name:line 列表；未解析为 '(none resolved)'）。
  * @param {object} value - execute 的结果。

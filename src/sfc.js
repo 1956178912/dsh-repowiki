@@ -1,18 +1,5 @@
 // @ts-check
 /**
- * 单文件组件（Vue SFC / Svelte / Astro）的脚本块提取（纯函数）。
- *
- * 索引器只理解行级脚本语法：把 `<script>` / `<script setup>` /
- * `<script context="module">` 块内的内容按原行号保留，其余行替换为空行，
- * 再交给 JS/TS 的符号与 import 提取器。行号因此与源文件一致，卡片与
- * 引用可直接定位。Astro 另外把顶部 `--- … ---` frontmatter 视为脚本区。
- *
- * 语义边界：只读脚本块；`<template>` / `<style>` / Astro 模板中的绑定与
- * 组件使用不产生符号或依赖边（它们不是 import）。注释里的 `<script>` 不做
- * 特殊处理（SFC 顶层罕见，误判只影响该行）。
- */
-
-/**
  * 提取单文件组件的脚本块内容，保持行号对齐。
  * @param {string} code - `.vue` / `.svelte` 源文本。
  * @returns {string} 仅含脚本块内容的文本（块外为空行）。

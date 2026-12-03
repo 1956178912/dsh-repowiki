@@ -1,12 +1,4 @@
 // @ts-check
-/**
- * 架构分层规则（纯函数）。
- *
- * 项目在 repowiki-plan.json 里声明若干层（路径前缀）与每层允许依赖的层，
- * 索引完成后按 import 边检查跨层依赖：未在 `mayDependOn` 中列出的跨层
- * 边即为违规。同层依赖始终允许；不属于任何层的文件不参与判定。
- */
-
 /** 单层违规明细上限（total 始终精确）。 */
 export const MAX_LAYER_VIOLATIONS = 50
 

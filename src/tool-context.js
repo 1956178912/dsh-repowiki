@@ -49,11 +49,6 @@ function boundedInt(value, fallback, min, max) {
     : fallback
 }
 
-/**
- * 构造 repowiki-context 工具。
- * @param {PluginContext} ctx - 插件上下文。
- * @returns {object} ToolDefinition。
- */
 /** 符号锚点的词法使用点（可选）：与 repowiki-cards usages=true 共用收集器。
  * @param {{usages?:boolean}} args - 工具参数（usages 开关）。
  * @param {{resolved:Array<{path:string, name:string, line?:number}>,

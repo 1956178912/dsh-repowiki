@@ -337,28 +337,6 @@ export function resolveSymbolChanges(index, changed = [], inputs = [], root = ''
   }
 }
 
-/**
- * 符号级影响面：直接依赖方必须导入至少一个变更符号，或直接调用该符号
- * （后者来自独立的 calls 数组，与 import 级证据分开报告）；传递层再从
- * 这些直接依赖方沿反向文件图展开（保守上界，因为无法证明下游使用了哪个
- * 中间符号）。返回的 references 是具名 import 证据，callImpact 是已解析的
- * 函数级调用点证据——两者都不是运行时动态调用。
- * 提供索引文件条目时，经由 `export * from`/同名具名再导出 barrel 导入
- * 该符号的文件也算直接影响（而不是只能落到下一跳）。
- * @param {IndexEdge[]} [edges] - 依赖边。
- * @param {Array<{path:string, name:string}>} [resolved] - 已解析的符号定义。
- * @param {number} [depth] - 最大跳数（1–3）。
- * @param {number} [limit] - 明细上限。
- * @param {IndexFile[]} [files] - 索引文件条目（用于解析再导出链）。
- * @param {IndexCall[]} [calls] - 函数级调用边（独立数组，默认空以保持兼容）。
- * @returns {{impacted:Array<{path:string, depth:number, symbols:string[]}>,
- *   references:Array<{path:string, line:number, symbols:string[]}>,
- *   callImpact:Array<{path:string, line:number, symbol:string, caller:string, target:string}>,
- *   callImpactTruncated:boolean,
- *   total:number, direct:number, truncated:boolean,
- *   tests:Array<{path:string, depth:number}>, testsTruncated:boolean}}
- *   精确直接影响与保守传递影响、受影响测试。
- */
 /** 钳制深度与结果上限（非法值回退默认）。 */
 function impactDepthLimit(depth, limit) {
   const maxDepth = Number.isInteger(depth) ? Math.min(MAX_IMPACT_DEPTH, Math.max(1, depth)) : 2

@@ -1,13 +1,4 @@
 // @ts-check
-/**
- * 重复代码检测（纯函数）。
- *
- * 对每个文件的归一化行序列生成固定窗口指纹（默认 8 行），同一窗口在
- * 多个文件中出现即为重复候选；相邻窗口合并为更长的重复块。只做行级
- * 指纹，不做语义等价判断——它是"值得人工复核的重复线索"，不是精确
- * 克隆检测。
- */
-
 /** 重复块的默认窗口行数。 */
 export const DUPLICATE_WINDOW_LINES = 8
 
@@ -46,15 +37,6 @@ function hashString(text) {
   return hash
 }
 
-/**
- * 检测跨文件重复行窗口。
- * @param {Array<{path:string, text:string}>} sources - 文件路径与源码文本。
- * @param {{windowLines?:number, maxGroups?:number, maxOccurrences?:number,
- *   maxFiles?:number, maxLinesPerFile?:number}} [opts] - 可选上限覆盖。
- * @returns {{total:number, windowLines:number, filesScanned:number, filesSkipped:number,
- *   groups:Array<{lines:number, occurrences:Array<{path:string, start:number, end:number}>}>}}
- *   检测结果：`total` 为合并后的重复块组数（精确），`groups` 有界。
- */
 /**
  * 归一化重复检测参数（非正整数一律回退默认）。
  * @param {{windowLines?:number, maxGroups?:number, maxOccurrences?:number,

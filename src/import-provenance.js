@@ -1,29 +1,5 @@
 // @ts-check
 /**
- * 导入来源证明（零依赖、纯函数）：把"调用名来自索引之外"这件事变成证据，
- * 而不是继续算作未解析的召回缺口。
- *
- * 判定链只有一条，且全部可在索引内复核：
- * 1. 该导入是**非相对**导入（相对导入指仓库内文件，失败只能是索引缺口）；
- * 2. 该导入行**没有**产生文件级依赖边（即索引自己的解析器认为它不指向
- *    任何被索引文件）；
- * 3. specifier 的顶层模块名**不是**仓库里的任何顶层包/目录名。
- *
- * 三条同时成立时，"这个名字来自索引之外"是索引自己已经算过的结论，
- * 而不是新增的猜测：`from unittest.mock import patch` 里的 `patch` 不可能
- * 是本仓库符号。任一条不成立（相对导入、解析出了边、顶层名是仓库里的包）
- * 时保持沉默，继续计入 unresolved —— 索引内部布局（如 `src/` 包布局、
- * JS 路径别名）不会被误判成外部。
- *
- * 覆盖范围：
- * - 裸调用（`patch(...)`）：导入的本地名（含 `as` 别名）即外部名。
- * - receiver 调用（`re.findall(...)`）：被导入的模块对象/类名作为 receiver
- *   时，其成员调用不可能是仓库符号。
- * - 继承外部基类的方法调用（`self.assertIn(...)`）：由 `externalBase` 提供，
- *   调用方模块负责沿本地继承链回溯。
- */
-
-/**
  * 外部导入绑定的本地名与可用模块名。
  * @typedef {object} ExternalImportInfo
  * @property {Set<string>} names - 外部导入绑定的本地名（模块名、类名、函数名）。
@@ -55,19 +31,6 @@ export function repoTopModuleNames(files) {
   return names
 }
 
-/**
- * 构造每个文件的"外部导入绑定"表。
- *
- * Python 走完整三重复核（非相对 + 无依赖边 + 顶层名不在仓库）；JS/TS
- * 额外只接受 `node:` 协议前缀的 specifier——Node 内置模块按规范不可能
- * 解析到仓库文件，零歧义；npm bare specifier 的 node_modules/路径别名
- * 语义误判成本更高，不越界。
- * @param {Array<{path?:string, lang?:string, imports?:Array<{specifier?:string,
- *   line?:number, kind?:string, relative?:boolean, imported?:string[],
- *   aliases?:Array<{from?:string, to?:string}>, namespace?:string}>}>} files - 索引文件。
- * @param {Array<{from?:string, line?:number}>} [edges] - 文件级依赖边（导入行也有 line）。
- * @returns {Map<string, ExternalImportInfo>} 文件 → 外部导入绑定。
- */
 /** 已解析依赖边的行索引（from + 行号），用于排除指向仓库内的导入。 */
 function externalImportEdgeLines(edges) {
   /** @type {Set<string>} */
