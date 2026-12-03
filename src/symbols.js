@@ -448,13 +448,16 @@ function matchDeclare(line) {
 /**
  * 匹配对象字面量的方法形态：`name(args) {`、`name(args): T {`、
  * `name: (args) =>`、`name = (args) =>`、`name: function(args) {`。
+ * 前缀允许 `async`/`get`/`set`（`async run() {`、`get x() {`）。
  * 纯数据属性（`name: 'x'`、`timeout: 30`、`name: { … }`）不匹配。
  * @param {string} rest - 去除修饰符后的行内容。
  * @returns {string|null} 方法名；不是方法形态返回 null。
  */
 function matchObjectMethod(rest) {
   // 形态一：name(...) { 或 name(...): T {
-  let m = /^(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={]*)?\{/.exec(rest)
+  // 前缀允许 async / get / set（对象字面量的存取器与异步方法；
+  // class 路径的同类前缀由 JS_METHOD_PREFIXES 剥离）
+  let m = /^(?:(?:get|set|async)\s+)?(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={]*)?\{/.exec(rest)
   if (m) return m.groups.name
   // 形态二：name = (args) => / name: (args) =>（箭头属性）
   m = /^(?<name>[A-Za-z_$][\w$]*)\s*[:=]\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/.exec(rest)
@@ -468,7 +471,7 @@ function matchObjectMethod(rest) {
 /**
  * 对象字面量上下文开启检测：`const NAME = {`、`const NAME = (args) => ({`、
  * `const NAME = async (args) => ({`（工具工厂典型形态）或 `return {`
- * （归属最近外层函数）。
+ * （含单行 `return { a() { … } }`，归属最近外层函数）。
  * @param {string} raw - 当前行原文。
  * @param {string[]} lines - 代码行（findBlockEnd 用）。
  * @param {number} i - 当前行下标（0-based）。
@@ -479,7 +482,8 @@ function jsOpenObjectContext(raw, lines, i, lastFunc) {
   const om = /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>\s*\(\s*\{\s*$/.exec(raw)
     || /^\s*(?:export\s+)?(?:const|let|var)\s+(?<oname>[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?\{/.exec(raw)
   if (om) return { name: om.groups.oname, end: findBlockEnd(lines, i) - 1 }
-  if (/^\s*return\s*\{\s*$/.test(raw) && lastFunc) {
+  // 单行 return 形态（`return { a() { … } }`）也开启：开启行扫描负责登记方法
+  if (/^\s*return\s*\{/.test(raw) && lastFunc) {
     return { name: lastFunc.name, end: findBlockEnd(lines, i) - 1 }
   }
   return null

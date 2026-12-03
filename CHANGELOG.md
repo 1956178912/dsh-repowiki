@@ -5,6 +5,33 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.378.0] - 2026-12-04
+
+### Fixed
+
+- **Symbol extraction: cover async, getter/setter and one-line `return`
+  object-literal methods**: the v0.377.0 one-line fix closed the plain
+  `const obj = { run() { … } }` case, but three sibling forms still missed
+  the symbol table and each produced phantom call sites (and phantom
+  cross-file edges when the name was uniquely defined elsewhere).
+  `async run() { … }` only worked in multi-line literals because the
+  declaration matcher happened to strip the `async` modifier; on the opener
+  line the `async` prefix broke the method matcher entirely.
+  `get x() { … }` / `set x(v) { … }` accessors were never extracted in
+  object literals at all (single- or multi-line) while the class path
+  supported them. `return { run() { … } }` on one line did not open an
+  object context because the opener required the line to end with `{`.
+  The method matcher now accepts an `async`/`get`/`set` prefix (the
+  multi-line path is unaffected since its modifier is already stripped,
+  and plain data properties such as `{ get: 1 }` still do not match), and
+  the `return` opener accepts trailing content. Parser version 62 → 63
+  (existing indexes rebuild once); AITester and skillspector indexes are
+  byte-identical apart from the version bump (no object-literal forms in
+  those corpora), and seven regression tests in
+  `test/symbols-object-method-forms.test.js` cover each form, the phantom
+  call-site removal, an end-to-end `buildIndex` phantom-edge check, and
+  multi-line/data-property guards.
+
 ## [0.377.0] - 2026-12-04
 
 ### Fixed

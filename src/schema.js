@@ -170,8 +170,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v62：JS/TS 单行对象字面量方法登记——`const obj = { run() { … } }`
  *       的开启行 `{` 之后此前不扫描：方法 run 不进符号表，其定义行
  *       签名被调用点提取当作调用点，run 在别处唯一定义时产生假的
- *       跨文件调用边。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 62
+ *       跨文件调用边。旧缓存需重提取。
+ *  v63：JS/TS 对象字面量方法形态补齐——async 前缀（`async run() {`）、
+ *       getter/setter（`get x() {` / `set x(v) {`）、单行 `return {…}`
+ *       对象；这些形态此前同样漏符号并产生假调用点。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 63
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
