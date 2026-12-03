@@ -56,19 +56,49 @@ function countByLayer(layers, paths) {
  *   hotspotTotal:number}} 架构影响摘要。
  */
 export function architectureImpact(input = {}) {
-  const files = Array.isArray(input.files) ? input.files : []
-  const edges = Array.isArray(input.edges) ? input.edges : []
-  const layers = Array.isArray(input.layers) ? input.layers : []
-  const changed = Array.isArray(input.changed) ? input.changed : []
-  const impacted = Array.isArray(input.impacted) ? input.impacted : []
-  const sources = Array.isArray(input.sources) ? input.sources : []
-  const threshold = Number.isInteger(input.threshold)
-    ? /** @type {number} */ (input.threshold)
-    : COMPLEXITY_THRESHOLD
+  const { files, edges, layers, changed, impacted, sources, threshold } = impactInput(input)
   const changedSet = new Set(changed)
   const impactedSet = new Set(impacted)
+  const hotspots = changedHotspots(files, sources, changedSet, threshold)
+  return {
+    declaredLayers: declaredLayerCounts(layers, files),
+    changedLayers: changedLayerNames(layers, changed),
+    impactedLayers: countByLayer(layers, impactedSet),
+    crossLayerPairs: crossLayerPairCounts(edges, layers, changedSet, impactedSet),
+    hotspots: hotspots ? hotspots.high : [],
+    hotspotTotal: hotspots ? hotspots.highTotal : 0,
+  }
+}
 
-  const declaredLayers = layers.map((layer) => {
+/**
+ * 归一化影响面输入的数组字段与复杂度阈值。
+ * @param {any} input - 输入（字段见 architectureImpact 文档）。
+ * @returns {{files:any[], edges:any[], layers:any[], changed:string[],
+ *   impacted:string[], sources:Array<{path:string, text:string}>,
+ *   threshold:number}} 规范化视图。
+ */
+function impactInput(input) {
+  return {
+    files: Array.isArray(input.files) ? input.files : [],
+    edges: Array.isArray(input.edges) ? input.edges : [],
+    layers: Array.isArray(input.layers) ? input.layers : [],
+    changed: Array.isArray(input.changed) ? input.changed : [],
+    impacted: Array.isArray(input.impacted) ? input.impacted : [],
+    sources: Array.isArray(input.sources) ? input.sources : [],
+    threshold: Number.isInteger(input.threshold)
+      ? /** @type {number} */ (input.threshold)
+      : COMPLEXITY_THRESHOLD,
+  }
+}
+
+/**
+ * 声明层文件计数：每层有多少索引文件归属（按层配置顺序，有界）。
+ * @param {Array<{name:string, paths:string[]}>} layers - 层配置。
+ * @param {Array<{path:string}>} files - 索引文件。
+ * @returns {Array<{name:string, files:number}>} 层文件计数（前 MAX_IMPACT_LAYERS 层）。
+ */
+function declaredLayerCounts(layers, files) {
+  return layers.map((layer) => {
     let count = 0
     for (const file of files) {
       const hit = assignLayer(layers, file?.path)
@@ -76,13 +106,30 @@ export function architectureImpact(input = {}) {
     }
     return { name: layer.name, files: count }
   }).slice(0, MAX_IMPACT_LAYERS)
+}
 
-  const changedLayers = [...new Set(
+/**
+ * 改动文件命中的层名集合（去重保序后字典序）。
+ * @param {Array<{name:string, paths:string[]}>} layers - 层配置。
+ * @param {string[]} changed - 改动文件路径。
+ * @returns {string[]} 层名列表。
+ */
+function changedLayerNames(layers, changed) {
+  return [...new Set(
     changed.map(path => assignLayer(layers, path)?.layer).filter(Boolean),
   )].sort()
-  const impactedLayers = countByLayer(layers, impactedSet)
+}
 
-  // 跨层影响：恰好一端是改动文件、另一端是受影响文件的边，且两端层不同
+/**
+ * 跨层影响对：恰好一端是改动文件、另一端是受影响文件的边，且两端层不同。
+ * @param {Array<{from:string, to:string}>} edges - 依赖边。
+ * @param {Array<{name:string, paths:string[]}>} layers - 层配置。
+ * @param {Set<string>} changedSet - 改动文件集合。
+ * @param {Set<string>} impactedSet - 受影响文件集合。
+ * @returns {Array<{from:string, to:string, count:number}>}
+ *   跨层对（按 from 与 to 字典序）。
+ */
+function crossLayerPairCounts(edges, layers, changedSet, impactedSet) {
   const pairCounts = new Map()
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
@@ -99,20 +146,21 @@ export function architectureImpact(input = {}) {
     if (bucket) bucket.count++
     else pairCounts.set(key, { from: fromLayer.layer, to: toLayer.layer, count: 1 })
   }
-  const crossLayerPairs = [...pairCounts.values()]
+  return [...pairCounts.values()]
     .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+}
 
+/**
+ * 改动文件的高复杂度热点（有变更源码时才计算）。
+ * @param {Array<{path:string, symbols?:Array}>} files - 索引文件。
+ * @param {Array<{path:string, text:string}>} sources - 改动文件源码。
+ * @param {Set<string>} changedSet - 改动文件集合。
+ * @param {number} threshold - 高复杂度阈值。
+ * @returns {{high:Array, highTotal:number}|null} 复杂度结果（无源码为 null）。
+ */
+function changedHotspots(files, sources, changedSet, threshold) {
   const changedFiles = files.filter(file => changedSet.has(file?.path))
-  const complexity = sources.length > 0 && changedFiles.length > 0
+  return sources.length > 0 && changedFiles.length > 0
     ? computeComplexity(changedFiles, sources, { threshold, limit: MAX_IMPACT_HOTSPOTS })
     : null
-
-  return {
-    declaredLayers,
-    changedLayers,
-    impactedLayers,
-    crossLayerPairs,
-    hotspots: complexity ? complexity.high : [],
-    hotspotTotal: complexity ? complexity.highTotal : 0,
-  }
 }

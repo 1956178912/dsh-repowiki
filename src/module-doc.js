@@ -103,103 +103,206 @@ function moduleHubs(modulePath, files, edges) {
  */
 export function buildModulePages({ modules, cardDocs, files, edges, projectName, locale }) {
   const zh = locale === 'zh'
-  const byModule = new Map()
-  for (const card of cardDocs) {
-    const key = moduleOf(card.path)
-    if (!byModule.has(key)) byModule.set(key, [])
-    byModule.get(key).push(card)
-  }
-
+  const byModule = cardsByModule(cardDocs)
   const pages = []
   for (const module of modules) {
     const cards = byModule.get(module.path)
     if (!cards || cards.length === 0) continue
     const sorted = [...cards].sort((a, b) => a.path.localeCompare(b.path))
     const moduleFiles = files.filter(f => moduleOf(f.path) === module.path)
-    const symbols = moduleFiles
-      .flatMap(file => (Array.isArray(file.symbols) ? file.symbols : []).map(sym => ({ ...sym, file: file.path })))
-      .filter(sym => typeof sym.line === 'number')
-      .sort((a, b) => (a.line - b.line) || String(a.name).localeCompare(String(b.name)))
-      .slice(0, MAX_KEY_SYMBOLS)
-    const pitfalls = [...new Set(sorted.flatMap(card => pitfallsFromBody(card.body)))].slice(0, MAX_PITFALLS)
+    const symbols = moduleKeySymbols(moduleFiles)
+    const pitfalls = modulePitfalls(sorted)
     const relations = moduleRelations(module.path, files, edges)
-    const title = module.path === '.' ? (projectName || (zh ? '根目录' : 'Root')) : module.path
-    const sections = [
-      {
-        heading: zh ? '模块组成' : 'Composition',
-        body: sorted
-          .map(card => `- \`${card.path}\` — ${card.title}${card.summary ? `${zh ? '：' : ': '}${card.summary}` : ''}`)
-          .join('\n'),
-        sources: sorted.map(card => card.path),
-      },
-    ]
-    if (symbols.length > 0) {
-      sections.push({
-        heading: zh ? '关键符号' : 'Key symbols',
-        body: symbols.map((sym) => {
-          const range = sym.endLine && sym.endLine > sym.line ? `, L${sym.line}-L${sym.endLine}` : `, L${sym.line}`
-          return `- \`${sym.name}\` (${sym.kind}${range}) — \`${sym.file}\``
-        }).join('\n'),
-        sources: [...new Set(symbols.map(sym => sym.file))],
-      })
-    }
-    if (pitfalls.length > 0) {
-      sections.push({
-        heading: zh ? '注意事项' : 'Pitfalls',
-        body: pitfalls.map(text => `- ${text}`).join('\n'),
-        sources: [],
-      })
-    }
-    if (relations.outbound.length > 0) {
-      sections.push({
-        heading: zh ? '依赖模块' : 'Depends on',
-        body: relations.outbound
-          .map(([path, count]) => `- \`${path}\` (${count} ${zh ? '条依赖边' : 'import edge(s)'})`)
-          .join('\n'),
-        sources: [],
-      })
-    }
-    if (relations.inbound.length > 0) {
-      sections.push({
-        heading: zh ? '被依赖模块' : 'Depended on by',
-        body: relations.inbound
-          .map(([path, count]) => `- \`${path}\` (${count} ${zh ? '条依赖边' : 'import edge(s)'})`)
-          .join('\n'),
-        sources: [],
-      })
-    }
-    if (relations.mutual.length > 0) {
-      sections.push({
-        heading: zh ? '循环依赖' : 'Circular dependencies',
-        body: relations.mutual
-          .map(path => `- \`${path}\` (${zh ? '双向 import 边' : 'imports both ways'})`)
-          .join('\n'),
-        sources: [],
-      })
-    }
-    // 模块内高风险入口：被最多文件依赖，改动影响面最大
     const hubs = moduleHubs(module.path, files, edges)
-    if (hubs.length > 0) {
-      sections.push({
-        heading: zh ? '高风险入口' : 'High-fan-in files',
-        body: hubs
-          .map(hub => `- \`${hub.path}\` (${hub.dependents} ${zh ? '个依赖方文件' : 'importer file(s)'})`)
-          .join('\n'),
-        sources: hubs.map(hub => hub.path),
-      })
-    }
-
-    pages.push({
-      title,
-      slug: `modules/${module.path === '.' ? 'root' : module.path}`,
-      overview: zh
-        ? `${sorted.length} 个文件卡片归入模块 \`${module.path}\`；本页由插件确定性聚合，无模型调用。`
-        : `${sorted.length} file card(s) belong to module \`${module.path}\`; this page is aggregated deterministically without model calls.`,
-      sections,
-      mermaid: '',
-      module: module.path,
-      order: pages.length,
-    })
+    const sections = [
+      moduleCompositionSection(zh, sorted),
+      keySymbolsSection(zh, symbols),
+      pitfallsSection(zh, pitfalls),
+      dependsOnSection(zh, relations),
+      dependedBySection(zh, relations),
+      circularSection(zh, relations),
+      hubsSection(zh, hubs),
+    ].filter(Boolean)
+    pages.push(modulePage(zh, module, sorted, sections, pages.length, projectName))
   }
   return pages
+}
+
+/**
+ * 卡片按模块分组（moduleOf 归键，保持首次出现顺序）。
+ * @template {{path:string}} T
+ * @param {Array<T>} cardDocs - 卡片文档（含 path 等字段）。
+ * @returns {Map<string, Array<T>>} 模块路径 → 卡片数组。
+ */
+function cardsByModule(cardDocs) {
+  const byModule = new Map()
+  for (const card of cardDocs) {
+    const key = moduleOf(card.path)
+    if (!byModule.has(key)) byModule.set(key, [])
+    byModule.get(key).push(card)
+  }
+  return byModule
+}
+
+/**
+ * 模块内文件的关键符号（带文件归属，按行号与名称排序后有界）。
+ * @param {Array<{path:string, symbols?:Array}>} moduleFiles - 模块内索引文件。
+ * @returns {Array<{name:string, kind:string, line:number, endLine?:number, file:string}>} 关键符号。
+ */
+function moduleKeySymbols(moduleFiles) {
+  return moduleFiles
+    .flatMap(file => (Array.isArray(file.symbols) ? file.symbols : []).map(sym => ({ ...sym, file: file.path })))
+    .filter(sym => typeof sym.line === 'number')
+    .sort((a, b) => (a.line - b.line) || String(a.name).localeCompare(String(b.name)))
+    .slice(0, MAX_KEY_SYMBOLS)
+}
+
+/**
+ * 模块内卡片的陷阱条目（去重后有界）。
+ * @param {Array<{body:string}>} sorted - 已排序的卡片。
+ * @returns {string[]} 陷阱条目（前 MAX_PITFALLS 条）。
+ */
+function modulePitfalls(sorted) {
+  return [...new Set(sorted.flatMap(card => pitfallsFromBody(card.body)))].slice(0, MAX_PITFALLS)
+}
+
+/**
+ * 模块组成节（恒出现）。
+ * @param {boolean} zh - 中英文标记。
+ * @param {Array<{path:string, title:string, summary:string}>} sorted - 已排序卡片。
+ * @returns {{heading:string, body:string, sources:string[]}} 节对象。
+ */
+function moduleCompositionSection(zh, sorted) {
+  return {
+    heading: zh ? '模块组成' : 'Composition',
+    body: sorted
+      .map(card => `- \`${card.path}\` — ${card.title}${card.summary ? `${zh ? '：' : ': '}${card.summary}` : ''}`)
+      .join('\n'),
+    sources: sorted.map(card => card.path),
+  }
+}
+
+/**
+ * 关键符号节（无符号时返回 null）。
+ * @param {boolean} zh - 中英文标记。
+ * @param {Array<{name:string, kind:string, line:number, endLine?:number, file:string}>} symbols - 关键符号。
+ * @returns {{heading:string, body:string, sources:string[]}|null} 节对象。
+ */
+function keySymbolsSection(zh, symbols) {
+  if (symbols.length === 0) return null
+  return {
+    heading: zh ? '关键符号' : 'Key symbols',
+    body: symbols.map((sym) => {
+      const range = sym.endLine && sym.endLine > sym.line ? `, L${sym.line}-L${sym.endLine}` : `, L${sym.line}`
+      return `- \`${sym.name}\` (${sym.kind}${range}) — \`${sym.file}\``
+    }).join('\n'),
+    sources: [...new Set(symbols.map(sym => sym.file))],
+  }
+}
+
+/**
+ * 注意事项节（无陷阱时返回 null）。
+ * @param {boolean} zh - 中英文标记。
+ * @param {string[]} pitfalls - 陷阱条目。
+ * @returns {{heading:string, body:string, sources:string[]}|null} 节对象。
+ */
+function pitfallsSection(zh, pitfalls) {
+  if (pitfalls.length === 0) return null
+  return {
+    heading: zh ? '注意事项' : 'Pitfalls',
+    body: pitfalls.map(text => `- ${text}`).join('\n'),
+    sources: [],
+  }
+}
+
+/**
+ * 依赖模块节（无出边依赖时返回 null）。
+ * @param {boolean} zh - 中英文标记。
+ * @param {{outbound:Array<[string, number]>}} relations - 模块依赖关系。
+ * @returns {{heading:string, body:string, sources:string[]}|null} 节对象。
+ */
+function dependsOnSection(zh, relations) {
+  if (relations.outbound.length === 0) return null
+  return {
+    heading: zh ? '依赖模块' : 'Depends on',
+    body: relations.outbound
+      .map(([path, count]) => `- \`${path}\` (${count} ${zh ? '条依赖边' : 'import edge(s)'})`)
+      .join('\n'),
+    sources: [],
+  }
+}
+
+/**
+ * 被依赖模块节（无入边依赖时返回 null）。
+ * @param {boolean} zh - 中英文标记。
+ * @param {{inbound:Array<[string, number]>}} relations - 模块依赖关系。
+ * @returns {{heading:string, body:string, sources:string[]}|null} 节对象。
+ */
+function dependedBySection(zh, relations) {
+  if (relations.inbound.length === 0) return null
+  return {
+    heading: zh ? '被依赖模块' : 'Depended on by',
+    body: relations.inbound
+      .map(([path, count]) => `- \`${path}\` (${count} ${zh ? '条依赖边' : 'import edge(s)'})`)
+      .join('\n'),
+    sources: [],
+  }
+}
+
+/**
+ * 循环依赖节（无双向依赖时返回 null）。
+ * @param {boolean} zh - 中英文标记。
+ * @param {{mutual:string[]}} relations - 模块依赖关系。
+ * @returns {{heading:string, body:string, sources:string[]}|null} 节对象。
+ */
+function circularSection(zh, relations) {
+  if (relations.mutual.length === 0) return null
+  return {
+    heading: zh ? '循环依赖' : 'Circular dependencies',
+    body: relations.mutual
+      .map(path => `- \`${path}\` (${zh ? '双向 import 边' : 'imports both ways'})`)
+      .join('\n'),
+    sources: [],
+  }
+}
+
+/**
+ * 模块内高风险入口节（无 hub 时返回 null）。
+ * @param {boolean} zh - 中英文标记。
+ * @param {Array<{path:string, dependents:number}>} hubs - fan-in 排名。
+ * @returns {{heading:string, body:string, sources:string[]}|null} 节对象。
+ */
+function hubsSection(zh, hubs) {
+  if (hubs.length === 0) return null
+  return {
+    heading: zh ? '高风险入口' : 'High-fan-in files',
+    body: hubs
+      .map(hub => `- \`${hub.path}\` (${hub.dependents} ${zh ? '个依赖方文件' : 'importer file(s)'})`)
+      .join('\n'),
+    sources: hubs.map(hub => hub.path),
+  }
+}
+
+/**
+ * 组装模块页结果对象。
+ * @param {boolean} zh - 中英文标记。
+ * @param {{path:string}} module - 模块条目。
+ * @param {Array<{path:string}>} sorted - 已排序卡片。
+ * @param {Array<{heading:string, body:string, sources:string[]}>} sections - 各节。
+ * @param {number} order - 页序（按加入顺序）。
+ * @param {string} [projectName] - 根模块标题。
+ * @returns {object} 页面对象（含 module/order，供清单使用）。
+ */
+function modulePage(zh, module, sorted, sections, order, projectName) {
+  return {
+    title: module.path === '.' ? (projectName || (zh ? '根目录' : 'Root')) : module.path,
+    slug: `modules/${module.path === '.' ? 'root' : module.path}`,
+    overview: zh
+      ? `${sorted.length} 个文件卡片归入模块 \`${module.path}\`；本页由插件确定性聚合，无模型调用。`
+      : `${sorted.length} file card(s) belong to module \`${module.path}\`; this page is aggregated deterministically without model calls.`,
+    sections,
+    mermaid: '',
+    module: module.path,
+    order,
+  }
 }
