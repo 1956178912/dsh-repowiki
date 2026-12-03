@@ -5,6 +5,35 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.372.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for the impact and context tools (test-only)**:
+  `test/tool-impact-edges.test.js` (13 tests, no product-code changes) lifts
+  `tool-impact.js` branches 71.17% → 80.36% by walking the other side of guard
+  and rendering branches: the ctx-without-fs rejection, explicit and
+  whitespace-only `root`, ambiguity downgrade hint with candidates, explicit
+  locale (`explicit` vs `fallback`), `includeDocs=false`, `depth`/`limit`
+  clamping disclosure (non-number falls back, out-of-range clamps, limit shows
+  "showing N of M"), module-level call sites rendering `(module → …)`, affected
+  tests at 2 hops, unresolved symbols (`(none resolved)` plus
+  `Unmatched symbols:`), cycle display for a 2-member ring (3-step sample
+  route) versus a 4-member ring (`(+1)` hidden members), string-form `paths`,
+  `presentCall` string inputs, risk lines without scoring factors, and an
+  empty call-blast radius. `test/tool-context-edges.test.js` (12 tests) lifts
+  `tool-context.js` branches 76.98% → 87.07% with the ctx-without-fs
+  rejection, explicit/blanks `root`, paths-only task label, explicit locale,
+  character-budget truncation flags, unmatched anchors refusing the repo-map
+  fallback, the no-edge single-file repo where the repo-map fallback is
+  unreachable (covering the `(index.edges ?? []).length > 0` guard), string
+  `paths`/`symbols` splitting, `presentCall` defaults and string inputs,
+  ambiguous anchor warnings, usage-scan disclosure of symbols skipped by the
+  5-symbol cap, and per-symbol site truncation. Repo-wide coverage rises
+  branches 90.53% → 90.84% (lines 99.37% / functions 97.49%); the full suite
+  grows 1267 → 1292 and lint, both typecheck configs, the secret scan,
+  `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+
 ## [0.371.0] - 2026-12-04
 
 ### Fixed

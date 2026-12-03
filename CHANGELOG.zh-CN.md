@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.372.0] - 2026-12-04
+
+- **impact 与 context 工具的分支覆盖率批次（纯测试）**：新增
+  `test/tool-impact-edges.test.js`（13 个测试，产品代码零改动），
+  tool-impact.js 分支 71.17% → 80.36%——覆盖 ctx 无 fs 拒绝、显式/空白
+  root、歧义降级提示、显式 locale、includeDocs=false、depth/limit 钳制
+  披露、模块级调用点渲染 `(module →)`、受影响测试跳数、未解析符号、
+  2 成员环代表路径与 4 成员环隐藏数、字符串入参、无因子风险行、空调用
+  爆炸半径等另一侧分支。新增 `test/tool-context-edges.test.js`（12 个
+  测试），tool-context.js 分支 76.98% → 87.07%——ctx 无 fs、显式/
+  空白 root、仅 paths 任务标签、显式 locale、字符预算截断、未命中锚点
+  不兜底、**单文件无边仓库的 repo-map 兜底不可达路径**、字符串入参、
+  presentCall 缺省形态、歧义锚点警告、使用点 5 符号上限跳过披露、单符号
+  10 站点截断披露。全仓分支 90.53% → 90.84%（lines 99.37% /
+  functions 97.49%）；全量测试 1267 → 1292；lint、双 typecheck、
+  密钥扫描、`verify:arch`、`verify:wiki` 与 `verify:bench` 保持全绿。
+
 ## [0.371.0] - 2026-12-04
 
 - **修复注释与跨行模板字面量内的 require/import 误提取**：R16 的字符串
