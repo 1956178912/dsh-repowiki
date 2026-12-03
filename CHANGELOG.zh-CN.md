@@ -3,6 +3,26 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.365.0] - 2026-12-03
+
+- **索引器基础设施路径批次（纯测试）**：新增
+  `test/indexer-infra-paths.test.js`（8 个测试，产品代码零改动），
+  `indexer.js` 行覆盖率 99.38% → 99.93%（分支 86.39% → 87.51%、函数
+  96.64% → 97.65%）。覆盖 JS 包 exports 映射的各形态：无子路径键的
+  条件导出、字符串 exports、导出目标文件缺失时 tryExportTargets 与
+  packageFallbackTarget 依次耗尽 main/src/index/index 回退；tsconfig
+  别名的三种路径——无模式命中（patterns 循环耗尽）、无通配精确键命中、
+  通配目标缺失，全部回退 baseUrl；setuptools `where = ["libs"]` 的
+  pyproject 导入根；以及两类经包装 fake-fs 的故障注入：listDir 抛错
+  的目录被 walk 安静跳过、readText 抛错的清单被 readManifestTexts
+  置 null 降级且不阻断索引。全量测试 1217 → 1225，全仓分支覆盖率
+  89.71% → 89.87%（行 98.95% → 99.00%、函数 97.04% → 97.15%）；
+  lint、双 typecheck、密钥扫描、`verify:arch`、`verify:wiki` 与
+  `verify:bench` 保持全绿。剩 3 行不可达防御分支（3221
+  rustRootEntry 的 miss——crate 根只从含 lib.rs/main.rs 的目录构建、
+  3235-3236 rustRootExportNames 的 null 符号守卫——索引管线内不可
+  达）已评估并记录，不强行覆盖。
+
 ## [0.364.0] - 2026-12-03
 
 - **语言 import 解析器契约 A+B 批（纯测试）**：新增

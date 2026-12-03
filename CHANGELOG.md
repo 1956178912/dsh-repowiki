@@ -5,6 +5,34 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.365.0] - 2026-12-03
+
+### Changed
+
+- **Indexer infrastructure-path batch (test-only)**: `indexer.js` line
+  coverage 99.38% → 99.93% (86.39% → 87.51% branches, 96.64% → 97.65%
+  functions; only three defens lines remain, see below) with
+  `test/indexer-infra-paths.test.js` (8 tests, no product-code changes).
+  The suite covers the JS package-export map variants (conditional
+  `exports` without subpath keys, string `exports`, export targets whose
+  files are missing so `tryExportTargets` and `packageFallbackTarget`
+  exhaust through `main`/`src/index`/`index` fallbacks), the tsconfig
+  alias paths where no pattern matches (loop exhaustion) plus the exact
+  non-wildcard key and the wildcard target miss, both falling back to
+  `baseUrl`, the setuptools `where = ["libs"]` pyproject import root,
+  and two fault-injection paths via wrapped fake-fs: a directory whose
+  `listDir` throws is skipped quietly by `walk`, and a manifest whose
+  `readText` throws is recorded as `null` by `readManifestTexts` without
+  blocking the index. The full suite grows 1217 → 1225 and repo-wide
+  branch coverage 89.71% → 89.87% (lines 98.95% → 99.00%, functions
+  97.04% → 97.15%); lint, both typecheck configs, the secret scan,
+  `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+  Uncovered lines 3221 (`rustRootEntry` miss — crate roots are only
+  built from directories that contain `lib.rs`/`main.rs`, so the entry
+  lookup cannot miss) and 3235-3236 (`rustRootExportNames` null-symbol
+  guard — unreachable through the index pipeline) are documented as
+  unreachable defences rather than forced into coverage.
+
 ## [0.364.0] - 2026-12-03
 
 ### Changed
