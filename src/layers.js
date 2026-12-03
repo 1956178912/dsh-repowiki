@@ -96,15 +96,45 @@ export function assignLayer(layers, rel) {
 export function evaluateLayers(layers, edges, files = [], opts = {}) {
   const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : MAX_LAYER_VIOLATIONS
   const layerByName = new Map(layers.map(layer => [layer.name, layer]))
-  const names = new Set(layerByName.keys())
-  /** @type {string[]} */
+  const unknownRefs = unknownLayerRefs(layers, new Set(layerByName.keys()))
+  const assign = cachedLayerAssigner(layers)
+  const { violations, total, checkedEdges, pairCounts } = layerEdgeViolations(
+    edges, assign, layerByName, limit,
+  )
+  const counts = layerFileCounts(files, assign, layers)
+  return {
+    total,
+    truncated: total > violations.length,
+    checkedEdges,
+    unknownRefs,
+    violations,
+    pairs: pairEntries(pairCounts),
+    layers: layerStatEntries(layers, counts),
+  }
+}
+
+/**
+ * 收集层配置 mayDependOn 中引用了未定义层名的依赖（去重保序）。
+ * @param {Array<{mayDependOn:string[]}>} layers - 层配置。
+ * @param {Set<string>} names - 已定义层名集合。
+ * @returns {string[]} 未知层引用。
+ */
+function unknownLayerRefs(layers, names) {
   const unknownRefs = []
   for (const layer of layers) {
     for (const dependency of layer.mayDependOn) {
       if (!names.has(dependency) && !unknownRefs.includes(dependency)) unknownRefs.push(dependency)
     }
   }
+  return unknownRefs
+}
 
+/**
+ * 构造带缓存的层归属查询（同一文件路径只判定一次）。
+ * @param {Array<{name:string, paths:string[]}>} layers - 层配置。
+ * @returns {(rel:string) => {layer:string, prefix:string}|null} 归属查询函数。
+ */
+function cachedLayerAssigner(layers) {
   /** @type {Map<string, {layer:string, prefix:string}|null>} */
   const cache = new Map()
   /**
@@ -118,12 +148,36 @@ export function evaluateLayers(layers, edges, files = [], opts = {}) {
     cache.set(rel, hit)
     return hit
   }
+  return assign
+}
 
+/**
+ * 违规边的行号归一化（非正整数记 0，与历史明细一致）。
+ * @param {number} line - 边的原始行号。
+ * @returns {number} 规范化行号。
+ */
+function violationLine(line) {
+  return Number.isInteger(line) && line > 0 ? line : 0
+}
+
+/**
+ * 逐边检查跨层依赖：只统计从层归属到层归属、跨层且不在 mayDependOn
+ * 白名单中的边；同时维护层对精确计数（明细有上限，计数不受影响；
+ * 基线比较依赖它）。
+ * @param {Array<{from:string, to:string, line?:number}>} edges - 索引依赖边。
+ * @param {(rel:string) => {layer:string, prefix:string}|null} assign - 层归属查询。
+ * @param {Map<string, {mayDependOn:string[]}>} layerByName - 层名 → 层配置。
+ * @param {number} limit - 违规明细上限。
+ * @returns {{violations:Array<{from:string, fromLayer:string, to:string,
+ *   toLayer:string, line:number}>, total:number, checkedEdges:number,
+ *   pairCounts:Map<string, {from:string, to:string, count:number}>}}
+ *   违规明细、精确总数、已检查边数与层对计数表。
+ */
+function layerEdgeViolations(edges, assign, layerByName, limit) {
   let total = 0
   let checkedEdges = 0
   /** @type {Array<{from:string, fromLayer:string, to:string, toLayer:string, line:number}>} */
   const violations = []
-  // 层对精确计数（明细有上限，计数不受影响；基线比较依赖它）
   /** @type {Map<string, {from:string, to:string, count:number}>} */
   const pairCounts = new Map()
   for (const edge of edges) {
@@ -146,12 +200,21 @@ export function evaluateLayers(layers, edges, files = [], opts = {}) {
         fromLayer: from.layer,
         to: edge.to,
         toLayer: to.layer,
-        line: Number.isInteger(edge.line) && edge.line > 0 ? edge.line : 0,
+        line: violationLine(edge.line),
       })
     }
   }
+  return { violations, total, checkedEdges, pairCounts }
+}
 
-  // 层文件统计：覆盖全部索引文件（不只是出现在边里的文件）
+/**
+ * 统计每个层的文件数：覆盖全部索引文件（不只是出现在边里的文件）。
+ * @param {Array<string|{path:string}>} files - 索引文件条目。
+ * @param {(rel:string) => {layer:string}|null} assign - 层归属查询。
+ * @param {Array<{name:string}>} layers - 层配置（决定计数表初始键集）。
+ * @returns {Map<string, number>} 层名 → 文件数。
+ */
+function layerFileCounts(files, assign, layers) {
   const counts = new Map(layers.map(layer => [layer.name, 0]))
   for (const entry of files) {
     const rel = typeof entry === 'string' ? entry : entry?.path
@@ -159,20 +222,31 @@ export function evaluateLayers(layers, edges, files = [], opts = {}) {
     const hit = assign(rel)
     if (hit && counts.has(hit.layer)) counts.set(hit.layer, (counts.get(hit.layer) ?? 0) + 1)
   }
+  return counts
+}
 
-  return {
-    total,
-    truncated: total > violations.length,
-    checkedEdges,
-    unknownRefs,
-    violations,
-    pairs: [...pairCounts.values()]
-      .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
-    layers: layers.map(layer => ({
-      name: layer.name,
-      paths: [...layer.paths],
-      mayDependOn: [...layer.mayDependOn],
-      files: counts.get(layer.name) ?? 0,
-    })),
-  }
+/**
+ * 层对计数表转有序明细（按 from 与 to 的字典序）。
+ * @param {Map<string, {from:string, to:string, count:number}>} pairCounts - 层对计数表。
+ * @returns {Array<{from:string, to:string, count:number}>} 层对明细。
+ */
+function pairEntries(pairCounts) {
+  return [...pairCounts.values()]
+    .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+}
+
+/**
+ * 层配置转带文件统计的结果条目（数组快照，避免外部修改层配置）。
+ * @param {Array<{name:string, paths:string[], mayDependOn:string[]}>} layers - 层配置。
+ * @param {Map<string, number>} counts - 层名 → 文件数。
+ * @returns {Array<{name:string, paths:string[], mayDependOn:string[], files:number}>}
+ *   层结果条目。
+ */
+function layerStatEntries(layers, counts) {
+  return layers.map(layer => ({
+    name: layer.name,
+    paths: [...layer.paths],
+    mayDependOn: [...layer.mayDependOn],
+    files: counts.get(layer.name) ?? 0,
+  }))
 }
