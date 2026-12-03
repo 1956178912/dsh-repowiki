@@ -223,6 +223,55 @@ function aliasMapOf(edgeAliases) {
  *   pythonFiles:Set<string>}} maps - 再导出表（写入侧）。
  * @returns {void}
  */
+/**
+ * 取一条边的再导出符号名（显式再导出或 Python barrel 才有效）。
+ * @param {ReexportEdge} edge - 索引边（已排除 part 边）。
+ * @param {Set<string>} pythonFiles - Python 文件集合。
+ * @returns {string[]|null} 具名/星号符号名；非再导出或无符号为 null。
+ */
+function reexportEdgeNames(edge, pythonFiles) {
+  // 显式再导出：JS `export-from` 与 Rust `pub use`（kind reexport）
+  const explicitReexport = edge.kind === 'export-from' || edge.kind === 'reexport'
+  const pythonBarrel = !explicitReexport && pythonFiles.has(edge.from)
+  if (!explicitReexport && !pythonBarrel) return null
+  const names = (Array.isArray(edge.symbols) ? edge.symbols : [])
+    .filter(name => typeof name === 'string' && name.length > 0)
+  return names.length === 0 ? null : names
+}
+
+/**
+ * 登记一条再导出边的星号或具名目标（含别名映射）。
+ * @param {ReexportEdge} edge - 索引边。
+ * @param {string[]} names - 再导出符号名（含 `*` 时整边按星号处理）。
+ * @param {{stars:Map<string, string[]>, named:Map<string, Map<string, Set<string>>>,
+ *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>}} maps - 再导出表（写入侧）。
+ * @returns {void}
+ */
+function registerReexportNames(edge, names, { stars, named, aliases }) {
+  if (names.includes('*')) {
+    addStarTarget(stars, edge.from, edge.to)
+    return
+  }
+  const aliasByLocal = aliasMapOf(edge.aliases)
+  for (const name of names) {
+    if (name === '*') continue
+    const exported = aliasByLocal.get(name)
+    if (exported && exported !== name) {
+      addReexportAlias(aliases, edge.from, exported, edge.to, name)
+      continue
+    }
+    addNamedTarget(named, edge.from, name, edge.to)
+  }
+}
+
+/**
+ * 扫描全部边登记再导出关系（part 边、显式再导出边、Python barrel）。
+ * @param {ReexportEdge[]} edges - 索引边。
+ * @param {{stars:Map<string, string[]>, named:Map<string, Map<string, Set<string>>>,
+ *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>, pythonFiles:Set<string>}} ctx
+ *   - 再导出表与 Python 文件集合（表为写入侧）。
+ * @returns {void}
+ */
 function collectReexportEdges(edges, { stars, named, aliases, pythonFiles }) {
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
@@ -233,27 +282,9 @@ function collectReexportEdges(edges, { stars, named, aliases, pythonFiles }) {
       addStarTarget(stars, edge.from, edge.to)
       continue
     }
-    // 显式再导出：JS `export-from` 与 Rust `pub use`（kind reexport）
-    const explicitReexport = edge.kind === 'export-from' || edge.kind === 'reexport'
-    const pythonBarrel = !explicitReexport && pythonFiles.has(edge.from)
-    if (!explicitReexport && !pythonBarrel) continue
-    const names = (Array.isArray(edge.symbols) ? edge.symbols : [])
-      .filter(name => typeof name === 'string' && name.length > 0)
-    if (names.length === 0) continue
-    if (names.includes('*')) {
-      addStarTarget(stars, edge.from, edge.to)
-      continue
-    }
-    const aliasByLocal = aliasMapOf(edge.aliases)
-    for (const name of names) {
-      if (name === '*') continue
-      const exported = aliasByLocal.get(name)
-      if (exported && exported !== name) {
-        addReexportAlias(aliases, edge.from, exported, edge.to, name)
-        continue
-      }
-      addNamedTarget(named, edge.from, name, edge.to)
-    }
+    const names = reexportEdgeNames(edge, pythonFiles)
+    if (names === null) continue
+    registerReexportNames(edge, names, { stars, named, aliases })
   }
 }
 
@@ -393,7 +424,11 @@ export function barrelFiles(maps) {
  * @param {ReexportEdge[]} [edges] - 索引边。
  * @returns {Map<string, string[]>} 文件 → 同库其他文件（排序、去重）。
  */
-export function dartLibrarySiblings(edges = []) {
+/**
+ * 构造并查集（路径压缩）。
+ * @returns {{parent:Map<string, string>, find:(start:string) => string}} 父表与查找函数。
+ */
+function makeUnionFind() {
   /** @type {Map<string, string>} */
   const parent = new Map()
   /**
@@ -412,20 +447,38 @@ export function dartLibrarySiblings(edges = []) {
     }
     return root
   }
+  return { parent, find }
+}
+
+/**
+ * 按 Dart `part` 边执行并查集合并（part 文件组归入同一库）。
+ * @param {ReexportEdge[]} edges - 索引边。
+ * @param {{parent:Map<string, string>, find:(start:string) => string}} uf - 并查集。
+ * @returns {void}
+ */
+function unionPartEdges(edges, uf) {
   for (const edge of edges) {
     if (!edge || edge.kind !== 'part') continue
     if (typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.from === edge.to) continue
-    if (!parent.has(edge.from)) parent.set(edge.from, edge.from)
-    if (!parent.has(edge.to)) parent.set(edge.to, edge.to)
-    const fromRoot = find(edge.from)
-    const toRoot = find(edge.to)
-    if (fromRoot !== toRoot) parent.set(toRoot, fromRoot)
+    if (!uf.parent.has(edge.from)) uf.parent.set(edge.from, edge.from)
+    if (!uf.parent.has(edge.to)) uf.parent.set(edge.to, edge.to)
+    const fromRoot = uf.find(edge.from)
+    const toRoot = uf.find(edge.to)
+    if (fromRoot !== toRoot) uf.parent.set(toRoot, fromRoot)
   }
+}
+
+/**
+ * 把并查集划分为同根成员组。
+ * @param {{parent:Map<string, string>, find:(start:string) => string}} uf - 并查集。
+ * @returns {Map<string, Set<string>>} 根 → 成员集合。
+ */
+function unionGroups(uf) {
   /** @type {Map<string, Set<string>>} */
   const groups = new Map()
-  for (const node of parent.keys()) {
-    const root = find(node)
+  for (const node of uf.parent.keys()) {
+    const root = uf.find(node)
     let members = groups.get(root)
     if (!members) {
       members = new Set()
@@ -433,6 +486,15 @@ export function dartLibrarySiblings(edges = []) {
     }
     members.add(node)
   }
+  return groups
+}
+
+/**
+ * 同根且成员 ≥ 2 的组转为"每个节点的兄弟文件清单"映射。
+ * @param {Map<string, Set<string>>} groups - 根 → 成员集合。
+ * @returns {Map<string, string[]>} 节点 → 排序后的兄弟文件列表。
+ */
+function siblingMaps(groups) {
   /** @type {Map<string, string[]>} */
   const siblings = new Map()
   for (const members of groups.values()) {
@@ -441,6 +503,112 @@ export function dartLibrarySiblings(edges = []) {
     for (const node of sorted) siblings.set(node, sorted.filter(other => other !== node))
   }
   return siblings
+}
+
+/**
+ * Dart `part` 文件的同库兄弟：同一 part 组的文件互为兄弟（主库与
+ * part 文件共享全部声明）。同一文件多处 part 关系只计一次，并列时
+ * 按路径排序保证输出稳定。
+ * @param {ReexportEdge[]} [edges] - 索引边。
+ * @returns {Map<string, string[]>} 文件 → 同组其他文件（排序后）。
+ */
+export function dartLibrarySiblings(edges = []) {
+  const uf = makeUnionFind()
+  unionPartEdges(edges, uf)
+  return siblingMaps(unionGroups(uf))
+}
+
+/**
+ * 找出经由 barrel 再导出 `targetPath#name` 的导入边。默认跳过再导出边
+ * 本身（它只说明符号继续下传，不构成使用证据）；影响面分析可开启
+ * `includeReexports` 把中间 barrel 也视为直接受影响文件。
+ * @param {ReexportEdge[]} edges - 索引边。
+ * @param {Array<{path?:string, symbols?:Array<{name?:string, exported?:boolean}>}>} files - 索引文件。
+ * @param {string} targetPath - 符号定义文件。
+ * @param {string} name - 符号名。
+ * @param {{includeReexports?:boolean}} [options] - 是否包含再导出边。
+ * @returns {Array<{path:string, line?:number, names?:string[]}>} 导入方位置
+ *   （别名导入时带导入方实际使用的名字；按路径、行号排序）。
+ */
+/**
+ * 取一个 barrel 在本查询中的候选导出名（定义名本身 + 该 barrel 的
+ * 具名/别名列出键）。
+ * @param {{named:Map<string, Map<string, unknown>>, aliases:Map<string, Map<string, unknown>>}} maps
+ *   再导出表。
+ * @param {string} barrel - barrel 文件。
+ * @param {string} name - 符号定义名。
+ * @returns {Set<string>} 候选导出名。
+ */
+function barrelCandidates(maps, barrel, name) {
+  const candidates = new Set([name])
+  for (const exported of maps.named.get(barrel)?.keys() ?? []) candidates.add(exported)
+  for (const exported of maps.aliases.get(barrel)?.keys() ?? []) candidates.add(exported)
+  return candidates
+}
+
+/**
+ * 判定一条导入边是否引用了目标导出名，并把使用的本地名记入 site.names
+ * （通配导入方按定义名扫描；别名导入方优先用它实际绑定的本地名）。
+ * @param {ReexportEdge} edge - 导入边。
+ * @param {string} exported - 使用的导出名。
+ * @param {string} name - 符号定义名。
+ * @param {{names:Set<string>}} site - 导入位置（写入侧）。
+ * @returns {boolean} 该边引用了 exported 或通配为 true。
+ */
+function importSiteNames(edge, exported, name, site) {
+  const names = Array.isArray(edge.symbols) ? edge.symbols : []
+  if (!names.includes(exported) && !names.includes('*')) return false
+  if (!names.includes('*')) {
+    const localAliases = (Array.isArray(edge.aliases) ? edge.aliases : [])
+      .filter(alias => alias && alias.from === exported && typeof alias.to === 'string')
+      .map(alias => alias.to)
+    if (localAliases.length > 0) {
+      for (const local of localAliases) site.names.add(local)
+    } else if (exported !== name) {
+      site.names.add(exported)
+    }
+  }
+  return true
+}
+
+/**
+ * 收集一个 barrel 的一处导出对应的导入边位置（默认跳过再导出边本身；
+ * 影响面分析可开启 includeReexports 把中间 barrel 也视为直接受影响）。
+ * @param {ReexportEdge[]} edges - 索引边。
+ * @param {string} barrel - barrel 文件。
+ * @param {string} exported - 命中的导出名。
+ * @param {string} name - 符号定义名。
+ * @param {string} targetPath - 符号定义文件。
+ * @param {{includeReexports?:boolean}} options - 是否包含再导出边。
+ * @param {Map<string, {path:string, line?:number, names:Set<string>}>} sites
+ *   导入位置表（写入侧，`from\u0000line` 键去重）。
+ * @returns {void}
+ */
+function collectImportSites(edges, barrel, exported, name, targetPath, options, sites) {
+  for (const edge of edges) {
+    if (!edge || edge.to !== barrel || edge.from === targetPath) continue
+    if (!options.includeReexports && (edge.kind === 'export-from' || edge.kind === 'reexport')) continue
+    const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : undefined
+    const key = `${edge.from}\u0000${line ?? 0}`
+    const site = sites.get(key) ?? { path: edge.from, ...(line ? { line } : {}), names: new Set() }
+    if (importSiteNames(edge, exported, name, site)) sites.set(key, site)
+  }
+}
+
+/**
+ * 导入位置表转排序明细（按路径、行号）。
+ * @param {Map<string, {path:string, line?:number, names:Set<string>}>} sites
+ *   导入位置表。
+ * @returns {Array<{path:string, line?:number, names?:string[]}>} 排序明细。
+ */
+function sortedImportSites(sites) {
+  return [...sites.values()]
+    .map(site => ({
+      path: site.path,
+      ...(site.line ? { line: site.line } : {}),
+      ...(site.names.size > 0 ? { names: [...site.names].sort() } : {}),
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path) || (a.line ?? 0) - (b.line ?? 0))
 }
 
 /**
@@ -462,43 +630,13 @@ export function reexportImportSites(edges, files, targetPath, name, options = {}
   const sites = new Map()
   for (const barrel of barrelFiles(maps)) {
     if (barrel === targetPath) continue
-    // 候选导出名：定义名本身（同名/星号链）+ 该 barrel 的别名导出名
-    const candidates = new Set([name])
-    for (const exported of maps.named.get(barrel)?.keys() ?? []) candidates.add(exported)
-    for (const exported of maps.aliases.get(barrel)?.keys() ?? []) candidates.add(exported)
-    for (const exported of candidates) {
+    for (const exported of barrelCandidates(maps, barrel, name)) {
       const origins = resolveReexportOrigins(barrel, exported, maps, definitions)
       if (origins.length !== 1) continue
       const origin = origins[0]
       if (origin.path !== targetPath || origin.name !== name) continue
-      for (const edge of edges) {
-        if (!edge || edge.to !== barrel || edge.from === targetPath) continue
-        if (!options.includeReexports && (edge.kind === 'export-from' || edge.kind === 'reexport')) continue
-        const names = Array.isArray(edge.symbols) ? edge.symbols : []
-        if (!names.includes(exported) && !names.includes('*')) continue
-        const line = Number.isInteger(edge.line) && edge.line > 0 ? edge.line : undefined
-        const key = `${edge.from}\u0000${line ?? 0}`
-        const site = sites.get(key) ?? { path: edge.from, ...(line ? { line } : {}), names: new Set() }
-        // 通配导入方按定义名扫描；别名导入方优先用它实际绑定的本地名
-        if (!names.includes('*')) {
-          const localAliases = (Array.isArray(edge.aliases) ? edge.aliases : [])
-            .filter(alias => alias && alias.from === exported && typeof alias.to === 'string')
-            .map(alias => alias.to)
-          if (localAliases.length > 0) {
-            for (const local of localAliases) site.names.add(local)
-          } else if (exported !== name) {
-            site.names.add(exported)
-          }
-        }
-        sites.set(key, site)
-      }
+      collectImportSites(edges, barrel, exported, name, targetPath, options, sites)
     }
   }
-  return [...sites.values()]
-    .map(site => ({
-      path: site.path,
-      ...(site.line ? { line: site.line } : {}),
-      ...(site.names.size > 0 ? { names: [...site.names].sort() } : {}),
-    }))
-    .sort((a, b) => a.path.localeCompare(b.path) || (a.line ?? 0) - (b.line ?? 0))
+  return sortedImportSites(sites)
 }
