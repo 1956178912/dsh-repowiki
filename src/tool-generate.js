@@ -580,6 +580,235 @@ async function writeWikiPages({
 }
 
 /**
+ * 模块页：确定性聚合（无模型调用），granularity 为 theme 时返回空数组。
+ * @param {{fs:FsService, root:string, locale:string, index:object|null, granularity:string}} deps - 依赖。
+ * @returns {Promise<Array>} 模块页数组。
+ */
+async function modulePagesFor({ fs, root, locale, index, granularity }) {
+  if (granularity === 'theme') return []
+  const cardDocs = await readCardDocuments(fs, root, locale)
+  return buildModulePages({
+    modules: Array.isArray(index?.modules) && index.modules.length > 0
+      ? index.modules
+      : buildModules(index?.files ?? []),
+    cardDocs,
+    files: index?.files ?? [],
+    edges: index?.edges ?? [],
+    projectName: index?.stack?.projectName,
+    locale,
+  })
+}
+
+/**
+ * 架构总览页置入页面列表最前（确定性生成；无索引文件时不追加）。
+ * @param {{pages:Array, index:object|null, plan:object, sources:Array,
+ *   baseline:{raw:string, error?:string}, locale:string}} deps - 依赖。
+ * @returns {void}
+ */
+function unshiftArchitecturePage({ pages, index, plan, sources, baseline, locale }) {
+  if (index && (index.files ?? []).length > 0) {
+    pages.unshift(buildArchitecturePage({
+      index,
+      plan,
+      sources,
+      baselineRaw: baseline.raw,
+      baselineError: baseline.error,
+      locale,
+    }))
+  }
+}
+
+/**
+ * locale 提示聚合：无卡片/主题/新鲜度三提示任一非空即采用，全空返回空串。
+ * @param {string} noCardsHint - 无卡片提示。
+ * @param {string} themeHint - 主题合成提示。
+ * @param {string} freshnessHint - 新鲜度检查提示。
+ * @returns {string} 第一个非空提示或空串。
+ */
+function localeHintText(noCardsHint, themeHint, freshnessHint) {
+  return noCardsHint || themeHint || freshnessHint || ''
+}
+
+/**
+ * 页面为空时的 locale 结果：保留提示与计数，页面/失败/孤儿/改名全部归零。
+ * @param {object} deps - 结果输入（locale、计数、尝试与提示）。
+ * @returns {object} byLocale 条目。
+ */
+function emptyLocalePagesResult({
+  locale, cardsRead, memoriesRead, cardsTruncated, memoriesTruncated,
+  attemptsUsed, retried, citationDriftCount, hint,
+}) {
+  return {
+    locale, wikiDir: '', pages: [], cardsRead, memoriesRead,
+    cardsTruncated, memoriesTruncated, failed: [], orphaned: [], renamed: [],
+    attempts: attemptsUsed, retried,
+    ...(citationDriftCount > 0 ? { citationDrift: citationDriftCount } : {}),
+    hint: hint || 'No pages generated.',
+  }
+}
+
+/**
+ * locale 结果尾部条件展开：引用漂移、引用覆盖率、提示与中止标记。
+ * @param {{citationDriftCount:number, finalCoverage:object|null, hint:string, aborted:boolean}} deps - 尾部输入。
+ * @returns {object} 待展开进结果对象的字段。
+ */
+function localeResultTail({ citationDriftCount, finalCoverage, hint, aborted }) {
+  return {
+    ...(citationDriftCount > 0 ? { citationDrift: citationDriftCount } : {}),
+    ...(finalCoverage && finalCoverage.total > 0 ? { citationCoverage: finalCoverage } : {}),
+    ...(hint ? { hint } : {}),
+    ...(aborted ? { aborted: true } : {}),
+  }
+}
+
+/**
+ * 单 locale 生成：读该 locale 卡片与已采信记忆，模块页确定性聚合，
+ * 主题页派发一次子代理，最后在锁内写页面与清单。
+ * @param {PluginContext} deps.ctx - 插件上下文。
+ * @param {object} deps.exec - 工具执行上下文（signal 与子代理句柄）。
+ * @param {FsService} deps.fs - ctx.fs 服务。
+ * @param {string} deps.root - 资产根。
+ * @param {string} deps.locale - 目标语言。
+ * @param {object|null} deps.index - 索引文档（无索引时为 null）。
+ * @param {object} deps.plan - 生成计划（分层与复杂度阈值）。
+ * @param {Array} deps.architectureSources - 架构页有界源码。
+ * @param {{raw:string, error?:string}} deps.baselineArtifact - 架构基线 JSON。
+ * @param {Map<string, Array>} deps.symbolsByPath - 路径 → 符号数组。
+ * @param {Map<string, string>} deps.moduleByPath - 路径 → 模块名。
+ * @param {object} deps.stack - 技术栈（项目名与技术列表）。
+ * @param {object} deps.moduleRelations - 跨模块依赖摘要。
+ * @param {Array} deps.cycles - 循环依赖组。
+ * @param {Array} deps.hubs - fan-in hub 列表。
+ * @param {boolean} deps.force - 强制重新合成。
+ * @param {string} deps.granularity - theme / module / all。
+ * @param {number} deps.attempts - 主题合成尝试上限。
+ * @returns {Promise<{result:object, abortNote:string}>} locale 结果与中止说明。
+ */
+async function runWikiGenerationForLocale({
+  ctx, exec, fs, root, locale, index, plan, architectureSources, baselineArtifact,
+  symbolsByPath, moduleByPath, stack, moduleRelations, cycles, hubs, force, granularity, attempts,
+}) {
+  const cardsMap = await readExistingCards(fs, root, locale)
+  // 无卡片时不整体返回：确定性架构页只依赖索引/基线事实，仍然生成；
+  // 模块/主题页需要卡片，用提示如实说明（贯穿下面的空返回与收尾返回）
+  const noCardsHint = cardsMap.size === 0
+    ? 'No knowledge cards found for this locale. Module and theme pages need repowiki-extract first (and repowiki-index before that); the deterministic architecture page is generated regardless.'
+    : ''
+
+  // 输入指纹：卡片 path:sourceDigest 排序后哈希，供 Wiki 陈旧检测（v0.45）
+  const inputDigest = digestText(
+    [...cardsMap.entries()].map(([path, card]) => `${path}:${card.meta.sourceDigest ?? ''}`).sort().join('\n'),
+    16,
+  )
+  // 结构指纹：索引文件集合 + 依赖边。配置清单驱动的边变化或
+  // 新增/删除无卡片文件时，卡片指纹不变但 Wiki 内容已过期。
+  const graphDigest = digestText(wikiGraphText(index), 16)
+
+  // 组装卡片摘要喂给子代理（裁剪到 MAX_CARDS_IN_PROMPT）；
+  // 符号行号与模块归属来自索引，作为章节 sources 与分组依据（ADR-0006）
+  const allCards = [...cardsMap.values()]
+  const cards = allCards.slice(0, MAX_CARDS_IN_PROMPT).map(c => ({
+    path: c.meta.path,
+    title: c.meta.title,
+    summary: (c.meta.summary ?? '').slice(0, 300),
+    module: moduleByPath.get(c.meta.path) ?? moduleOf(c.meta.path),
+    symbols: symbolsByPath.get(c.meta.path) ?? [],
+    tags: Array.isArray(c.meta.tags) ? c.meta.tags : [],
+  }))
+  const cardsTruncated = allCards.length - cards.length
+  // 主题页引用白名单 = 真正进入 prompt 的卡片；模块页可用全部卡片
+  const themeKnownPaths = new Set(cards.map(c => c.path))
+  const allKnownPaths = new Set(allCards.map(c => c.meta.path))
+  // 确定性页面（架构总览）引用全部索引文件，不受卡片白名单限制
+  const allIndexedPaths = new Set((index?.files ?? []).map(file => file.path))
+
+  // 已采信的会话记忆（Phase 4 消费侧）：标题 + 正文首行，作为项目
+  // 约定/决策上下文注入生成 prompt
+  const memories = await listMemory(fs, root, locale, 'accepted', true)
+  const memorySummaries = memories.slice(0, MAX_MEMORIES_IN_PROMPT).map(m => ({
+    title: m.title,
+    // withBody=true 时 body 必为字符串；取首行作为一句话上下文
+    summary: m.body.split('\n')[0].slice(0, 200),
+  }))
+  const memoriesTruncated = memories.length - memorySummaries.length
+  // 已采信记忆的指纹：记忆内容/集合变化也应触发重新合成
+  const memoryDigest = digestText(
+    memories.map(m => `${m.slug}:${(m.body ?? '').trim()}`).sort().join('\n'),
+    16,
+  )
+
+  // 增量短路：指纹一致且页面齐全时跳过模型调用（口径详见提取函数）
+  const freshness = await checkWikiFreshness({
+    fs, root, locale, force, granularity, inputDigest, memoryDigest, graphDigest,
+    cardsRead: cards.length, memoriesRead: memorySummaries.length, cardsTruncated, memoriesTruncated,
+  })
+  if (freshness.skipped) return { result: freshness.skipped, abortNote: '' }
+  const { citationDriftCount, citationCoverage, freshnessHint } = freshness
+
+  // 1) 模块页：确定性聚合，无模型调用
+  const modulePages = await modulePagesFor({ fs, root, locale, index, granularity })
+
+  // 2) 主题页：LLM 凝练（module 模式跳过）；抛错/空输出按退避重试
+  const { themePages, themeHint, attemptsUsed, retried } = granularity !== 'module'
+    ? await synthesizeThemePages({ ctx, exec, cards, stack, locale, memorySummaries, moduleRelations, cycles, hubs, attempts })
+    : { themePages: [], themeHint: '', attemptsUsed: 0, retried: 0 }
+  const pages = [...modulePages, ...themePages]
+  // 3) 架构总览页：确定性生成（无模型），每次生成都按当前事实刷新。
+  // 置于最前以占据固定 slug；主题页若也用 `architecture` 会在写入时被去重改名。
+  unshiftArchitecturePage({ pages, index, plan, sources: architectureSources, baseline: baselineArtifact, locale })
+  if (pages.length === 0) {
+    return {
+      result: emptyLocalePagesResult({
+        locale, cardsRead: cards.length, memoriesRead: memorySummaries.length,
+        cardsTruncated, memoriesTruncated, attemptsUsed, retried,
+        citationDriftCount, hint: localeHintText(noCardsHint, themeHint, freshnessHint),
+      }),
+      abortNote: '',
+    }
+  }
+
+  const generatedAt = new Date().toISOString()
+  // 引用内容指纹在锁外读取（口径详见提取函数）
+  const { sourceDigestCache, citationMissReasons } = await collectCitationDigests({
+    fs, root, pages, themeKnownPaths, allKnownPaths, allIndexedPaths,
+  })
+  // 写页面与清单串行化（锁内）：slug 去重、逐页失败隔离、孤儿只报告
+  const write = await writeWikiPages({
+    fs, root, locale, pages, generatedAt, inputDigest, memoryDigest, graphDigest,
+    themeKnownPaths, allKnownPaths, allIndexedPaths, sourceDigestCache, citationMissReasons,
+    signal: exec.signal,
+  })
+  const finalCoverage = write.citationCoverage ?? citationCoverage
+  const abortNote = write.aborted
+    ? `Cancelled during ${locale}: ${pages.length - write.written.length} page(s) not written.`
+    : ''
+  return {
+    result: {
+      locale,
+      wikiDir: `${root}/.dsh-repowiki/wiki/${locale}`,
+      ...(write.manifest ? { manifest: write.manifest } : {}),
+      pages: write.written,
+      cardsRead: granularity === 'module' ? allCards.length : cards.length,
+      memoriesRead: granularity === 'module' ? 0 : memorySummaries.length,
+      cardsTruncated: granularity === 'module' ? 0 : cardsTruncated,
+      memoriesTruncated: granularity === 'module' ? 0 : memoriesTruncated,
+      failed: write.failed,
+      orphaned: write.orphaned,
+      renamed: write.renamed,
+      attempts: attemptsUsed,
+      retried,
+      ...localeResultTail({
+        citationDriftCount,
+        finalCoverage,
+        hint: localeHintText(noCardsHint, themeHint, freshnessHint),
+        aborted: write.aborted,
+      }),
+    },
+    abortNote,
+  }
+}
+
+/**
  * 构造 repowiki-generate 工具定义。
  * @param {PluginContext} ctx - 插件上下文。
  * @returns {object} ToolDefinition。
@@ -730,158 +959,19 @@ export function repowikiGenerateTool(ctx) {
       const hubs = topDependents(index?.edges ?? [], 5)
       let abortMessage = ''
 
-      /**
-       * 单 locale 生成：读该 locale 卡片与已采信记忆，模块页确定性聚合，
-       * 主题页派发一次子代理，最后在锁内写页面与清单。
-       * @param {string} locale - 目标语言。
-       * @returns {Promise<object>} 与 output.schema.byLocale 项一致的结果。
-       */
-      const runForLocale = async (locale) => {
-      const cardsMap = await readExistingCards(fs, root, locale)
-      // 无卡片时不整体返回：确定性架构页只依赖索引/基线事实，仍然生成；
-      // 模块/主题页需要卡片，用提示如实说明（贯穿下面的空返回与收尾返回）
-      const noCardsHint = cardsMap.size === 0
-        ? 'No knowledge cards found for this locale. Module and theme pages need repowiki-extract first (and repowiki-index before that); the deterministic architecture page is generated regardless.'
-        : ''
-
-      // 输入指纹：卡片 path:sourceDigest 排序后哈希，供 Wiki 陈旧检测（v0.45）
-      const inputDigest = digestText(
-        [...cardsMap.entries()].map(([path, card]) => `${path}:${card.meta.sourceDigest ?? ''}`).sort().join('\n'),
-        16,
-      )
-      // 结构指纹：索引文件集合 + 依赖边。配置清单驱动的边变化或
-      // 新增/删除无卡片文件时，卡片指纹不变但 Wiki 内容已过期。
-      const graphDigest = digestText(wikiGraphText(index), 16)
-
-      // 组装卡片摘要喂给子代理（裁剪到 MAX_CARDS_IN_PROMPT）；
-      // 符号行号与模块归属来自索引，作为章节 sources 与分组依据（ADR-0006）
-      const allCards = [...cardsMap.values()]
-      const cards = allCards.slice(0, MAX_CARDS_IN_PROMPT).map(c => ({
-        path: c.meta.path,
-        title: c.meta.title,
-        summary: (c.meta.summary ?? '').slice(0, 300),
-        module: moduleByPath.get(c.meta.path) ?? moduleOf(c.meta.path),
-        symbols: symbolsByPath.get(c.meta.path) ?? [],
-        tags: Array.isArray(c.meta.tags) ? c.meta.tags : [],
-      }))
-      const cardsTruncated = allCards.length - cards.length
-      // 主题页引用白名单 = 真正进入 prompt 的卡片；模块页可用全部卡片
-      const themeKnownPaths = new Set(cards.map(c => c.path))
-      const allKnownPaths = new Set(allCards.map(c => c.meta.path))
-      // 确定性页面（架构总览）引用全部索引文件，不受卡片白名单限制
-      const allIndexedPaths = new Set((index?.files ?? []).map(file => file.path))
-
-      // 已采信的会话记忆（Phase 4 消费侧）：标题 + 正文首行，作为项目
-      // 约定/决策上下文注入生成 prompt
-      const memories = await listMemory(fs, root, locale, 'accepted', true)
-      const memorySummaries = memories.slice(0, MAX_MEMORIES_IN_PROMPT).map(m => ({
-        title: m.title,
-        // withBody=true 时 body 必为字符串；取首行作为一句话上下文
-        summary: m.body.split('\n')[0].slice(0, 200),
-      }))
-      const memoriesTruncated = memories.length - memorySummaries.length
-      // 已采信记忆的指纹：记忆内容/集合变化也应触发重新合成
-      const memoryDigest = digestText(
-        memories.map(m => `${m.slug}:${(m.body ?? '').trim()}`).sort().join('\n'),
-        16,
-      )
-
-      // 增量短路：指纹一致且页面齐全时跳过模型调用（口径详见提取函数）
-      const freshness = await checkWikiFreshness({
-        fs, root, locale, force, granularity, inputDigest, memoryDigest, graphDigest,
-        cardsRead: cards.length, memoriesRead: memorySummaries.length, cardsTruncated, memoriesTruncated,
-      })
-      if (freshness.skipped) return freshness.skipped
-      const { citationDriftCount, citationCoverage, freshnessHint } = freshness
-
-      // 1) 模块页：确定性聚合，无模型调用
-      let modulePages = []
-      if (granularity !== 'theme') {
-        const cardDocs = await readCardDocuments(fs, root, locale)
-        modulePages = buildModulePages({
-          modules: Array.isArray(index?.modules) && index.modules.length > 0
-            ? index.modules
-            : buildModules(index?.files ?? []),
-          cardDocs,
-          files: index?.files ?? [],
-          edges: index?.edges ?? [],
-          projectName: index?.stack?.projectName,
-          locale,
-        })
-      }
-
-      // 2) 主题页：LLM 凝练（module 模式跳过）；抛错/空输出按退避重试
-      const attempts = normalizeAttempts(args.attempts)
-      const { themePages, themeHint, attemptsUsed, retried } = granularity !== 'module'
-        ? await synthesizeThemePages({ ctx, exec, cards, stack, locale, memorySummaries, moduleRelations, cycles, hubs, attempts })
-        : { themePages: [], themeHint: '', attemptsUsed: 0, retried: 0 }
-      const pages = [...modulePages, ...themePages]
-      // 3) 架构总览页：确定性生成（无模型），每次生成都按当前事实刷新。
-      // 置于最前以占据固定 slug；主题页若也用 `architecture` 会在写入时被去重改名。
-      if (index && (index.files ?? []).length > 0) {
-        pages.unshift(buildArchitecturePage({
-          index,
-          plan: generatePlan,
-          sources: architectureSources,
-          baselineRaw: baselineArtifact.raw,
-          baselineError: baselineArtifact.error,
-          locale,
-        }))
-      }
-      if (pages.length === 0) {
-        return {
-          locale, wikiDir: '', pages: [], cardsRead: cards.length,
-          memoriesRead: memorySummaries.length,
-          cardsTruncated, memoriesTruncated, failed: [], orphaned: [], renamed: [],
-          attempts: attemptsUsed, retried,
-          ...(citationDriftCount > 0 ? { citationDrift: citationDriftCount } : {}),
-          hint: noCardsHint || themeHint || freshnessHint || 'No pages generated.',
-        }
-      }
-
-      const generatedAt = new Date().toISOString()
-      // 引用内容指纹在锁外读取（口径详见提取函数）
-      const { sourceDigestCache, citationMissReasons } = await collectCitationDigests({
-        fs, root, pages, themeKnownPaths, allKnownPaths, allIndexedPaths,
-      })
-      // 写页面与清单串行化（锁内）：slug 去重、逐页失败隔离、孤儿只报告
-      const write = await writeWikiPages({
-        fs, root, locale, pages, generatedAt, inputDigest, memoryDigest, graphDigest,
-        themeKnownPaths, allKnownPaths, allIndexedPaths, sourceDigestCache, citationMissReasons,
-        signal: exec.signal,
-      })
-      const finalCoverage = write.citationCoverage ?? citationCoverage
-      if (write.aborted) {
-        abortMessage = `Cancelled during ${locale}: ${pages.length - write.written.length} page(s) not written.`
-      }
-      return {
-        locale,
-        wikiDir: `${root}/.dsh-repowiki/wiki/${locale}`,
-        ...(write.manifest ? { manifest: write.manifest } : {}),
-        pages: write.written,
-        cardsRead: granularity === 'module' ? allCards.length : cards.length,
-        memoriesRead: granularity === 'module' ? 0 : memorySummaries.length,
-        cardsTruncated: granularity === 'module' ? 0 : cardsTruncated,
-        memoriesTruncated: granularity === 'module' ? 0 : memoriesTruncated,
-        failed: write.failed,
-        orphaned: write.orphaned,
-        renamed: write.renamed,
-        attempts: attemptsUsed,
-        retried,
-        ...(citationDriftCount > 0 ? { citationDrift: citationDriftCount } : {}),
-        ...(finalCoverage && finalCoverage.total > 0 ? { citationCoverage: finalCoverage } : {}),
-        ...(noCardsHint || themeHint || freshnessHint ? { hint: noCardsHint || themeHint || freshnessHint } : {}),
-        ...(write.aborted ? { aborted: true } : {}),
-      }
-      }
-
       const byLocale = []
       for (const locale of locales) {
         if (exec.signal?.aborted) {
           abortMessage = abortMessage || 'Cancelled: no further locale was processed.'
           break
         }
-        byLocale.push(await runForLocale(locale))
+        const { result, abortNote } = await runWikiGenerationForLocale({
+          ctx, exec, fs, root, locale, index, plan: generatePlan, architectureSources, baselineArtifact,
+          symbolsByPath, moduleByPath, stack, moduleRelations, cycles, hubs, force, granularity,
+          attempts: normalizeAttempts(args.attempts),
+        })
+        if (abortNote) abortMessage = abortNote
+        byLocale.push(result)
       }
       const primary = byLocale[0] ?? {
         locale: locales[0], wikiDir: '', pages: [], cardsRead: 0, memoriesRead: 0,
