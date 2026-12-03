@@ -225,66 +225,127 @@ async function checkWikiFreshness({
       readWikiManifest(fs, root, locale),
       listWikiPages(fs, root, locale),
     ])
-    const manifestSlugs = Array.isArray(manifest?.pages)
-      ? manifest.pages.map(page => (typeof page?.slug === 'string' ? page.slug : '')).filter(Boolean)
-      : []
+    const manifestSlugs = wikiManifestSlugs(manifest)
     const existingSlugs = new Set(existingPages.map(page => page.slug))
     const manifestSlugSet = new Set(manifestSlugs)
-    if (manifest && manifest.inputDigest === inputDigest
-      && manifest.memoryDigest === memoryDigest
-      // 结构指纹缺失（旧清单）不短路：重新生成一次并记录，避免
-      // 配置驱动的边变化在下一次生成前被静默忽略。
-      && manifest.graphDigest === graphDigest
-      && manifestSlugs.length > 0
-      // 升级后补写确定性架构页：缺页时不能短路，否则永远不会生成
-      && manifestSlugs.includes(ARCHITECTURE_SLUG)
-      && manifestSlugs.every(slug => existingSlugs.has(slug))) {
+    if (wikiManifestCurrent(manifest, { inputDigest, memoryDigest, graphDigest }, manifestSlugs, existingSlugs)) {
       // 卡片/记忆未变时再核对引用内容指纹：被引用代码已变或无法验证时
       // 不短路，避免 Wiki 在代码漂移后继续显示为最新。
-      const drift = await checkCitationDrift(manifest, async (rel) => {
-        try {
-          return await fs.readText(await fs.resolve(rel, { cwd: root }))
-        } catch {
-          return null
-        }
-      }, { maxReads: MAX_CITATION_SOURCE_READS })
+      const drift = await checkCitationDrift(manifest, wikiCitedSourceReader(fs, root), {
+        maxReads: MAX_CITATION_SOURCE_READS,
+      })
       citationDriftCount = drift?.total ?? 0
       citationDriftUnchecked = drift?.unchecked ?? 0
       citationCoverage = summarizeCitationCoverage(manifest)
       if (citationDriftCount === 0 && citationDriftUnchecked === 0) {
-        const citationState = citationCoverage && citationCoverage.total > 0
-          ? citationCoverage.untracked > 0
-            ? `${citationCoverage.tracked}/${citationCoverage.total} cited source(s) verified; ${citationCoverage.untracked} have no content digest`
-            : 'all cited sources verified'
-          : 'the manifest has no citation digests'
-        skipped = {
-          locale,
-          wikiDir: `${root}/.dsh-repowiki/wiki/${locale}`,
-          pages: manifestSlugs,
-          cardsRead,
-          memoriesRead,
-          cardsTruncated,
-          memoriesTruncated,
-          failed: [],
-          // 与正常生成一致：磁盘上不在清单里的页面只报告不删除
-          orphaned: existingPages.filter(page => !manifestSlugSet.has(page.slug)).map(page => page.slug),
-          renamed: [],
-          attempts: 0,
-          retried: 0,
-          skippedFresh: true,
-          ...(drift ? { citationDrift: 0 } : {}),
-          ...(citationCoverage && citationCoverage.total > 0 ? { citationCoverage } : {}),
-          hint: `Wiki is up to date (cards and accepted memory unchanged; ${citationState}); pass force=true to re-synthesize.`,
-        }
+        skipped = wikiSkippedResult({
+          locale, root, manifestSlugs, existingPages, manifestSlugSet,
+          cardsRead, memoriesRead, cardsTruncated, memoriesTruncated,
+          drift, citationCoverage,
+        })
       }
-    }
-    if (citationDriftCount > 0) {
-      freshnessHint = `Re-synthesized because ${citationDriftCount} cited source(s) changed since the last wiki.`
-    } else if (citationDriftUnchecked > 0) {
-      freshnessHint = `Re-synthesized because citation freshness could not be verified (${citationDriftUnchecked} citation(s)).`
+      if (citationDriftCount > 0) {
+        freshnessHint = `Re-synthesized because ${citationDriftCount} cited source(s) changed since the last wiki.`
+      } else if (citationDriftUnchecked > 0) {
+        freshnessHint = `Re-synthesized because citation freshness could not be verified (${citationDriftUnchecked} citation(s)).`
+      }
     }
   }
   return { skipped, citationDriftCount, citationDriftUnchecked, citationCoverage, freshnessHint }
+}
+
+/**
+ * 取清单登记的页面 slug（非法条目过滤）。
+ * @param {{pages?:Array<{slug?:string}>}|null} manifest - wiki 清单。
+ * @returns {string[]} slug 列表（保持顺序）。
+ */
+function wikiManifestSlugs(manifest) {
+  return Array.isArray(manifest?.pages)
+    ? manifest.pages.map(page => (typeof page?.slug === 'string' ? page.slug : '')).filter(Boolean)
+    : []
+}
+
+/**
+ * 清单是否与当前指纹一致且页面齐全（结构指纹缺失/缺页时不短路）。
+ * @param {{inputDigest?:string, memoryDigest?:string, graphDigest?:string}|null} manifest - wiki 清单。
+ * @param {{inputDigest:string, memoryDigest:string, graphDigest:string}} digests - 当前指纹。
+ * @param {string[]} manifestSlugs - 清单 slug 列表。
+ * @param {Set<string>} existingSlugs - 磁盘上存在的 slug 集合。
+ * @returns {boolean} 一致且齐全为 true。
+ */
+function wikiManifestCurrent(manifest, digests, manifestSlugs, existingSlugs) {
+  if (!manifest) return false
+  // 结构指纹缺失（旧清单）不短路：重新生成一次并记录，避免
+  // 配置驱动的边变化在下一次生成前被静默忽略。
+  if (manifest.inputDigest !== digests.inputDigest
+    || manifest.memoryDigest !== digests.memoryDigest
+    || manifest.graphDigest !== digests.graphDigest) return false
+  // 升级后补写确定性架构页：缺页时不能短路，否则永远不会生成
+  return manifestSlugs.length > 0
+    && manifestSlugs.includes(ARCHITECTURE_SLUG)
+    && manifestSlugs.every(slug => existingSlugs.has(slug))
+}
+
+/**
+ * 引用内容指纹核对时的被引文件读取器（不可读返回 null：按"无法验证"处理）。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @returns {(rel:string) => Promise<string|null>} 读取器。
+ */
+function wikiCitedSourceReader(fs, root) {
+  return async (rel) => {
+    try {
+      return await fs.readText(await fs.resolve(rel, { cwd: root }))
+    } catch {
+      return null
+    }
+  }
+}
+
+/**
+ * 引用覆盖状态的展示文本（有未跟踪摘要/全部已验证/无摘要三态）。
+ * @param {{total?:number, tracked?:number, untracked?:number}|null} coverage - 覆盖统计。
+ * @returns {string} 展示文本。
+ */
+function wikiCitationStateText(coverage) {
+  return coverage && coverage.total > 0
+    ? coverage.untracked > 0
+      ? `${coverage.tracked}/${coverage.total} cited source(s) verified; ${coverage.untracked} have no content digest`
+      : 'all cited sources verified'
+    : 'the manifest has no citation digests'
+}
+
+/**
+ * "Wiki 已是最新"的跳过结果（不删除清单外页面，只报告孤儿页）。
+ * @param {object} opts - { locale, root, manifestSlugs, existingPages,
+ *   manifestSlugSet, cardsRead, memoriesRead, cardsTruncated, memoriesTruncated,
+ *   drift, citationCoverage }。
+ * @returns {object} skipped 结果对象。
+ */
+function wikiSkippedResult({
+  locale, root, manifestSlugs, existingPages, manifestSlugSet,
+  cardsRead, memoriesRead, cardsTruncated, memoriesTruncated,
+  drift, citationCoverage,
+}) {
+  return {
+    locale,
+    wikiDir: `${root}/.dsh-repowiki/wiki/${locale}`,
+    pages: manifestSlugs,
+    cardsRead,
+    memoriesRead,
+    cardsTruncated,
+    memoriesTruncated,
+    failed: [],
+    // 与正常生成一致：磁盘上不在清单里的页面只报告不删除
+    orphaned: existingPages.filter(page => !manifestSlugSet.has(page.slug)).map(page => page.slug),
+    renamed: [],
+    attempts: 0,
+    retried: 0,
+    skippedFresh: true,
+    ...(drift ? { citationDrift: 0 } : {}),
+    ...(citationCoverage && citationCoverage.total > 0 ? { citationCoverage } : {}),
+    hint: `Wiki is up to date (cards and accepted memory unchanged; ${wikiCitationStateText(citationCoverage)}); pass force=true to re-synthesize.`,
+  }
 }
 
 /**
