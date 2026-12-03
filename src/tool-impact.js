@@ -100,14 +100,65 @@ function normalizeInputs(value) {
  * @returns {Promise<object>} { usages, usagesScanned, usagesSkippedFiles,
  *   usagesTruncated, usagesUnreadable }。
  */
+/**
+ * 扫描一个候选文件里的若干符号（排序后逐个词法扫描，预算从 usages 长度推算）。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @param {string} path - 候选文件。
+ * @param {Iterable<string>} names - 待扫描符号名。
+ * @param {Set<number>} [skipLines] - 导入行（同库扫描无导入行）。
+ * @param {Array<{path:string, symbol:string, line:number, text:string}>} usages
+ *   使用点累积表（写入侧）。
+ * @returns {Promise<{readable:boolean, truncated:boolean}>}
+ *   是否成功读取与是否触及预算。
+ */
+async function scanUsageFile(fs, root, path, names, skipLines, usages) {
+  let source
+  try {
+    source = await fs.readText(await fs.resolve(path, { cwd: root }))
+  } catch {
+    // 读取失败：明确列为缺口，不静默当作零使用。
+    return { readable: false, truncated: false }
+  }
+  let truncated = false
+  for (const name of [...names].sort()) {
+    const remaining = MAX_USAGE_ENTRIES - usages.length
+    if (remaining <= 0) {
+      truncated = true
+      break
+    }
+    const found = findSymbolUsages(source, name, {
+      ...(skipLines ? { skipLines } : {}),
+      limit: Math.min(MAX_USAGES_PER_SYMBOL, remaining),
+    })
+    for (const site of found.usages) usages.push({ path, symbol: name, ...site })
+    if (found.truncated) truncated = true
+  }
+  return { readable: true, truncated }
+}
+
+/**
+ * 记录一次扫描结果：截断标记置真，不可读文件入缺口列表并计跳过。
+ * @param {{readable:boolean, truncated:boolean}} result - scanUsageFile 结果。
+ * @param {string} path - 候选文件。
+ * @param {{truncated:boolean, unreadable:string[], skippedFiles:number}} report
+ *   报告对象（写入侧）。
+ * @returns {void}
+ */
+function recordUsageScanResult(result, path, report) {
+  if (result.truncated) report.truncated = true
+  if (!result.readable) {
+    report.unreadable.push(path)
+    report.skippedFiles++
+  }
+}
+
 async function collectSymbolUsages({ fs, root, index, symbolChanges }) {
   /** @type {Array<{path:string, symbol:string, line:number, text:string}>} */
   const usages = []
   let usagesScanned = 0
-  let usagesSkippedFiles = 0
-  let usagesTruncated = false
-  /** @type {string[]} */
-  const usagesUnreadable = []
+  /** @type {{truncated:boolean, unreadable:string[], skippedFiles:number}} */
+  const report = { truncated: false, unreadable: [], skippedFiles: 0 }
   /** @type {Map<string, {symbols:Set<string>, importLines:Set<number>}>} */
   const byFile = new Map()
   for (const symbol of symbolChanges) {
@@ -121,44 +172,14 @@ async function collectSymbolUsages({ fs, root, index, symbolChanges }) {
       for (const line of importer.importLines) entry.importLines.add(line)
     }
   }
-  /**
-   * 扫描一个候选文件里的若干符号并追加使用点。
-   * @param {string} path - 候选文件。
-   * @param {Iterable<string>} names - 待扫描符号名。
-   * @param {Set<number>} [skipLines] - 导入行（同库扫描无导入行）。
-   * @returns {Promise<boolean>} 是否成功读取。
-   */
-  const scanUsageFile = async (path, names, skipLines) => {
-    let source
-    try {
-      source = await fs.readText(await fs.resolve(path, { cwd: root }))
-    } catch {
-      // 读取失败：明确列为缺口，不静默当作零使用。
-      usagesUnreadable.push(path)
-      usagesSkippedFiles++
-      return false
-    }
-    for (const name of [...names].sort()) {
-      const remaining = MAX_USAGE_ENTRIES - usages.length
-      if (remaining <= 0) {
-        usagesTruncated = true
-        break
-      }
-      const found = findSymbolUsages(source, name, {
-        ...(skipLines ? { skipLines } : {}),
-        limit: Math.min(MAX_USAGES_PER_SYMBOL, remaining),
-      })
-      for (const site of found.usages) usages.push({ path, symbol: name, ...site })
-      if (found.truncated) usagesTruncated = true
-    }
-    return true
-  }
   const selection = selectUsageFiles([...byFile.keys()].map(path => ({ path })))
-  usagesSkippedFiles += selection.skipped
+  report.skippedFiles += selection.skipped
   for (const path of selection.scanned) {
     const entry = byFile.get(path)
     if (!entry) continue
-    if (await scanUsageFile(path, entry.symbols, entry.importLines)) usagesScanned++
+    const result = await scanUsageFile(fs, root, path, entry.symbols, entry.importLines, usages)
+    recordUsageScanResult(result, path, report)
+    if (result.readable) usagesScanned++
   }
   const siblingsByPath = dartLibrarySiblings(index.edges ?? [])
   /** @type {Map<string, Set<string>>} */
@@ -171,11 +192,18 @@ async function collectSymbolUsages({ fs, root, index, symbolChanges }) {
     }
   }
   const libraryPaths = [...libraryNames.keys()].sort()
-  if (libraryPaths.length > MAX_LIBRARY_FILES) usagesTruncated = true
+  if (libraryPaths.length > MAX_LIBRARY_FILES) report.truncated = true
   for (const path of libraryPaths.slice(0, MAX_LIBRARY_FILES)) {
-    await scanUsageFile(path, libraryNames.get(path))
+    const result = await scanUsageFile(fs, root, path, libraryNames.get(path), undefined, usages)
+    recordUsageScanResult(result, path, report)
   }
-  return { usages, usagesScanned, usagesSkippedFiles, usagesTruncated, usagesUnreadable }
+  return {
+    usages,
+    usagesScanned,
+    usagesSkippedFiles: report.skippedFiles,
+    usagesTruncated: report.truncated,
+    usagesUnreadable: report.unreadable,
+  }
 }
 
 /**
@@ -244,19 +272,49 @@ function collectImpactNotes({
  * @param {string[]} lines - 就地追加的行数组。
  * @returns {void}
  */
-function renderSymbolScopeLines(value, lines) {
-  if (value.scope !== 'symbol') return
-  lines.push(`Symbols: ${(value.symbolChanges ?? []).map(item => `${item.path}#${item.name}${item.line ? `:${item.line}` : ''}`).join('; ') || '(none resolved)'}`)
-  if ((value.unmatchedSymbols ?? []).length > 0) lines.push(`Unmatched symbols: ${value.unmatchedSymbols.join(', ')}`)
+/**
+ * Symbols 摘要行（变更符号的 path#name:line 列表；未解析为 '(none resolved)'）。
+ * @param {object} value - execute 的结果。
+ * @returns {string} 摘要行。
+ */
+function symbolSummaryLine(value) {
+  return `Symbols: ${(value.symbolChanges ?? []).map(item => `${item.path}#${item.name}${item.line ? `:${item.line}` : ''}`).join('; ') || '(none resolved)'}`
+}
+
+/**
+ * 导入证据行（前 10 条）。
+ * @param {object} value - execute 的结果。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function symbolImportEvidenceLines(value, lines) {
   for (const ref of (value.symbolReferences ?? []).slice(0, 10)) {
     lines.push(`- import evidence: ${ref.path}${ref.line ? `:${ref.line}` : ''} (${ref.symbols.join(', ')})`)
   }
+}
+
+/**
+ * 调用证据行（前 8 条；超出计数与封顶标记）。
+ * @param {object} value - execute 的结果。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function symbolCallEvidenceLines(value, lines) {
   const callImpact = value.callImpact ?? []
   for (const site of callImpact.slice(0, 8)) {
     lines.push(`- call evidence: ${site.path}${site.line ? `:${site.line}` : ''} (${site.caller || 'module'} → ${site.symbol} in ${site.target})`)
   }
   if (callImpact.length > 8) lines.push(`… ${callImpact.length - 8} more call site(s) omitted`)
   if (value.callImpactTruncated) lines.push(`… call evidence capped at ${MAX_CALL_IMPACT_ENTRIES}`)
+}
+
+/**
+ * 互相调用环行（前 3 组；代表回路超长时模块只给成员）。
+ * @param {object} value - execute 的结果。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function symbolCallCycleLines(value, lines) {
   for (const group of (value.callCycles ?? []).slice(0, 3)) {
     // 代表回路超长时模块只给成员，不再硬凑一条读不完的路径
     const route = group.path.length > 0
@@ -265,12 +323,29 @@ function renderSymbolScopeLines(value, lines) {
     lines.push(`- call cycle (${group.size} function(s)): ${route}${group.path.length === 0 ? ' (route omitted: cycle larger than display cap)' : ''}`)
   }
   if ((value.callCyclesTotal ?? 0) > 3) lines.push(`… ${value.callCyclesTotal - 3} more call cycle(s) containing changed symbol(s)`)
-  const blast = value.callBlast
-  if (blast && blast.callers > 0) {
-    const samples = (blast.samples ?? []).slice(0, 3).join(', ')
-    const atLeast = blast.truncated ? '≥' : ''
-    lines.push(`- call blast radius: ${atLeast}${blast.callers} caller function(s) across ${atLeast}${blast.sites} call site(s)${samples ? ` — e.g. ${samples}` : ''}${blast.callers >= (value.callBlastThreshold ?? 5) ? ' (shared contract)' : ''}${blast.truncated ? ' (capped per symbol)' : ''}`)
-  }
+}
+
+/**
+ * 调用爆炸半径行（有调用方时输出；共享契约/封顶标记内联）。
+ * @param {{callers?:number, sites?:number, samples?:string[], truncated?:boolean}|undefined} blast
+ *   爆炸半径统计。
+ * @param {number} threshold - 共享契约阈值。
+ * @returns {string} 半径行（无调用方为空串）。
+ */
+function callBlastLine(blast, threshold) {
+  if (!blast || blast.callers <= 0) return ''
+  const samples = (blast.samples ?? []).slice(0, 3).join(', ')
+  const atLeast = blast.truncated ? '≥' : ''
+  return `- call blast radius: ${atLeast}${blast.callers} caller function(s) across ${atLeast}${blast.sites} call site(s)${samples ? ` — e.g. ${samples}` : ''}${blast.callers >= (threshold ?? 5) ? ' (shared contract)' : ''}${blast.truncated ? ' (capped per symbol)' : ''}`
+}
+
+/**
+ * 使用点证据行（前 8 个；无命中但已扫描时给"未发现"提示；不可读文件单列）。
+ * @param {object} value - execute 的结果。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function symbolUsageLines(value, lines) {
   const usages = value.usages ?? []
   if (usages.length > 0) {
     lines.push('Usage evidence (lexical occurrences, not resolved call sites):')
@@ -284,6 +359,18 @@ function renderSymbolScopeLines(value, lines) {
   if ((value.usagesUnreadable ?? []).length > 0) {
     lines.push(`Unreadable for usage scan: ${value.usagesUnreadable.join(', ')} (usage unknown, not absent)`)
   }
+}
+
+function renderSymbolScopeLines(value, lines) {
+  if (value.scope !== 'symbol') return
+  lines.push(symbolSummaryLine(value))
+  if ((value.unmatchedSymbols ?? []).length > 0) lines.push(`Unmatched symbols: ${value.unmatchedSymbols.join(', ')}`)
+  symbolImportEvidenceLines(value, lines)
+  symbolCallEvidenceLines(value, lines)
+  symbolCallCycleLines(value, lines)
+  const blastLine = callBlastLine(value.callBlast, value.callBlastThreshold)
+  if (blastLine) lines.push(blastLine)
+  symbolUsageLines(value, lines)
 }
 
 /**
