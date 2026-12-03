@@ -5,6 +5,29 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.383.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for health, re-exports and architecture baseline
+  (test-only)**: three new test files (27 tests, no product-code changes).
+  `test/health-edges.test.js` (11) lifts `health.js` branches 94.44 → 99.07 —
+  gap ordering tie-breaks and the 5-entry cap, card digest fresh/stale,
+  citation-count normalization, every penalty cap (citation 40/20/20, hub
+  8/15, layer 30, duplicate 20, complexity 20, cycle 60), the mutually
+  exclusive wiki-issue chain, the 4-issue report cap, and the grade/score
+  edge cases. `test/reexports-edges.test.js` (7) lifts `reexports.js`
+  branches 89.95 → 93.07 — the Dart `part` union-find **path-compression
+  loop** (only reachable with a depth-2 chain), malformed/self/part-less
+  edge guards, single-member groups, `barrelFiles` dedupe, and the
+  Python/JS/Rust/Go/Dart export-name semantics of `exportedNamesByFile` /
+  `starExportedNamesByFile` / `wildcardImportedNamesByFile`.
+  `test/arch-baseline-edges.test.js` (9) lifts `arch-baseline.js` branches
+  93.94 → 94.76 — violation-fallback pair aggregation, cycle member
+  filtering, unresolved dedupe, the `highTotal` fallback, defensive input
+  normalization, and the score comparison branches. Whole-suite branches
+  91.44 → 91.61 with all nine gates green; no parser or schema change.
+
 ## [0.382.0] - 2026-12-04
 
 ### Changed

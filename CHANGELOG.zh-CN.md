@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.383.0] - 2026-12-04
+
+- **分支覆盖率批次二：health / reexports / arch-baseline（纯测试）**：
+  三个新测试文件（27 个测试，无产品代码变更）。
+  test/health-edges.test.js（11）把 health.js 分支 94.44 → 99.07——
+  gaps 排序决胜与 5 条截断、卡片 digest 新鲜/陈旧、引用计数归一、
+  各档罚分上限（引用 40/20/20、hub 8/15、层违规 30、重复块 20、
+  高复杂度 20、环 60）、wikiIssues 互斥链、待办前 4 条、等级与分值
+  边界。test/reexports-edges.test.js（7）把 reexports.js 分支
+  89.95 → 93.07——Dart part 并查集的**路径压缩循环**（深度 2 链才
+  触发）、坏边/自引用守卫、单成员组、barrelFiles 去重、
+  exportedNamesByFile/starExportedNamesByFile/wildcardImportedNamesByFile
+  的 Python/JS/Rust/Go/Dart 导出语义。test/arch-baseline-edges.test.js
+  （9）把 arch-baseline.js 分支 93.94 → 94.76——violations 兜底聚合、
+  cycles 成员过滤、unresolved 去重、highTotal 回退、防御性输入归一、
+  分值比较分支。全仓分支 91.44 → 91.61，九项门禁全绿；无解析器或
+  schema 变更。
+
 ## [0.382.0] - 2026-12-04
 
 - **分支覆盖率批次：架构影响 / 卡片参数与渲染 / 引用漂移（纯测试）**：
