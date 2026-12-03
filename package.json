@@ -1,6 +1,6 @@
 {
   "name": "dsh-repowiki",
-  "version": "0.354.0-dev",
+  "version": "0.355.0-dev",
   "private": true,
   "description": "Symbol-level repository knowledge index, task context packs, impact analysis, cards and wiki for DeepSeek Harness",
   "license": "MIT",

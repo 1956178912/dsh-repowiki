@@ -3,11 +3,25 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
-## [0.354.0-dev] - 2026-12-01
+## [0.355.0-dev] - 2026-12-03
 
-- **开发版（develop）**：追踪上游 dsh 破坏性改动（[UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md)
-  UB-001..UB-012：12 条全部已解决——4 条源码/文档/审计级裁决，8 条架构免疫）。
-  本条目为预发布标记，发版时由 stable 流程改写为正式版本条目。
+- **开发版（develop）**：基线已切换到 release/v0.354.0 快照；继续追踪上游
+  dsh 破坏性改动（[UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) UB-001..UB-012：
+  12 条全部已解决）。本条目为预发布标记，发版时由 stable 流程改写。
+
+## [0.354.0] - 2026-12-03
+
+- **DSH 上游双分支治理（BA1–BA10）**：stable/develop 分治 + upstream-mirror
+  纯净镜像 + release/vX.Y 冻结快照 + verify-branches 门禁；UPSTREAM-BREAKING
+  登记 UB-001..UB-012（**12 条全部已解决**：四条经源码令牌校验/文档级裁决/
+  seam 契约审计，八条架构免疫，无需新宿主构建）。基线锁定 dsh 0.2.2-rc.5。
+- **复杂度治理收官（BA11–BA75）**：全仓**高复杂度函数 135 → 0、复杂度负担
+  736 → 0、max 86 → 14、架构分 45 → 65**；35 个文件清零（src 全部产品代码 +
+  scripts 全部工具），每批次经九道门禁与路径化 A/B 等价性差分验证，基线
+  （环组/重复块/未解析导入）全程不变。测试 1043 → 1058。
+- **工程卫生守卫（BA76–BA77）**：npm run lint 完全清零（0 error 0 warning）；
+  新增零依赖自定义规则 `local/no-double-jsdoc` 拦截重构残留的孤儿 JSDoc，
+  一次性清除 78 块死亡文档（−794 行）。
 
 ## [0.353.0] - 2026-12-01
 
