@@ -5,6 +5,38 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.357.0] - 2026-12-03
+
+### Changed
+
+- **repowiki-generate render matrix and synthesis defenses (test-only)**: the
+  generate tool's branch coverage goes 84.04% → 92.47% (99.71% lines) with a
+  dedicated suite (`test/tool-generate-branches.test.js`, 15 tests) and no
+  product-code changes. The pure `output.render` matrix covers the
+  skip-fresh citation-digest states (missing digests, fully verified,
+  partial with reason counts), the generated-report sub-lines (retries,
+  failed pages, renamed slugs, orphaned pages, prompt truncation, citation
+  drift, the untracked-citation note with and without reasons, cancellation
+  and the multi-locale per-line summary) and the hint fallbacks.
+  `sanitizeSources` is unit-checked for non-array input, non-string/empty/
+  overlong/backtick-wrapped entries, duplicates, the per-section cap and
+  unknown paths. `execute` defenses run against real fixtures: a missing or
+  invalid-JSON architecture baseline and a deleted cited source file (the
+  deterministic architecture page is still generated), a hand-written card
+  whose frontmatter lacks `sourceDigest`/`tags`, a subagent page without
+  `sections`, a subagent result without `stopReason` (empty-result path via
+  a card-only project without an index), an activation that throws an error
+  without a message (`unknown error` diagnostic while the architecture page
+  still generates), a cancellation arriving during synthesis (no pages
+  written, orphaned pages not inferred, actionable re-run hint), a wiki
+  locale directory replaced by a file (per-page write failures plus the
+  manifest failure recorded as `_index.json`), and a manifest whose
+  digests match but whose architecture page is missing (no fresh
+  short-circuit; the page is restored). The full suite grows
+  1094 → 1109 and repo-wide branch coverage 87.93% → 88.11%
+  (lines 98.34%, functions 96.78%); lint, both typecheck configs, the
+  secret scan, `verify:arch` and `verify:wiki` stay green.
+
 ## [0.356.0] - 2026-12-03
 
 ### Changed
