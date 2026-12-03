@@ -166,8 +166,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v61：JS/TS 提取改为字符串+注释双遮蔽状态机（跨行模板字面量与
  *       行/块注释内的 require/import 不登记），多行语句拼接收紧到
  *       具名导入/导出头——export class/function 头不再吞入函数体，
- *       体内 require 不再重复登记且行号不再错挂声明头。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 61
+ *       体内 require 不再重复登记且行号不再错挂声明头。旧缓存需重提取。
+ *  v62：JS/TS 单行对象字面量方法登记——`const obj = { run() { … } }`
+ *       的开启行 `{` 之后此前不扫描：方法 run 不进符号表，其定义行
+ *       签名被调用点提取当作调用点，run 在别处唯一定义时产生假的
+ *       跨文件调用边。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 62
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

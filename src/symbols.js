@@ -685,6 +685,42 @@ function jsIsExported(m, raw) {
 }
 
 /**
+ * 单行对象字面量开启行上的方法序列：`const NAME = { a() { … }, b() { … } }`。
+ *
+ * 多行形态从下一行起逐行匹配方法，但开启行首个 `{` 之后若还有内容，
+ * 此前完全不扫描——方法漏登符号表，且定义行的 `name(` 会被调用点
+ * 提取当作调用点：若 name 在别处唯一定义，解析出假的跨文件调用边。
+ * 这里逐个提取（花括号配平跳过已处理方法的方法体，上限 20 个，
+ * 异常输入有界）。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} raw - 当前行原文。
+ * @param {{name:string, end:number}} objCtx - 对象字面量上下文。
+ * @returns {void}
+ */
+function pushJsObjectMethodsOnOpener(symbols, lines, i, raw, objCtx) {
+  const braceAt = raw.indexOf('{')
+  if (braceAt < 0) return
+  let tail = raw.slice(braceAt + 1).replace(/^\s+/, '')
+  for (let guard = 0; guard < 20 && tail.trim(); guard += 1) {
+    const methName = matchObjectMethod(tail)
+    if (!methName || JS_METHOD_BLACKLIST.has(methName)) return
+    pushJsObjectMethod(symbols, lines, i, tail, objCtx)
+    // 表达式体（箭头属性）没有可定位的块边界，停止同行扫描
+    const open = tail.indexOf('{')
+    if (open < 0) return
+    let depth = 1
+    let cursor = open + 1
+    for (; cursor < tail.length && depth > 0; cursor += 1) {
+      if (tail[cursor] === '{') depth += 1
+      else if (tail[cursor] === '}') depth -= 1
+    }
+    tail = tail.slice(cursor).replace(/^\s*,\s*/, '').replace(/^\s+/, '')
+  }
+}
+
+/**
  * 提取 JS/TS 符号。
  * @param {string[]} lines - 代码行。
  * @returns {SymbolInfo[]} 符号列表（按行序）。
@@ -706,7 +742,11 @@ function extractJsLike(lines) {
 
     if (lastFunc && i >= lastFunc.end) lastFunc = null
     const opened = jsOpenObjectContext(raw, lines, i, lastFunc)
-    if (opened) objCtx = opened
+    if (opened) {
+      objCtx = opened
+      // 单行对象字面量：开启行 `{` 之后还有方法定义，立即登记并消除假调用点
+      pushJsObjectMethodsOnOpener(symbols, lines, i, raw, objCtx)
+    }
     // 对象字面量内的方法：归属开启行的变量名（工具定义的 execute 入口）
     if (objCtx && i <= objCtx.end) {
       const adv = pushJsObjectMethod(symbols, lines, i, rest, objCtx)

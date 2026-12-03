@@ -5,6 +5,32 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.377.0] - 2026-12-04
+
+### Fixed
+
+- **Symbol extraction: register one-line object-literal methods and eliminate
+  the resulting phantom call edges**: `const obj = { run() { victim(); } }`
+  was half-parsed. Multi-line object literals (`const NAME = {` followed by
+  method lines, supported since v0.308.0) worked, but the opener line's
+  `{` onward was never scanned, so a one-line literal registered no method
+  symbol **and** the definition line's `run(` signature was picked up as a
+  call site — when `run` was uniquely defined in another file (for example
+  `export function run` in `b.js`), the call resolver built a phantom
+  cross-file edge `a.js(module) → b.js#run`. `extractJsLike` now walks the
+  opener line after the first `{` with `pushJsObjectMethodsOnOpener`:
+  methods are matched with the existing `matchObjectMethod` forms (shorthand,
+  arrow and `name: function` properties), attributed to the enclosing
+  variable, bodies are skipped via brace balancing so nested literals cannot
+  be mis-attributed, and the scan is bounded at 20 methods. With the method
+  in the symbol table the callgraph's defined-here set stops treating the
+  signature as a call site, so both defects close with one fix. Parser
+  version 61 → 62 (existing indexes rebuild once); symbol/call output is
+  otherwise byte-identical on the AITester and skillspector corpora.
+  Regression tests in `test/symbols-oneline-objects.test.js` cover symbol
+  registration, multiple methods on one opener line, phantom-call-site
+  removal and an end-to-end `buildIndex` check of the phantom edge.
+
 ## [0.376.0] - 2026-12-04
 
 ### Changed

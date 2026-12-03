@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.377.0] - 2026-12-04
+
+- **符号提取修复：登记单行对象字面量方法并消除假调用边**：
+  `const obj = { run() { victim(); } }` 此前只解析了一半——多行形态
+  （`const NAME = {` 后续行的方法，v0.308.0 起支持）正常，但开启行
+  `{` 之后完全不扫描：方法 `run` 不进符号表，且定义行的 `run(` 签名
+  被调用点提取当作调用点——当 `run` 在其他文件唯一定义（如 b.js 的
+  `export function run`）时，解析出假调用边 `a.js(模块) → b.js#run`。
+  `extractJsLike` 现以 `pushJsObjectMethodsOnOpener` 扫描开启行首个
+  `{` 之后的内容：复用既有 `matchObjectMethod` 三种方法形态（简写/
+  箭头/`name: function` 属性），归属开启行变量名，花括号配平跳过方法体
+  防嵌套字面量误归属，上限 20 个方法。方法进入符号表后，调用图的
+  defined-here 集合不再把签名当调用点，两个缺陷一并消除。解析器
+  61 → 62（存量索引需重建一次）；AITester 与 skillspector 语料的
+  符号/调用输出与此前逐字节一致。回归测试
+  `test/symbols-oneline-objects.test.js` 覆盖符号登记、同一开启行
+  多方法、假调用点消除与 `buildIndex` 端到端假边检查。
+
 ## [0.376.0] - 2026-12-04
 
 - **docs 一致性：重构陈旧的舞台段落并刷新滚动文档**：两份 README 的
