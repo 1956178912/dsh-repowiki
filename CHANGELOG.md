@@ -5,6 +5,38 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.382.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for impact architecture, cards args/render and
+  citation drift (test-only)**: four new test files (35 tests, no
+  product-code changes). `test/impact-architecture-edges.test.js` (10)
+  lifts `impact-architecture.js` branches 84.62 → 100.00 — input
+  normalization (no args / non-array fields), non-integer threshold
+  fallback, cross-layer pair quadrants (changed side on `from`, duplicate
+  bucket counting, both-changed / same-layer / unmatched-layer /
+  non-impacted-other / malformed-edge guards), changed-layer dedupe,
+  tie-count layer ordering, the 20-layer cap, and the hot-spot short
+  circuit when a changed file is absent from the index.
+  `test/tool-cards-args-edges.test.js` (6) and
+  `test/tool-cards-render-edges.test.js` (10) lift `tool-cards.js`
+  branches 89.29 → 93.72 — the full `resolveCardsArgs` clamping matrix
+  (non-integer/zero/negative target·limit·offset·depth), transitive
+  imports/dependents depth expansion over an `a → b → c` chain, and the
+  render branch matrix (empty-state empty string vs `showing none`,
+  pagination ranges by file count, the `formatEdgeEntries` depth ×
+  symbols quadrants, usage/call-graph truncation and unreadable files,
+  hybrid/locale-fallback/hint assembly).
+  `test/citation-drift-edges.test.js` (9) lifts `citation-drift.js`
+  branches 92.86 → 95.74 — option fallbacks (non-integer/zero/negative
+  limits deep-equal the defaults), manifest field degradation (non-object
+  digests, non-string slug/title, empty fingerprint values), absolute and
+  Windows-drive unsafe paths, per-page issue grouping with source
+  ordering, page/issue caps, and the `readText` throw path.
+  Whole-suite branches 91.31 → 91.47 with all nine gates green; no parser
+  or schema change.
+
 ## [0.381.0] - 2026-12-04
 
 ### Fixed

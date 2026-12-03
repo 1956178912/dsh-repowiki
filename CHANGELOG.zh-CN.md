@@ -3,6 +3,27 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.382.0] - 2026-12-04
+
+- **分支覆盖率批次：架构影响 / 卡片参数与渲染 / 引用漂移（纯测试）**：
+  四个新测试文件（35 个测试，无产品代码变更）。
+  test/impact-architecture-edges.test.js（10）把 impact-architecture.js
+  分支 84.62 → 100.00——输入归一化（无参/非数组字段）、非整数阈值回退、
+  跨层对四象限（改动端在 from 侧、重复桶计数、两端同改/同层/未命中层/
+  另一端非受影响/坏边守卫）、改动层去重、并列计数层序、20 层上限、
+  改动文件不在索引时的热点短路。test/tool-cards-args-edges.test.js（6）
+  与 test/tool-cards-render-edges.test.js（10）把 tool-cards.js 分支
+  89.29 → 93.72——resolveCardsArgs 钳制全矩阵（非整数/零/负的
+  target·limit·offset·depth）、a→b→c 三级链的 imports/dependents 传递
+  展开、render 分支矩阵（空态空串 vs showing none、按文件数的分页范围、
+  formatEdgeEntries 的 depth×symbols 四象限、usage/callGraph 截断与
+  不可读文件、hybrid/locale 回退/hint 拼装）。test/citation-drift-
+  edges.test.js（9）把 citation-drift.js 分支 92.86 → 95.74——选项回退
+  （非整数/零/负上限与默认逐字段 deepEqual）、清单字段降级、绝对路径与
+  Windows 盘符不安全形态、按页归集与来源排序、页/条目上限、readText
+  抛错路径。全仓分支 91.31 → 91.47，九项门禁全绿；无解析器或 schema
+  变更。
+
 ## [0.381.0] - 2026-12-04
 
 - **符号提取修复：登记 Java/C# interface 与抽象方法签名**：
