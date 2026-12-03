@@ -3301,32 +3301,82 @@ function resolveRustUse(fromRel, specifier, indexed, crateRoots, crates, rootExp
   let segments = specifier.split('::').filter(Boolean)
   if (segments.length === 0) return null
   if (segments[0] === 'crate') {
-    const root = crateRoots.find(r => r === '.' || fromRel.startsWith(r + '/'))
-    if (!root) return null
-    const found = tryRustPath(root, segments.slice(1), indexed)
-    if (found) return found
-    // 路径未落到文件：可能是入口再导出（use crate::Foo / crate::prelude::Foo）
-    const entry = rustRootEntry(root, indexed)
-    if (!entry) return null
-    const exported = rootExports.get(entry)
-    const leaf = segments[segments.length - 1]
-    return exported && (exported.star || exported.names.has(leaf)) ? entry : null
+    return resolveCrateUse(segments, fromRel, indexed, crateRoots, rootExports)
   }
   if (segments[0] === 'self' || segments[0] === 'super') {
-    let dir = rustModuleDir(fromRel)
-    while (segments[0] === 'self' || segments[0] === 'super') {
-      if (segments[0] === 'super') dir = path.posix.dirname(dir)
-      segments = segments.slice(1)
-    }
-    return segments.length > 0 ? tryRustPath(dir, segments, indexed) : null
+    return resolveSelfSuperUse(segments, fromRel, indexed)
   }
   const crateDir = crates.get(segments[0])
   if (crateDir !== undefined) {
-    const sub = segments.slice(1)
-    if (sub.length === 0) return rustCrateEntry(crateDir, indexed)
-    const srcDir = crateDir === '' ? 'src' : `${crateDir}/src`
-    return tryRustPath(srcDir, sub, indexed) ?? rustCrateEntry(crateDir, indexed)
+    return resolveWorkspaceCrateUse(segments, indexed, crateDir)
   }
+  return resolveRustFallbackUse(fromRel, segments, indexed, crateRoots)
+}
+
+/**
+ * `use crate::...`：从所属 crate 根解析子路径；未落到文件时回退到入口
+ * 再导出（入口已导出该叶名才命中）。
+ * @param {string[]} segments - 全部分段（首个为 `crate`）。
+ * @param {string} fromRel - 引用方文件。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @param {string[]} crateRoots - crate 源码根目录（长优先）。
+ * @param {Map<string, {names:Set<string>, star:boolean}>} rootExports - crate 入口导出名。
+ * @returns {string|null} 命中文件。
+ */
+function resolveCrateUse(segments, fromRel, indexed, crateRoots, rootExports) {
+  const root = crateRoots.find(r => r === '.' || fromRel.startsWith(r + '/'))
+  if (!root) return null
+  const found = tryRustPath(root, segments.slice(1), indexed)
+  if (found) return found
+  // 路径未落到文件：可能是入口再导出（use crate::Foo / crate::prelude::Foo）
+  const entry = rustRootEntry(root, indexed)
+  if (!entry) return null
+  const exported = rootExports.get(entry)
+  const leaf = segments[segments.length - 1]
+  return exported && (exported.star || exported.names.has(leaf)) ? entry : null
+}
+
+/**
+ * `use self::...` / `use super::...`：从当前模块目录出发（super 逐级
+ * 上移），去掉前缀后按子路径解析。
+ * @param {string[]} segments - 全部分段（首个为 `self`/`super`）。
+ * @param {string} fromRel - 引用方文件。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @returns {string|null} 命中文件。
+ */
+function resolveSelfSuperUse(segments, fromRel, indexed) {
+  let dir = rustModuleDir(fromRel)
+  while (segments[0] === 'self' || segments[0] === 'super') {
+    if (segments[0] === 'super') dir = path.posix.dirname(dir)
+    segments = segments.slice(1)
+  }
+  return segments.length > 0 ? tryRustPath(dir, segments, indexed) : null
+}
+
+/**
+ * 命中工作区 crate 名的 `use`：子路径从该 crate 的 `src/` 解析，回退到
+ * crate 入口。
+ * @param {string[]} segments - 全部分段（首个为 crate 名）。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @param {string} crateDir - crate 根目录（根 crate 为空串）。
+ * @returns {string|null} 命中文件。
+ */
+function resolveWorkspaceCrateUse(segments, indexed, crateDir) {
+  const sub = segments.slice(1)
+  if (sub.length === 0) return rustCrateEntry(crateDir, indexed)
+  const srcDir = crateDir === '' ? 'src' : `${crateDir}/src`
+  return tryRustPath(srcDir, sub, indexed) ?? rustCrateEntry(crateDir, indexed)
+}
+
+/**
+ * 无前缀的 2015 风格 `use`：从所属 crate 根（根目录兜底）解析。
+ * @param {string} fromRel - 引用方文件。
+ * @param {string[]} segments - 全部分段。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @param {string[]} crateRoots - crate 源码根目录（长优先）。
+ * @returns {string|null} 命中文件。
+ */
+function resolveRustFallbackUse(fromRel, segments, indexed, crateRoots) {
   const root = crateRoots.find(r => r === '.' || fromRel.startsWith(r + '/')) ?? '.'
   return tryRustPath(root, segments, indexed)
 }
@@ -3793,29 +3843,13 @@ function resolveDependencyEdges(files, resolveCtx, kotlinTypeNames) {
       let symbols = imp.imported
       // 类型通配：精确命中前缀对应文件且该文件声明同名类型时，边指向该
       // 类型文件并按 `*` 潜在引用（resolveImportEdge 对包通配只给代表文件）
-      if (file.lang === 'kotlin' && typeof imp.specifier === 'string' && imp.specifier.endsWith('.*')
-        && Array.isArray(symbols) && symbols.length === 0) {
-        const prefix = imp.specifier.slice(0, -2)
-        const typeName = prefix.slice(prefix.lastIndexOf('.') + 1)
-        const target = resolveDottedSpecifier(prefix, resolveCtx.dottedPaths.kotlin)
-        if (target && kotlinTypeNames.get(target)?.has(typeName)) {
-          resolved = target
-          symbols = ['*']
-        }
+      const wildcard = kotlinWildcardEdge(file, imp, resolveCtx, kotlinTypeNames)
+      if (wildcard) {
+        resolved = wildcard.resolved
+        symbols = wildcard.symbols
       }
       if (resolved && resolved !== file.path) {
-        edges.push({
-          from: file.path,
-          to: resolved,
-          // 保留引用形态（import/export-from/require/mod）：再导出链解析
-          // 需要区分 barrel 的 `export * from` 与普通命名空间导入
-          kind: typeof imp.kind === 'string' && imp.kind ? imp.kind : EDGE_KIND_IMPORT,
-          // import/use/require 所在行：反向引用可定位到具体语句（v5）
-          line: imp.line,
-          symbols,
-          ...(Array.isArray(imp.aliases) && imp.aliases.length > 0 ? { aliases: imp.aliases } : {}),
-          ...(Array.isArray(imp.hidden) && imp.hidden.length > 0 ? { hidden: imp.hidden } : {}),
-        })
+        edges.push(importEdgeRecord(file, imp, resolved, symbols))
         // Go internal 规则：跨边界导入在真实构建中会编译失败，索引阶段告警
         if (file.lang === 'go') {
           const violation = goInternalViolation(file.path, resolved)
@@ -3825,6 +3859,50 @@ function resolveDependencyEdges(files, resolveCtx, kotlinTypeNames) {
     }
   }
   return { edges, internalViolations }
+}
+
+/**
+ * Kotlin 类型通配导入（`foo.Bar.*`）的边改写：精确命中前缀对应文件且该
+ * 文件声明同名类型时，边指向该类型文件并按 `*` 潜在引用。
+ * @param {{lang?:string, path:string}} file - 引用方文件。
+ * @param {{specifier?:string, imported?:Array}} imp - 导入记录。
+ * @param {object} resolveCtx - 解析上下文（dottedPaths 等）。
+ * @param {Map<string, Set<string>>} kotlinTypeNames - 文件 → Kotlin 类型名集合。
+ * @returns {{resolved:string, symbols:string[]}|null} 改写结果；不适用为 null。
+ */
+function kotlinWildcardEdge(file, imp, resolveCtx, kotlinTypeNames) {
+  if (file.lang !== 'kotlin' || typeof imp.specifier !== 'string' || !imp.specifier.endsWith('.*')
+    || !Array.isArray(imp.imported) || imp.imported.length !== 0) return null
+  const prefix = imp.specifier.slice(0, -2)
+  const typeName = prefix.slice(prefix.lastIndexOf('.') + 1)
+  const target = resolveDottedSpecifier(prefix, resolveCtx.dottedPaths.kotlin)
+  if (!target || !kotlinTypeNames.get(target)?.has(typeName)) return null
+  return { resolved: target, symbols: ['*'] }
+}
+
+/**
+ * 构造一条依赖边记录（保留引用形态以区分 barrel 的 `export * from` 与
+ * 普通命名空间导入；附行号与别名/排除信息）。
+ * @param {{path:string}} file - 引用方文件。
+ * @param {{kind?:string, line?:number, aliases?:Array, hidden?:Array}} imp - 导入记录。
+ * @param {string} resolved - 命中目标文件。
+ * @param {string[]} symbols - 引用符号列表。
+ * @returns {{from:string, to:string, kind:string, line?:number, symbols:string[],
+ *   aliases?:Array, hidden?:Array}} 边记录。
+ */
+function importEdgeRecord(file, imp, resolved, symbols) {
+  return {
+    from: file.path,
+    to: resolved,
+    // 保留引用形态（import/export-from/require/mod）：再导出链解析
+    // 需要区分 barrel 的 `export * from` 与普通命名空间导入
+    kind: typeof imp.kind === 'string' && imp.kind ? imp.kind : EDGE_KIND_IMPORT,
+    // import/use/require 所在行：反向引用可定位到具体语句（v5）
+    line: imp.line,
+    symbols,
+    ...(Array.isArray(imp.aliases) && imp.aliases.length > 0 ? { aliases: imp.aliases } : {}),
+    ...(Array.isArray(imp.hidden) && imp.hidden.length > 0 ? { hidden: imp.hidden } : {}),
+  }
 }
 
 /**
