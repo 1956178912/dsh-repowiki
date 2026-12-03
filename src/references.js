@@ -68,6 +68,72 @@ function lazyStarDefinitions(files) {
 }
 
 /**
+ * 取边的符号名列表（过滤空名；空表示副作用导入，返回 null）。
+ * @param {IndexEdge} edge - 索引边。
+ * @returns {string[]|null} 符号名列表；无符号级信息为 null。
+ */
+function edgeSymbolNames(edge) {
+  const names = (Array.isArray(edge.symbols) ? edge.symbols : [])
+    .filter(name => typeof name === 'string' && name.length > 0)
+  return names.length === 0 ? null : names
+}
+
+/**
+ * Python 星号导入按 __all__/下划线收窄（不把排除名当成潜在引用）。
+ * 不适用时原样返回。
+ * @param {IndexEdge} edge - 索引边。
+ * @param {string[]} names - 当前符号名列表。
+ * @param {Set<string>} pythonFiles - Python 文件集合。
+ * @param {Map<string, Set<string>>} pythonStarVisibility - 目标 → 星号可见名。
+ * @returns {string[]} 收窄后的符号名。
+ */
+function applyPythonStarNarrowing(edge, names, pythonFiles, pythonStarVisibility) {
+  if (names.includes('*') && pythonFiles.has(edge.from) && pythonStarVisibility.has(edge.to)) {
+    return [...pythonStarVisibility.get(edge.to)]
+  }
+  return names
+}
+
+/**
+ * Dart `hide`：星号导入排除指定名，按目标可导入名展开为具名潜在引用。
+ * 不适用时原样返回。
+ * @param {IndexEdge} edge - 索引边。
+ * @param {string[]} names - 当前符号名列表。
+ * @param {Map<string, Set<string>>} wildcardImports - 目标 → 通配可见名。
+ * @param {() => Map<string, Set<string>>} starDefinitionsOf - 惰性星号定义表。
+ * @returns {string[]} 收窄后的符号名。
+ */
+function applyDartHiddenNarrowing(edge, names, wildcardImports, starDefinitionsOf) {
+  if (names.includes('*') && Array.isArray(edge.hidden) && edge.hidden.length > 0) {
+    const visible = wildcardImports.get(edge.to)
+      ?? starDefinitionsOf().get(edge.to)
+      ?? new Set()
+    const hiddenSet = new Set(edge.hidden)
+    return [...visible].filter(name => !hiddenSet.has(name))
+  }
+  return names
+}
+
+/**
+ * Rust/Go/Dart 通配导入：私有项、方法与类体成员不是可导入符号，按
+ * 目标可见名展开；无符号信息或目标是 barrel 时保留 `*`（后者由再导出链处理）。
+ * 不适用时原样返回。
+ * @param {IndexEdge} edge - 索引边。
+ * @param {string[]} names - 当前符号名列表。
+ * @param {Map<string, Set<string>>} wildcardImports - 目标 → 通配可见名。
+ * @param {Set<string>} barrels - barrel 文件集合。
+ * @returns {string[]} 展开后的符号名。
+ */
+function applyWildcardVisibleNarrowing(edge, names, wildcardImports, barrels) {
+  if (names.length === 1 && names[0] === '*' && !barrels.has(edge.to)
+    && !(Array.isArray(edge.hidden) && edge.hidden.length > 0)) {
+    const visible = wildcardImports.get(edge.to)
+    if (visible) return [...visible]
+  }
+  return names
+}
+
+/**
  * 展开一条边的可引用符号名（星号/通配语义的 Language-specific 收窄）。
  * Python 星号导入按 __all__/下划线收窄；Dart `hide` 按目标可见名排除；
  * Rust/Go/Dart 通配导入只触达公开可导入项（私有项/方法/类体成员不是导入项；
@@ -81,33 +147,14 @@ function lazyStarDefinitions(files) {
 function expandEdgeSymbolNames(edge, {
   pythonFiles, pythonStarVisibility, wildcardImports, starDefinitionsOf, barrels,
 }) {
-  let names = (Array.isArray(edge.symbols) ? edge.symbols : [])
-    .filter(name => typeof name === 'string' && name.length > 0)
-  if (names.length === 0) return null // 副作用导入没有符号级引用信息
-  // Python 星号导入按 __all__/下划线收窄，不把排除名当成潜在引用
-  if (names.includes('*') && pythonFiles.has(edge.from) && pythonStarVisibility.has(edge.to)) {
-    names = [...pythonStarVisibility.get(edge.to)]
-    if (names.length === 0) return null
-  }
-  // Dart `hide`：星号导入排除指定名，按目标可导入名展开为具名潜在引用
-  if (names.includes('*') && Array.isArray(edge.hidden) && edge.hidden.length > 0) {
-    const visible = wildcardImports.get(edge.to)
-      ?? starDefinitionsOf().get(edge.to)
-      ?? new Set()
-    const hiddenSet = new Set(edge.hidden)
-    names = [...visible].filter(name => !hiddenSet.has(name))
-    if (names.length === 0) return null
-  }
-  // Rust/Go/Dart 通配导入：私有项、方法与类体成员不是可导入符号，按
-  // 目标可见名展开；无符号信息或目标是 barrel 时保留 `*`（后者由再导出链处理）。
-  if (names.length === 1 && names[0] === '*' && !barrels.has(edge.to)
-    && !(Array.isArray(edge.hidden) && edge.hidden.length > 0)) {
-    const visible = wildcardImports.get(edge.to)
-    if (visible) {
-      names = [...visible]
-      if (names.length === 0) return null
-    }
-  }
+  let names = edgeSymbolNames(edge)
+  if (names === null) return null // 副作用导入没有符号级引用信息
+  names = applyPythonStarNarrowing(edge, names, pythonFiles, pythonStarVisibility)
+  if (names.length === 0) return null
+  names = applyDartHiddenNarrowing(edge, names, wildcardImports, starDefinitionsOf)
+  if (names.length === 0) return null
+  names = applyWildcardVisibleNarrowing(edge, names, wildcardImports, barrels)
+  if (names.length === 0) return null
   return names
 }
 
@@ -251,33 +298,51 @@ export const MAX_IMPORT_DEPTH = 3
  */
 
 /**
- * 为检索命中的文件收集其 import 出边（"这个文件依赖谁"）。
- * `depth > 1` 时按 BFS 展开传递依赖（上限 MAX_IMPORT_DEPTH 跳）：同一
- * 目标只保留首次到达（最小跳数），命中文件本身不作为依赖返回。副作用
- * 导入（无具名符号）同样保留，因为出边语义关注"文件之间的关系"而非
- * 符号绑定。
- * @param {IndexEdge[]} [edges] - 索引中的依赖边。
- * @param {Array<{path:string}>} [matches] - searchIndex 的命中文件。
- * @param {number} [limit] - 返回条目上限（默认 MAX_IMPORT_ENTRIES）。
- * @param {number} [depth] - 展开跳数（1–MAX_IMPORT_DEPTH，默认 1）。
- * @returns {{imports: ImportEntry[], truncated: boolean}} 出边与截断标记。
+ * 归一化 BFS 展开跳数（1–MAX_IMPORT_DEPTH）。
+ * @param {number} depth - 调用方传入的跳数。
+ * @returns {number} 生效跳数。
  */
-export function importsFor(edges = [], matches = [], limit = MAX_IMPORT_ENTRIES, depth = 1) {
-  const maxDepth = Number.isInteger(depth)
+function importDepthMax(depth) {
+  return Number.isInteger(depth)
     ? Math.min(MAX_IMPORT_DEPTH, Math.max(1, depth))
     : 1
+}
+
+/**
+ * 依赖边按 `from` 或 `to` 一侧分组（自引用忽略）。
+ * @param {IndexEdge[]} edges - 索引边。
+ * @param {'from'|'to'} key - 分组所用的一侧。
+ * @returns {Map<string, IndexEdge[]>} 键文件 → 边列表（保持原顺序）。
+ */
+function edgesGroupedBy(edges, key) {
   /** @type {Map<string, IndexEdge[]>} */
-  const byFrom = new Map()
+  const grouped = new Map()
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.from === edge.to) continue
-    const list = byFrom.get(edge.from)
+    const list = grouped.get(edge[key])
     if (list) list.push(edge)
-    else byFrom.set(edge.from, [edge])
+    else grouped.set(edge[key], [edge])
   }
+  return grouped
+}
+
+/**
+ * 沿一个方向做有界 BFS 展开（importsFor 与 dependentsFor 的共享实现）：
+ * 同一文件只保留首次到达（最小跳数），命中文件本身不作为结果返回，
+ * 结果按 limit 有界并标记截断；无具名符号的副作用导入同样计入
+ * （影响面关注文件之间的关系）。
+ * @param {Map<string, IndexEdge[]>} grouped - 按起点侧分组的边表。
+ * @param {Array<{path:string}>} matches - 检索命中的文件。
+ * @param {number} limit - 返回条目上限。
+ * @param {number} maxDepth - 展开跳数上限。
+ * @param {'from'|'to'} expand - 展开到的另一侧。
+ * @returns {{entries:ImportEntry[], truncated:boolean}} 条目与截断标记。
+ */
+function directionEntries(grouped, matches, limit, maxDepth, expand) {
   /** @type {ImportEntry[]} */
-  const imports = []
-  /** 已记录/已作为起点的文件：避免把命中文件自身列为依赖，并保证去重。 */
+  const entries = []
+  /** 已记录/已作为起点的文件：避免把命中文件自身列为结果，并保证去重。 */
   const seen = new Set(matches.map(match => match.path))
   /** @type {Array<{path:string, depth:number}>} */
   const queue = matches.map(match => ({ path: match.path, depth: 0 }))
@@ -286,25 +351,42 @@ export function importsFor(edges = [], matches = [], limit = MAX_IMPORT_ENTRIES,
   while (head < queue.length && !truncated) {
     const { path: current, depth: currentDepth } = queue[head++]
     if (currentDepth >= maxDepth) continue
-    for (const edge of byFrom.get(current) ?? []) {
-      if (seen.has(edge.to)) continue
-      if (imports.length >= limit) {
+    for (const edge of grouped.get(current) ?? []) {
+      const next = expand === 'to' ? edge.to : edge.from
+      if (seen.has(next)) continue
+      if (entries.length >= limit) {
         truncated = true
         break
       }
-      seen.add(edge.to)
-      const symbols = (Array.isArray(edge.symbols) ? edge.symbols : [])
-        .filter(name => typeof name === 'string' && name.length > 0)
-      imports.push({
-        path: edge.to,
+      seen.add(next)
+      entries.push({
+        path: next,
         ...(Number.isInteger(edge.line) && edge.line > 0 ? { line: edge.line } : {}),
-        symbols,
+        symbols: (Array.isArray(edge.symbols) ? edge.symbols : [])
+          .filter(name => typeof name === 'string' && name.length > 0),
         depth: currentDepth + 1,
       })
-      queue.push({ path: edge.to, depth: currentDepth + 1 })
+      queue.push({ path: next, depth: currentDepth + 1 })
     }
   }
-  return { imports, truncated }
+  return { entries, truncated }
+}
+
+/**
+ * 为检索命中的文件收集依赖（"我依赖谁"）。
+ * `depth > 1` 时按正向 BFS 展开传递依赖（上限 MAX_IMPORT_DEPTH 跳）：
+ * 同一文件只保留首次到达（最小跳数），命中文件本身不作为依赖返回。
+ * @param {IndexEdge[]} [edges] - 索引中的依赖边。
+ * @param {Array<{path:string}>} [matches] - searchIndex 的命中文件。
+ * @param {number} [limit] - 返回条目上限（默认 MAX_IMPORT_ENTRIES）。
+ * @param {number} [depth] - 展开跳数（1–MAX_IMPORT_DEPTH，默认 1）。
+ * @returns {{imports:ImportEntry[], truncated:boolean}} 依赖与截断标记。
+ */
+export function importsFor(edges = [], matches = [], limit = MAX_IMPORT_ENTRIES, depth = 1) {
+  const { entries, truncated } = directionEntries(
+    edgesGroupedBy(edges, 'from'), matches, limit, importDepthMax(depth), 'to',
+  )
+  return { imports: entries, truncated }
 }
 
 /**
@@ -317,51 +399,13 @@ export function importsFor(edges = [], matches = [], limit = MAX_IMPORT_ENTRIES,
  * @param {Array<{path:string}>} [matches] - searchIndex 的命中文件。
  * @param {number} [limit] - 返回条目上限（默认 MAX_IMPORT_ENTRIES）。
  * @param {number} [depth] - 展开跳数（1–MAX_IMPORT_DEPTH，默认 1）。
- * @returns {{dependents: ImportEntry[], truncated: boolean}} 依赖方与截断标记。
+ * @returns {{dependents:ImportEntry[], truncated:boolean}} 依赖方与截断标记。
  */
 export function dependentsFor(edges = [], matches = [], limit = MAX_IMPORT_ENTRIES, depth = 1) {
-  const maxDepth = Number.isInteger(depth)
-    ? Math.min(MAX_IMPORT_DEPTH, Math.max(1, depth))
-    : 1
-  /** @type {Map<string, IndexEdge[]>} */
-  const byTo = new Map()
-  for (const edge of edges) {
-    if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
-    if (edge.from === edge.to) continue
-    const list = byTo.get(edge.to)
-    if (list) list.push(edge)
-    else byTo.set(edge.to, [edge])
-  }
-  /** @type {ImportEntry[]} */
-  const dependents = []
-  /** 已记录/已作为起点的文件：避免把命中文件自身列为依赖方，并保证去重。 */
-  const seen = new Set(matches.map(match => match.path))
-  /** @type {Array<{path:string, depth:number}>} */
-  const queue = matches.map(match => ({ path: match.path, depth: 0 }))
-  let truncated = false
-  let head = 0
-  while (head < queue.length && !truncated) {
-    const { path: current, depth: currentDepth } = queue[head++]
-    if (currentDepth >= maxDepth) continue
-    for (const edge of byTo.get(current) ?? []) {
-      if (seen.has(edge.from)) continue
-      if (dependents.length >= limit) {
-        truncated = true
-        break
-      }
-      seen.add(edge.from)
-      const symbols = (Array.isArray(edge.symbols) ? edge.symbols : [])
-        .filter(name => typeof name === 'string' && name.length > 0)
-      dependents.push({
-        path: edge.from,
-        ...(Number.isInteger(edge.line) && edge.line > 0 ? { line: edge.line } : {}),
-        symbols,
-        depth: currentDepth + 1,
-      })
-      queue.push({ path: edge.from, depth: currentDepth + 1 })
-    }
-  }
-  return { dependents, truncated }
+  const { entries, truncated } = directionEntries(
+    edgesGroupedBy(edges, 'to'), matches, limit, importDepthMax(depth), 'from',
+  )
+  return { dependents: entries, truncated }
 }
 
 /**
