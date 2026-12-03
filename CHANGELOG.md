@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.376.0] - 2026-12-04
+
+### Changed
+
+- **Docs consistency: restructure the stale stage paragraphs and refresh the
+  rolling docs**: both READMEs carried a ~3,000-word single-sentence "current
+  stage" paragraph that stopped at v0.293.0 while the project is at v0.375.0.
+  Rather than padding 82 more versions into an unmaintainable run-on, the
+  paragraph is replaced by a stable capability summary plus pointers to
+  CHANGELOG.md (the complete version-by-version record), docs/coverage.md
+  (plan-to-implementation audit) and docs/compatibility.md (asset versions and
+  read compatibility) — the summary carries no version literal, so it cannot
+  go stale with releases. `docs/coverage.md` fixes `INDEX_SCHEMA_VERSION=9`
+  → 10 and gains two rolling rows (the v0.370/v0.371 extraction-truth fixes
+  and the v0.372–v0.375 branch-coverage batches; the audit previously stopped
+  at v0.354.0). `docs/compatibility.md` documents parser versions v59–v61
+  (Verilog `macromodule` matching, string-literal-aware require/import
+  extraction, the cross-line string/comment masking state machine and the
+  multi-line statement join tightening), keeping the authoritative
+  index-read-compatibility table current. The docs-consistency guard
+  (`test/docs-consistency.test.js`) caught a wording drift in the rewrite
+  (it requires the exact `47-language indexing` / `零依赖符号索引、47 语言`
+  patterns) and is green after the fix; all nine gates stay green with no
+  product-code changes.
+
 ## [0.375.0] - 2026-12-04
 
 ### Changed
