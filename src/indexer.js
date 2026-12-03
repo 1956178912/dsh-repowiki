@@ -318,9 +318,7 @@ function comparePath(a, b) {
  * @returns {Promise<void>}
  */
 async function walk(fs, rootAbs, dirPath, exclude, maxFiles, depth, sourceFiles, manifests, ignoreRules, budget, prefetcher, signal) {
-  if (budget.aborted) return
-  if (depth > MAX_DEPTH) return
-  if (budget.count >= maxFiles) { budget.stopped = true; return }
+  if (walkEarlyStop(budget, depth, maxFiles)) return
   let entries
   try {
     entries = await prefetcher.list(dirPath)
@@ -331,25 +329,12 @@ async function walk(fs, rootAbs, dirPath, exclude, maxFiles, depth, sourceFiles,
   entries = [...entries].sort(compareEntryName)
   // 预取窗口：进入某个子目录前，提前发起它之后 limit 个兄弟目录的
   // listDir（DFS 顺序不变；只是把后续 RTT 重叠起来）。
-  const childDirs = entries
-    .filter(entry => entry.type === 'directory' && !exclude.has(entry.name))
-    .map(entry => entry.target.displayPath)
+  const childDirs = walkChildDirs(entries, exclude)
   const childIndex = new Map(childDirs.map((dir, index) => [dir, index]))
   let nextToStart = 0
   // 嵌套忽略：只在该目录确实包含规则文件时读取（不额外 stat），
   // 更深目录的规则后置，天然获得更高优先级。
-  let rules = ignoreRules
-  if (depth > 0) {
-    const names = new Set(entries.filter(entry => entry.type === 'file').map(entry => entry.name))
-    if (names.has('.gitignore') || names.has('.repowikiignore')) {
-      const dirRel = toRelative(dirPath, rootAbs)
-      if (dirRel) {
-        const local = await loadIgnoreRules(fs, dirPath, dirRel)
-        if (local.rules.length > 0) rules = [...ignoreRules, ...local.rules]
-        if (local.warnings.length > 0) budget.ignoreWarnings?.push(...local.warnings.map(w => `${dirRel}/${w}`))
-      }
-    }
-  }
+  const rules = (await walkNestedRules(fs, entries, depth, ignoreRules, dirPath, rootAbs, budget)) ?? ignoreRules
   for (const entry of entries) {
     if (signal?.aborted) { budget.aborted = true; return }
     if (budget.count >= maxFiles) { budget.stopped = true; return }
@@ -363,13 +348,7 @@ async function walk(fs, rootAbs, dirPath, exclude, maxFiles, depth, sourceFiles,
     }
     if (isDir) {
       if (exclude.has(entry.name)) continue
-      const position = childIndex.get(entry.target.displayPath)
-      if (position !== undefined) {
-        while (nextToStart < childDirs.length && nextToStart <= position + WALK_PREFETCH_LIMIT) {
-          prefetcher.start(childDirs[nextToStart])
-          nextToStart++
-        }
-      }
+      nextToStart = walkPrefetchSiblings(childIndex, childDirs, nextToStart, entry.target.displayPath, prefetcher)
       // 用条目自带的 displayPath 递归（权威路径），不另行 path.join 拼接：
       // Windows 上 path.posix.join 与 listDir 返回的原生反斜杠 displayPath
       // 形态不一致（D:\x/d00 ≠ D:\x\d00），会让 walk 无法命中预取器的
@@ -377,16 +356,98 @@ async function walk(fs, rootAbs, dirPath, exclude, maxFiles, depth, sourceFiles,
       // 在途上限；预取结果也被白白丢弃（Windows 下纯无收益）。
       await walk(fs, rootAbs, entry.target.displayPath, exclude, maxFiles, depth + 1, sourceFiles, manifests, rules, budget, prefetcher, signal)
     } else if (entry.type === 'file') {
-      budget.count++
-      if (MANIFEST_FILES[rel] || isConfigManifest(rel, entry.name)) {
-        manifests.push({ abs: entry.target.displayPath, rel })
-      } else {
-        const ext = rel.slice(rel.lastIndexOf('.') + 1)
-        if (EXTENSION_LANGS[ext]) {
-          sourceFiles.push({ abs: entry.target.displayPath, rel })
-        }
-      }
+      walkFileEntry(entry, rel, budget, sourceFiles, manifests)
     }
+  }
+}
+
+/**
+ * 遍历的三道前置闸门：调用方取消、深度超限、预算用尽（stopped 表示
+ * 遍历确因预算提前终止）。
+ * @param {{aborted?:boolean, count:number, stopped?:boolean}} budget - 文件计数预算。
+ * @param {number} depth - 当前深度。
+ * @param {number} maxFiles - 文件上限。
+ * @returns {boolean} 需要停止为 true。
+ */
+function walkEarlyStop(budget, depth, maxFiles) {
+  if (budget.aborted) return true
+  if (depth > MAX_DEPTH) return true
+  if (budget.count >= maxFiles) { budget.stopped = true; return true }
+  return false
+}
+
+/**
+ * 取当前目录需要递归的子目录（按条目顺序，排除被排除的目录名）。
+ * @param {Array<{type:string, name:string, target:{displayPath:string}}>} entries
+ *   已排序目录条目。
+ * @param {Set<string>} exclude - 排除目录名集合。
+ * @returns {string[]} 子目录 displayPath 列表。
+ */
+function walkChildDirs(entries, exclude) {
+  return entries
+    .filter(entry => entry.type === 'directory' && !exclude.has(entry.name))
+    .map(entry => entry.target.displayPath)
+}
+
+/**
+ * 读取目录内的嵌套忽略规则（.gitignore/.repowikiignore），追加在根规则
+ * 之后（更深目录的规则后置，天然获得更高优先级）；无规则文件或无有效
+ * 规则时返回 null（沿用上层规则）。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {Array<{type:string, name:string}>} entries - 目录条目。
+ * @param {number} depth - 当前深度（0 为根目录，不读嵌套规则）。
+ * @param {Array<object>} ignoreRules - 上层忽略规则。
+ * @param {string} dirPath - 当前目录绝对路径。
+ * @param {string} rootAbs - 项目根绝对路径。
+ * @param {{ignoreWarnings?:string[]}} budget - 预算（告警写入侧）。
+ * @returns {Promise<Array<object>|null>} 合并后的规则；无变化返回 null。
+ */
+async function walkNestedRules(fs, entries, depth, ignoreRules, dirPath, rootAbs, budget) {
+  if (depth === 0) return null
+  const names = new Set(entries.filter(entry => entry.type === 'file').map(entry => entry.name))
+  if (!names.has('.gitignore') && !names.has('.repowikiignore')) return null
+  const dirRel = toRelative(dirPath, rootAbs)
+  if (!dirRel) return null
+  const local = await loadIgnoreRules(fs, dirPath, dirRel)
+  if (local.warnings.length > 0) budget.ignoreWarnings?.push(...local.warnings.map(w => `${dirRel}/${w}`))
+  return local.rules.length > 0 ? [...ignoreRules, ...local.rules] : null
+}
+
+/**
+ * 对进入的子目录提前发起其兄弟目录的列举预取（不改变 DFS 访问顺序）。
+ * @param {Map<string, number>} childIndex - 子目录 displayPath → 顺序位置。
+ * @param {string[]} childDirs - 子目录列表。
+ * @param {number} nextToStart - 下一个待预取位置。
+ * @param {string} displayPath - 当前进入的子目录。
+ * @param {{start:(dirPath:string)=>void}} prefetcher - 目录列举预取器。
+ * @returns {number} 更新后的下一个待预取位置。
+ */
+function walkPrefetchSiblings(childIndex, childDirs, nextToStart, displayPath, prefetcher) {
+  const position = childIndex.get(displayPath)
+  if (position === undefined) return nextToStart
+  while (nextToStart < childDirs.length && nextToStart <= position + WALK_PREFETCH_LIMIT) {
+    prefetcher.start(childDirs[nextToStart])
+    nextToStart++
+  }
+  return nextToStart
+}
+
+/**
+ * 处理一个文件条目：计入预算并按清单/源码后缀分流。
+ * @param {{name:string, target:{displayPath:string}}} entry - 文件条目。
+ * @param {string} rel - 根相对路径。
+ * @param {{count:number}} budget - 文件计数预算（计数写入侧）。
+ * @param {Array<{abs:string, rel:string}>} sourceFiles - 源码文件（写入侧）。
+ * @param {Array<{abs:string, rel:string}>} manifests - 清单文件（写入侧）。
+ * @returns {void}
+ */
+function walkFileEntry(entry, rel, budget, sourceFiles, manifests) {
+  budget.count++
+  if (MANIFEST_FILES[rel] || isConfigManifest(rel, entry.name)) {
+    manifests.push({ abs: entry.target.displayPath, rel })
+  } else {
+    const ext = rel.slice(rel.lastIndexOf('.') + 1)
+    if (EXTENSION_LANGS[ext]) sourceFiles.push({ abs: entry.target.displayPath, rel })
   }
 }
 
@@ -2264,34 +2325,90 @@ function buildPhpPsr4(manifestTexts) {
   const seen = new Set()
   for (const [rel, text] of Object.entries(manifestTexts)) {
     if (path.posix.basename(rel) !== 'composer.json' || typeof text !== 'string') continue
-    let pkg
-    try { pkg = JSON.parse(text) } catch { continue }
-    if (!pkg || typeof pkg !== 'object') continue
-    const baseDir = path.posix.dirname(rel)
-    for (const sectionName of ['autoload', 'autoload-dev']) {
-      const section = pkg[sectionName]
-      const psr4 = section && typeof section === 'object' ? section['psr-4'] : null
-      if (!psr4 || typeof psr4 !== 'object' || Array.isArray(psr4)) continue
-      for (const [rawPrefix, rawDirs] of Object.entries(psr4)) {
-        if (typeof rawPrefix !== 'string') continue
-        const prefix = rawPrefix.replace(/^\\+/, '').replace(/\\+$/, '')
-          .replace(/\\/g, '.').toLowerCase()
-        for (const rawDir of (Array.isArray(rawDirs) ? rawDirs : [rawDirs])) {
-          if (typeof rawDir !== 'string') continue
-          const dir = normalizeComposerDir(baseDir, rawDir)
-          if (dir === null) continue
-          const key = `${prefix}::${dir}`
-          if (seen.has(key)) continue
-          seen.add(key)
-          mappings.push({ prefix, dir })
-        }
-      }
-    }
+    mappings.push(...composerManifestPsr4(rel, text, seen))
   }
   return mappings.sort((a, b) =>
     b.prefix.length - a.prefix.length
     || dirDepth(a.dir) - dirDepth(b.dir)
     || a.dir.localeCompare(b.dir))
+}
+
+/**
+ * 从一个 composer.json 文本解析 PSR-4 映射（JSON 非法时返回空）。
+ * @param {string} rel - 清单相对路径。
+ * @param {string} text - composer.json 文本。
+ * @param {Set<string>} seen - 已登记映射键（去重写入侧）。
+ * @returns {Array<{prefix:string, dir:string}>} 本清单的 PSR-4 映射。
+ */
+function composerManifestPsr4(rel, text, seen) {
+  let pkg
+  try { pkg = JSON.parse(text) } catch { return [] }
+  if (!pkg || typeof pkg !== 'object') return []
+  const mappings = []
+  composerPsr4Sections(pkg, path.posix.dirname(rel), seen, mappings)
+  return mappings
+}
+
+/**
+ * 取 composer 某个 autoload 段的 psr-4 子表（section 非对象或 psr-4 非对象
+ * /数组形态时返回 null）。
+ * @param {object} pkg - composer 包对象。
+ * @param {'autoload'|'autoload-dev'} sectionName - 段名。
+ * @returns {Record<string, unknown>|null} psr-4 表。
+ */
+function composerPsr4Table(pkg, sectionName) {
+  const section = pkg[sectionName]
+  const psr4 = section && typeof section === 'object' ? section['psr-4'] : null
+  return psr4 && typeof psr4 === 'object' && !Array.isArray(psr4) ? psr4 : null
+}
+
+/**
+ * 归一 PSR-4 命名空间前缀（去首尾反斜杠、整体转点分、小写）。
+ * @param {string} rawPrefix - 原始前缀。
+ * @returns {string} 归一前缀。
+ */
+function composerPsr4Prefix(rawPrefix) {
+  return rawPrefix.replace(/^\\+/, '').replace(/\\+$/, '')
+    .replace(/\\/g, '.').toLowerCase()
+}
+
+/**
+ * 把一个 psr-4 表登记为映射（前缀 → 目录，目录有界去重）。
+ * @param {{[key:string]: unknown}} psr4 - psr-4 表。
+ * @param {string} baseDir - 清单所在目录（根相对）。
+ * @param {Set<string>} seen - 已登记映射键（去重写入侧）。
+ * @param {Array<{prefix:string, dir:string}>} mappings - 映射（写入侧）。
+ * @returns {void}
+ */
+function composerPsr4Mappings(psr4, baseDir, seen, mappings) {
+  for (const [rawPrefix, rawDirs] of Object.entries(psr4)) {
+    if (typeof rawPrefix !== 'string') continue
+    const prefix = composerPsr4Prefix(rawPrefix)
+    for (const rawDir of (Array.isArray(rawDirs) ? rawDirs : [rawDirs])) {
+      if (typeof rawDir !== 'string') continue
+      const dir = normalizeComposerDir(baseDir, rawDir)
+      if (dir === null) continue
+      const key = `${prefix}::${dir}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      mappings.push({ prefix, dir })
+    }
+  }
+}
+
+/**
+ * 取 composer autoload 与 autoload-dev 两段的 PSR-4 映射。
+ * @param {object} pkg - composer 包对象。
+ * @param {string} baseDir - 清单所在目录（根相对）。
+ * @param {Set<string>} seen - 已登记映射键（去重写入侧）。
+ * @param {Array<{prefix:string, dir:string}>} mappings - 映射（写入侧）。
+ * @returns {void}
+ */
+function composerPsr4Sections(pkg, baseDir, seen, mappings) {
+  for (const sectionName of ['autoload', 'autoload-dev']) {
+    const psr4 = composerPsr4Table(pkg, sectionName)
+    if (psr4) composerPsr4Mappings(psr4, baseDir, seen, mappings)
+  }
 }
 
 /**
