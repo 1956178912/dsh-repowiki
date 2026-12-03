@@ -178,21 +178,55 @@ function jsExportFromRecord(em, line, lineNo) {
 }
 
 /**
- * `require('mod')` 与动态 `import('mod')`：逐字符正则捕获字符串字面量。
+ * 把一行 JS 代码里的字符串字面量内容替换为等长空白（引号字符保留，
+ * 长度与原行逐字符 1:1 对齐）：转义序列按两个字符计。
+ * @param {string} raw - 原始代码行。
+ * @returns {string} 遮蔽后的行；字符串内部的代码文本（如夹具里写的
+ *   `require('./x')`）不再出现在代码位上。
+ */
+function maskJsStringSpans(raw) {
+  let masked = ''
+  let quote = null
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === '\\') { masked += '  '; i++; continue }
+      if (ch === quote) { quote = null; masked += ch; continue }
+      masked += ' '
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+      masked += ch
+    } else {
+      masked += ch
+    }
+  }
+  return masked
+}
+
+/**
+ * `require('mod')` 与动态 `import('mod')`：字符串字面量感知——
+ * 关键字位置在遮蔽行上匹配（位于字符串内部的 require/import 不可见），
+ * 说明符再从原始行的同偏移区间读取。动态 import 的词边界排除 `@`：
+ * `@import("x.zig")` 是 Zig/CSS 语法，不是 JS 动态导入（`\b` 在 @ 与 i
+ * 之间成立，必须显式排除）。
  * @param {string} line - 代码行文本。
  * @param {number} lineNo - 行号（1-based）。
  * @returns {ImportInfo[]} 引用记录。
  */
 function jsRequireRecords(line, lineNo) {
   const records = []
-  for (const re of [/\brequire\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g, /\bimport\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g]) {
+  const masked = maskJsStringSpans(line)
+  for (const re of [/\brequire\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g, /(?<![@\w])import\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g]) {
     let m
-    while ((m = re.exec(line)) !== null) {
+    while ((m = re.exec(masked)) !== null) {
+      // 说明符在原始行的同一区间（遮蔽保留长度与引号字符）
+      const specMatch = /['"](?<mod>[^'"]+)['"]/.exec(line.slice(m.index, m.index + m[0].length))
+      if (!specMatch) continue
       records.push({
-        specifier: m.groups.mod,
+        specifier: specMatch.groups.mod,
         line: lineNo,
         kind: 'require',
-        relative: isJsRelative(m.groups.mod),
+        relative: isJsRelative(specMatch.groups.mod),
         imported: [],
       })
     }

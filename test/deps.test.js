@@ -6,6 +6,32 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { extractImports } from '../src/deps.js'
 
+test('JS：require/动态 import 的字符串感知——位于字符串字面量内的不算引用', () => {
+  // 夹具字符串里写的 require(...)/import(...) 是被测代码的字面量，
+  // 不是本文件的依赖（架构基线曾因此记录假 unresolved import）
+  const code = [
+    "const s = \"const r = require('./in-string');\";",
+    "const t = `text import('./also-in-string') tail`;",
+    "const u = 'await import(\\'deep-in-string\\')';",
+    "const v = require('./real-require');",
+    "const w = await import('./real-dynamic');",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  assert.deepEqual(refs.map(r => r.specifier).sort(), ['./real-dynamic', './real-require'])
+})
+
+test('JS：@import(...) 不是动态 import——Zig/CSS 式前缀不登记引用', () => {
+  // `\bimport` 的词边界在 @ 与 i 之间成立，会把 Zig 的 @import("x.zig")
+  // 误当 JS 动态导入（曾产生指向 .zig 的假 unresolved import）
+  const code = [
+    'const next = @import("util.zig");',
+    "const css = '@import(\"theme.css\");'",
+    "import('./real-dynamic');",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  assert.deepEqual(refs.map(r => r.specifier), ['./real-dynamic'])
+})
+
 test('JS：各类 import 形态均可提取', () => {
   const code = [
     "import react from 'react';",

@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.370.0] - 2026-12-04
+
+- **修复 require/动态 import 的字符串字面量误提取**：deps.js 的
+  `jsRequireRecords` 此前直接在原始行上匹配 `require(...)`/`import(...)`，
+  字符串字面量里写的文档示例与测试夹具（`require('./cjs')`、
+  `await import('./dyn')` 等）被登记为真实导入，并在架构报告中报为
+  假 unresolved import。现改为先将字符串内容按等长留白遮蔽（保留引号、
+  转义按两字符计）再匹配关键字位置，说明符从原始行同偏移区间读取；
+  动态 import 正则改用排除 `@` 的后行断言，Zig/CSS 式 `@import("x.zig")`
+  不再被 `\b` 词边界误当 JS 动态导入。`INDEX_PARSER_VERSION` 同步
+  59 → 60，已有索引全量重解析而非复用旧的按文件导入缓存（并补登 v59
+  版本史注释）。新增 2 个回归测试；本地架构基线 unresolved import
+  5 → 0；全量测试 1261 → 1263，全仓覆盖率保持 lines 99.35% /
+  branches 90.49% / functions 97.41%；lint、双 typecheck、密钥扫描、
+  `verify:arch`、`verify:wiki` 与 `verify:bench` 保持全绿。
+
 ## [0.369.0] - 2026-12-04
 
 - **ignore 与 tool-edit 边缘路径批次（纯测试）**：新增

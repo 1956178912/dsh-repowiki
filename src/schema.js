@@ -156,8 +156,14 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       多文件 barrel 一律保持未解析）。旧缓存需重提取。
  *  v58：findBlockEnd 块闭合精度修复——字符串/正则/模板字符串里的括号、
  *       单行 JSDoc 的假跨行状态不再把 endLine 撑到文件末尾（max 复杂度
- *       1469→176）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 59
+ *       1469→176）。旧缓存需重提取。
+ *  v59：Verilog macromodule 容器声明修复（此前匹配条件永不成立）。
+ *       旧缓存需重提取。
+ *  v60：JS/TS 的 require 与动态 import 提取改为字符串字面量感知——
+ *       关键字位于字符串内部（文档示例、测试 fixture 里的示例代码）时
+ *       不再登记真实引用，`@import("x.zig")` 也不再被 import( 正则误捕；
+ *       unresolved 导入只保留真实引用。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 60
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

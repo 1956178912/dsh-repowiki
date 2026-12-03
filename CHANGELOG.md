@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.370.0] - 2026-12-04
+
+### Fixed
+
+- **String-literal-aware require/dynamic-import extraction**: `jsRequireRecords`
+  in `deps.js` ran its `require(...)` / `import(...)` regexes over raw source
+  lines, so `require('./cjs')`, `await import('./dyn')` and `@import("util.zig")`
+  written inside string literals (documentation examples, test fixtures) were
+  recorded as real imports and surfaced as false unresolved relative imports in
+  the architecture report. Extraction now masks string-literal content
+  length-preservingly (quotes kept, escapes two-chars wide) before matching the
+  keyword position, then reads the specifier from the same offset range of the
+  raw line. The dynamic-import regex also drops `\b` in favor of a `@`-aware
+  lookbehind so Zig/CSS-style `@import("x.zig")` is never treated as a JS
+  dynamic import (`\b` holds between `@` and `i`). `INDEX_PARSER_VERSION` bumps
+  59 → 60 so existing indexes are fully re-parsed instead of reusing stale
+  per-file import caches; the version-history comment also records the
+  previously undocumented v59 (Verilog macromodule). Regression coverage in
+  `test/deps.test.js` (2 new tests). The local architecture baseline now
+  reports 0 unresolved imports (was 5); the full suite grows 1261 → 1263 and
+  repo-wide coverage stays at lines 99.35% / branches 90.49% / functions
+  97.41%; lint, both typecheck configs, the secret scan, `verify:arch`,
+  `verify:wiki` and `verify:bench` stay green.
+
 ## [0.369.0] - 2026-12-04
 
 ### Changed
