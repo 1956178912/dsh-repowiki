@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.384.0] - 2026-12-04
+
+- **分支覆盖率批次三：影响面工具 / 混合检索 / 调用洞察（纯测试）**：
+  四个新测试文件（25 个测试，无产品代码变更）。
+  test/tool-impact-render-edges.test.js（8）与 test/tool-impact-args-
+  edges.test.js（5）把 tool-impact.js 分支 80.36 → 88.01——经
+  tool.output.render 用伪造 value 驱动全部渲染分支（符号/调用/环证据、
+  爆炸半径四形态、直接←/传递⇠ 条目、测试落点收敛、早期降级、locale
+  回退、空态矩阵），加 depth/limit 钳制（0/负钳到 1、非数字回退默认）、
+  输入归一与 locale 请求。test/hybrid-search-edges2.test.js（7）把
+  hybrid-search.js 分支 85.56 → 87.64——文档构建守卫（同 path 拼接、
+  600 字符截断、空文跳过）、降级路径、分页缺省与排序语义（短文档
+  BM25 增益、符号 分数→导出→行号 序）。test/call-insights-path-
+  edges.test.js（5）覆盖超长环代表路径省略（空路径+全成员）、hub
+  ≥2 调用方阈值与样本上限 3、callCyclesContaining 守卫。全仓分支
+  91.51 → 91.77，九项门禁全绿；无解析器或 schema 变更。
+
 ## [0.383.0] - 2026-12-04
 
 - **分支覆盖率批次二：health / reexports / arch-baseline（纯测试）**：

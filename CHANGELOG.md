@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.384.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch for the impact tool, hybrid search and call
+  insights (test-only)**: four new test files (25 tests, no product-code
+  changes). `test/tool-impact-render-edges.test.js` (8) and
+  `test/tool-impact-args-edges.test.js` (5) lift `tool-impact.js` branches
+  80.36 → 88.01 — every render branch driven through
+  `tool.output.render` with forged values (symbol/call/cycle evidence,
+  call-blast radius forms, direct vs transitive impacted entries, test
+  confinement, early degradation, locale fallback, empty-state matrix),
+  plus the depth/limit clamping (0/negative clamp to 1, non-numbers fall
+  back), input normalization and locale request paths.
+  `test/hybrid-search-edges2.test.js` (7) lifts `hybrid-search.js`
+  branches 85.56 → 87.64 — document building guards (same-path
+  concatenation, 600-char body cap, blank-text skip), degradation paths
+  (no hit / punctuation-only / blank query), pagination defaults and the
+  ranking semantics (short-document BM25 gain, symbol 分数→导出→行号
+  ordering). `test/call-insights-path-edges.test.js` (5) covers oversized
+  cycle representatives (empty path, full members), in-range ordered
+  paths, the hub ≥2 caller threshold with the 3-sample cap, and
+  `callCyclesContaining` guards. Whole-suite branches 91.51 → 91.77 with
+  all nine gates green; no parser or schema change.
+
 ## [0.383.0] - 2026-12-04
 
 ### Changed
