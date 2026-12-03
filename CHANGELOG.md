@@ -5,6 +5,46 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.354.0] - 2026-12-03
+
+### Changed
+
+- **DSH upstream dual-branch governance (BA1–BA10)**: the plugin project now
+  runs on a stable (source of truth) / develop (next-minor dev) split with a
+  pristine `upstream-mirror` of deepseek-harness, frozen `release/vX.Y`
+  snapshot branches, and `scripts/verify-branches.mjs` enforcing the version
+  relation, baseline lock, and UB status in CI. `UPSTREAM-BREAKING.md`
+  registers UB-001..UB-012 — **all 12 resolved** without a new host build:
+  four by source-level token checks (`verify-host-tokens --git-ref`),
+  document-level review and the seam-contract audit (UB-010, 104 revised
+  files), the other eight by architectural immunity (zero build-time
+  dependencies). DSH-BASELINE.md locks `0.2.2-rc.5` (all dsh tags are
+  pre-releases; `engines.dsh >=0.2.2-rc.5`). `scripts/upstream-diff.mjs`
+  detects nested package/export/signature changes, seam-document diffs, the
+  `ctx.*` service graph and `!:` breaking commits between refs. Tests grew
+  1043 → 1058 with the governance contract suites.
+- **Complexity remediation campaign completed (BA11–BA75)**: every
+  high-complexity function is now below the threshold — repo-wide
+  **high 135 → 0, complexity burden 736 → 0, max 86 → 14, architecture
+  score 45 → 65**. 35 files were cleared (all `src/` production code and all
+  `scripts/` tooling) via verified per-batch refactors, each guarded by the
+  nine-gate pipeline (full test suite, lint, typecheck on both configs,
+  coverage ≥95/85/85, secret scan, architecture baseline, bench budget, wiki
+  freshness, npm audit) plus path-specific equivalence nets — corpus
+  index/render A/B differentials, fixture-driven execute+render probes and
+  immutable `verify-arch` baselines (cycle groups, duplicate blocks and
+  unresolved imports held constant throughout). The complexity metric now
+  measures itself below its own threshold (a self-verifying engine since
+  BA58), and the per-file function caps were recalibrated (400/4000) so gate
+  statistics can no longer hide tail highs.
+- **Tooling hygiene guards (BA76–BA77)**: `npm run lint` is fully clean
+  (0 errors, 0 warnings). A zero-dependency custom ESLint rule
+  `local/no-double-jsdoc` now fails the lint gate on leftover JSDoc
+  (consecutive JSDoc blocks with no code between them — the recurring
+  refactor-residue signature), exempting module banners and standalone
+  `@typedef`/`@callback` declarations; 78 stale JSDoc blocks were removed
+  (−794 lines) across 35 files with comment-only, test-verified diffs.
+
 ## [0.353.0] - 2026-12-01
 
 ### Changed
