@@ -64,25 +64,28 @@ function groupPackages(ref, group) {
     .map(line => line.slice('tree '.length))
 }
 
+/** 解析包入口源码：exports["."].types/source → main → src/index.* 逐候选读取，
+ *  构建产物 lib/ 不在 git 中时回退源码。 */
+function packageEntrySource(ref, pkgDir, manifest) {
+  const dot = (manifest.exports && (manifest.exports['.'] || manifest.exports)) || {}
+  const declared =
+    (typeof dot === 'object' && (dot.types || dot.source || dot.main)) || manifest.main
+  const candidates = [declared, 'src/index.ts', 'src/index.js'].filter(Boolean)
+  for (const candidate of candidates) {
+    const entryFile = String(candidate).replace(/^\.\//, '')
+    const text = gitShow(ref, `${pkgDir}/${entryFile}`)
+    if (text) return { source: text, entry: entryFile }
+  }
+  return { source: null, entry: '' }
+}
+
 /** 从包入口枚举公开导出：{ name, kind, params? }。 */
 function packageExports(ref, pkgDir) {
   const pkg = gitShow(ref, `${pkgDir}/package.json`)
   if (!pkg) return null
   let manifest
   try { manifest = JSON.parse(pkg) } catch { return null }
-  // 入口候选（构建产物 lib/ 不在 git 中时回退源码）：exports["."].types →
-  // exports["."].source → main → src/index.ts，逐个尝试直到读到内容
-  const dot = (manifest.exports && (manifest.exports['.'] || manifest.exports)) || {}
-  const declared =
-    (typeof dot === 'object' && (dot.types || dot.source || dot.main)) || manifest.main
-  const candidates = [declared, 'src/index.ts', 'src/index.js'].filter(Boolean)
-  let source = null
-  let entry = ''
-  for (const candidate of candidates) {
-    const entryFile = String(candidate).replace(/^\.\//, '')
-    const text = gitShow(ref, `${pkgDir}/${entryFile}`)
-    if (text) { source = text; entry = entryFile; break }
-  }
+  const { source, entry } = packageEntrySource(ref, pkgDir, manifest)
   const exports = new Map()
   if (source) {
     // export (async) function NAME(params)
@@ -103,45 +106,54 @@ function seamDocs(ref) {
     SEAM_DOC_PREFIXES.some(p => f.startsWith(p)) && (f.endsWith('.md') || f.endsWith('.zh.md')))
 }
 
-/** 对比两个 ref 的差异，返回结果对象。 */
-function diffRefs(from, to, groups) {
-  // 1. 包级与导出级差异
-  const packageDiffs = []
-  for (const group of groups) {
-    const fromPkgs = new Set(groupPackages(from, group))
-    const toPkgs = new Set(groupPackages(to, group))
-    for (const dir of [...toPkgs].filter(d => !fromPkgs.has(d))) {
-      const info = packageExports(to, dir)
-      packageDiffs.push({ group, dir, change: 'package-added', name: info?.name ?? dir })
+/** 分组内包级差异：新增/移除的嵌套包（名字取自包清单，读不到时回退目录名）。 */
+function groupPackageMembershipDiffs(from, to, group) {
+  const diffs = []
+  const fromPkgs = new Set(groupPackages(from, group))
+  const toPkgs = new Set(groupPackages(to, group))
+  for (const dir of [...toPkgs].filter(d => !fromPkgs.has(d))) {
+    const info = packageExports(to, dir)
+    diffs.push({ group, dir, change: 'package-added', name: info?.name ?? dir })
+  }
+  for (const dir of [...fromPkgs].filter(d => !toPkgs.has(d))) {
+    const info = packageExports(from, dir)
+    diffs.push({ group, dir, change: 'package-removed', name: info?.name ?? dir })
+  }
+  return diffs
+}
+
+/** 分组内存续包的导出级差异：版本变化、导出增删与函数签名（参数文本）变化。 */
+function groupPackageExportDiffs(from, to, group) {
+  const diffs = []
+  const fromPkgs = new Set(groupPackages(from, group))
+  const toPkgs = new Set(groupPackages(to, group))
+  for (const dir of [...fromPkgs].filter(d => toPkgs.has(d))) {
+    const a = packageExports(from, dir)
+    const b = packageExports(to, dir)
+    if (!a || !b) continue
+    if (a.version !== b.version) {
+      diffs.push({ group, dir, change: 'version', name: a.name, from: a.version, to: b.version })
     }
-    for (const dir of [...fromPkgs].filter(d => !toPkgs.has(d))) {
-      const info = packageExports(from, dir)
-      packageDiffs.push({ group, dir, change: 'package-removed', name: info?.name ?? dir })
+    const aNames = new Map(a.exports.map(e => [e.name, e]))
+    const bNames = new Map(b.exports.map(e => [e.name, e]))
+    for (const e of b.exports) if (!aNames.has(e.name)) {
+      diffs.push({ group, dir, change: 'export-added', name: a.name, export: e.name, kind: e.kind })
     }
-    for (const dir of [...fromPkgs].filter(d => toPkgs.has(d))) {
-      const a = packageExports(from, dir)
-      const b = packageExports(to, dir)
-      if (!a || !b) continue
-      if (a.version !== b.version) {
-        packageDiffs.push({ group, dir, change: 'version', name: a.name, from: a.version, to: b.version })
-      }
-      const aNames = new Map(a.exports.map(e => [e.name, e]))
-      const bNames = new Map(b.exports.map(e => [e.name, e]))
-      for (const e of b.exports) if (!aNames.has(e.name)) {
-        packageDiffs.push({ group, dir, change: 'export-added', name: a.name, export: e.name, kind: e.kind })
-      }
-      for (const e of a.exports) if (!bNames.has(e.name)) {
-        packageDiffs.push({ group, dir, change: 'export-removed', name: a.name, export: e.name, kind: e.kind })
-      }
-      for (const e of b.exports) {
-        const f = aNames.get(e.name)
-        if (f && f.kind === 'function' && e.kind === 'function' && f.params !== e.params) {
-          packageDiffs.push({ group, dir, change: 'signature', name: a.name, export: e.name, from: f.params, to: e.params })
-        }
+    for (const e of a.exports) if (!bNames.has(e.name)) {
+      diffs.push({ group, dir, change: 'export-removed', name: a.name, export: e.name, kind: e.kind })
+    }
+    for (const e of b.exports) {
+      const f = aNames.get(e.name)
+      if (f && f.kind === 'function' && e.kind === 'function' && f.params !== e.params) {
+        diffs.push({ group, dir, change: 'signature', name: a.name, export: e.name, from: f.params, to: e.params })
       }
     }
   }
-  // 2. seam 文档差异
+  return diffs
+}
+
+/** seam 契约文档差异：新增/移除/内容变化（变化给出行数对比）。 */
+function seamDocDiffs(from, to) {
   const fromDocs = new Set(seamDocs(from))
   const toDocs = new Set(seamDocs(to))
   const docDiffs = []
@@ -156,22 +168,28 @@ function diffRefs(from, to, groups) {
       docDiffs.push({ file: f, change: 'doc-modified', fromLines: aLines, toLines: bLines })
     }
   }
-  // 3. capability-seams 的 ctx.* 服务图差异（服务增删与描述变化）
-  const serviceGraph = []
-  const servicesOf = (ref) => {
-    const text = gitShow(ref, 'docs/capability-seams.md')
-    const map = new Map()
-    if (text) {
-      for (const m of text.matchAll(/svc_\w+\["(ctx\.[^"]+)"/g)) {
-        const node = m[1].replace(/<br\/>/g, ' ')
-        const name = /^(ctx\.[A-Za-z.]+)/.exec(node)?.[1] ?? node
-        map.set(name, node)
-      }
+  return docDiffs
+}
+
+/** 解析 capability-seams.md 的 ctx.* 服务声明表（服务名 → 描述节点）。 */
+function capabilitySeamsServices(ref) {
+  const text = gitShow(ref, 'docs/capability-seams.md')
+  const map = new Map()
+  if (text) {
+    for (const m of text.matchAll(/svc_\w+\["(ctx\.[^"]+)"/g)) {
+      const node = m[1].replace(/<br\/>/g, ' ')
+      const name = /^(ctx\.[A-Za-z.]+)/.exec(node)?.[1] ?? node
+      map.set(name, node)
     }
-    return map
   }
-  const fromServices = servicesOf(from)
-  const toServices = servicesOf(to)
+  return map
+}
+
+/** capability-seams 的 ctx.* 服务图差异：服务增删与描述变化。 */
+function serviceGraphDiffs(from, to) {
+  const fromServices = capabilitySeamsServices(from)
+  const toServices = capabilitySeamsServices(to)
+  const serviceGraph = []
   for (const [name, desc] of toServices) {
     if (!fromServices.has(name)) serviceGraph.push({ service: name, change: 'service-added', desc })
   }
@@ -182,12 +200,32 @@ function diffRefs(from, to, groups) {
     const old = fromServices.get(name)
     if (old && old !== desc) serviceGraph.push({ service: name, change: 'service-desc-changed', from: old, to: desc })
   }
-  // 4. breaking（!:）提交清单
-  const breaking = gitLines('log', `${from}..${to}`, '--grep=!:', '--format=%h%x09%s')
+  return serviceGraph
+}
+
+/** breaking（!:）提交清单：hash + 原始 subject（含制表符还原）。 */
+function breakingCommits(from, to) {
+  return gitLines('log', `${from}..${to}`, '--grep=!:', '--format=%h%x09%s')
     .map(line => {
       const [hash, ...rest] = line.split('\t')
       return { hash, subject: rest.join('\t') }
     })
+}
+
+/** 对比两个 ref 的差异，返回结果对象。 */
+function diffRefs(from, to, groups) {
+  // 1. 包级与导出级差异（按分组逐组输出，保持既有报告顺序）
+  const packageDiffs = []
+  for (const group of groups) {
+    packageDiffs.push(...groupPackageMembershipDiffs(from, to, group))
+    packageDiffs.push(...groupPackageExportDiffs(from, to, group))
+  }
+  // 2. seam 文档差异
+  const docDiffs = seamDocDiffs(from, to)
+  // 3. capability-seams 的 ctx.* 服务图差异（服务增删与描述变化）
+  const serviceGraph = serviceGraphDiffs(from, to)
+  // 4. breaking（!:）提交清单
+  const breaking = breakingCommits(from, to)
   return { from, to, packageDiffs, docDiffs, serviceGraph, breaking, groups }
 }
 
