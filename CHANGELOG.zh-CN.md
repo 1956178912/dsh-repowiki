@@ -3,6 +3,27 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.358.0] - 2026-12-03
+
+- **修复 `buildCallEdges` 对畸形索引文件条目的崩溃**：`collectInheritanceCandidates`
+  与 `collectClassNamesAndPaths` 遍历 `index.files` 时缺少主循环、
+  `buildCallDefinitions` 与 `buildReceiverOriginsTable` 已有的空值守卫，
+  不可信/陈旧索引里的单个 `null`（或 path 非字符串）条目会让调用图构建
+  以 `TypeError` 中断。两个表构建器现在按同一守卫跳过非法条目，调用图
+  分析在损坏索引上降级而非整体失败（回归由新增边界套件覆盖）。
+- **调用图查询与建边引擎边界套件（纯测试）**：`callgraph.js` 分支覆盖率
+  91.89% → 94.34%（行 99.41%、函数 100%），新增
+  `test/callgraph-boundaries.test.js`（13 用例）：`callersFor`/
+  `calleesFor`/`collectCallGraph` 容忍非数组输入、缺省 fromSymbol（空串=
+  模块顶层）与非整数 line（归 0）、跳过 to/toSymbol 非字符串的边、
+  按 `MAX_CALL_EDGES_PER_QUERY` 截断并置 truncated、非数组 symbols 的
+  skipped 计数；`buildCallEdges` 覆盖非数组 files、空/坏路径条目、
+  20000 调用边总数上限（异常旧索引不会吃满内存）与诊断收集器缺省
+  lang；`buildImportBindings` 跳过非数组 edges 与 from/to 非字符串的边。
+  全量测试 1109 → 1122，全仓分支覆盖率 88.13% → 88.29%
+  （行 98.36%、函数 96.82%）；lint、双 typecheck、密钥扫描、
+  `verify:arch` 与 `verify:bench` 保持全绿。
+
 ## [0.357.0] - 2026-12-03
 
 - **repowiki-generate 渲染矩阵与合成防御补齐（纯测试）**：generate 工具

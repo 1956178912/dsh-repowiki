@@ -1765,6 +1765,9 @@ function collectInheritanceCandidates(entries) {
   /** @type {Map<string, string[]>} */
   const inheritanceCandidates = new Map()
   for (const file of entries) {
+    // 与 buildCallDefinitions/buildReceiverOriginsTable 同口径：非法条目
+    // （不可信/陈旧索引）跳过，不在此处崩溃
+    if (!file || typeof file.path !== 'string') continue
     for (const rel of file.classInheritance ?? []) {
       if (!rel || typeof rel.name !== 'string' || typeof rel.base !== 'string') continue
       // 带点基类要么是索引外类型（unittest.TestCase），要么是仓库内模块的类
@@ -1790,6 +1793,7 @@ function collectClassNamesAndPaths(entries) {
   /** @type {Map<string, Set<string>>} */
   const classPaths = new Map()
   for (const file of entries) {
+    if (!file || typeof file.path !== 'string') continue
     for (const sym of file.symbols ?? []) {
       if (sym && sym.kind === 'class' && typeof sym.name === 'string') {
         classNames.add(sym.name)

@@ -5,6 +5,39 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.358.0] - 2026-12-03
+
+### Fixed
+
+- **`buildCallEdges` no longer crashes on malformed index file entries**:
+  `collectInheritanceCandidates` and `collectClassNamesAndPaths` iterated
+  `index.files` without the null/type guard that the main loop,
+  `buildCallDefinitions` and `buildReceiverOriginsTable` already apply, so a
+  single `null` (or non-string-`path`) entry in an untrusted or stale index
+  aborted call-graph construction with a `TypeError`. Both table builders
+  now skip invalid entries with the same guard, keeping call-graph analysis
+  degradable on corrupted indexes instead of failing outright (regression
+  covered by the new boundary suite).
+
+### Changed
+
+- **Call-graph query and edge-builder boundary suite (test-only)**:
+  `callgraph.js` branch coverage 91.89% → 94.34% (99.41% lines, 100%
+  functions) via `test/callgraph-boundaries.test.js` (13 tests) with no
+  further product-code changes: `callersFor`/`calleesFor`/`collectCallGraph`
+  tolerate non-array inputs and default missing `fromSymbol` (empty string =
+  module top-level) and non-integer lines (0), skip edges with non-string
+  `to`/`toSymbol`, bound results at `MAX_CALL_EDGES_PER_QUERY` (callees side
+  and the `truncated` flag), and `collectCallGraph` reports `skipped` over
+  non-array symbol lists. `buildCallEdges` is checked against non-array
+  `files`, null/non-string-path entries, the 20,000 call-edge total cap
+  (unbounded stale indexes cannot exhaust memory), and the diagnostics
+  collector's missing-`lang` default. `buildImportBindings` skips non-array
+  edges and edges with non-string `from`/`to`. The full suite grows
+  1109 → 1122 and repo-wide branch coverage 88.13% → 88.29%
+  (lines 98.36%, functions 96.82%); lint, both typecheck configs, the
+  secret scan, `verify:arch` and `verify:bench` stay green.
+
 ## [0.357.0] - 2026-12-03
 
 ### Changed
