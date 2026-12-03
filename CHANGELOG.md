@@ -5,6 +5,37 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.359.0] - 2026-12-03
+
+### Changed
+
+- **Language-parser edge batches: F#, Pascal, GDScript (test-only)**: the
+  symbol extractor's branch coverage goes 90.89% → 92.16% (97.19% → 98.05%
+  lines, 98.32% → 99.44% functions) with three focused suites and no
+  product-code changes — `test/symbols-fsharp-edges.test.js` (11 tests)
+  drives the exported `fsharpScan` masking state machine (preprocessor
+  directives, nestable `(* … *)` block comments across lines, triple-quote
+  strings, escape-aware plain strings with unterminated continuation,
+  `//` truncation) and the `extractFsharp` symbol forms (single-line
+  `interface … end`, explicit `class … end` block range, single-line record
+  closing at `}`, whole-file `module X` without `=`, nested `module X =`,
+  and `override`/`default` member attribution);
+  `test/symbols-pascal-edges.test.js` (5 tests) covers the exported
+  `pascalScan` multi-line `{…}` / `(*…*)` comments, unterminated string
+  continuation and `//` line comments, plus nested-type `parent`
+  attribution, qualified routines and top-level implementation-section
+  functions; `test/symbols-gdscript-edges.test.js` (2 tests) covers classes
+  nested inside a class body (with `parent` on the nested class and its
+  signal/var/const/enum members), `_`-prefix private visibility for class
+  names and signal/const/enum, and braceless single-line enums. Along the
+  way the suites document two intentional extractor semantics: a container
+  is popped on its end line (so a trailing member must not be the block's
+  last line to keep its `parent`), and single-line type declarations never
+  register members written on the declaration line itself. The full suite
+  grows 1122 → 1140 and repo-wide branch coverage 88.33% → 88.62%
+  (lines 98.51%, functions 96.97%); lint, both typecheck configs, the
+  secret scan, `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+
 ## [0.358.0] - 2026-12-03
 
 ### Fixed

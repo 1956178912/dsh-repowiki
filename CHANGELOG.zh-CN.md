@@ -3,6 +3,27 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.359.0] - 2026-12-03
+
+- **语言解析器边界批次：F# / Pascal / GDScript（纯测试）**：符号提取器
+  分支覆盖率 90.89% → 92.16%（行 97.19% → 98.05%、函数 98.32% → 99.44%），
+  产品代码零改动。`test/symbols-fsharp-edges.test.js`（11 用例）驱动导出的
+  `fsharpScan` 遮蔽状态机（预处理指令、可嵌套跨行 `(* … *)` 块注释、
+  三引号字符串、转义感知的未闭合普通字符串延续、`//` 截断）与
+  `extractFsharp` 符号形态（单行 interface…end、显式 class…end 块范围、
+  单行 record 以 `}` 收尾、无 `=` 的整文件 module、嵌套 module、
+  override/default 成员归属）；`test/symbols-pascal-edges.test.js`
+  （5 用例）覆盖导出的 `pascalScan` 跨行 `{…}`/`(*…*)` 注释、未闭合
+  字符串延续与 `//` 行注释，以及嵌套类型 parent、限定名例程与实现段
+  顶层函数；`test/symbols-gdscript-edges.test.js`（2 用例）覆盖类体内
+  嵌套类（嵌套类与其 signal/var/const/enum 成员挂 parent）、`_` 前缀私有
+  类名与 signal/const/enum 的可见性、无大括号 enum 单行范围。套装同时
+  记录了两条有意提取器语义：容器在其结束行弹出（尾成员不能是块最后一
+  行才能保留 parent）；单行类型声明不登记声明行上的成员。
+  全量测试 1122 → 1140，全仓分支覆盖率 88.33% → 88.62%
+  （行 98.51%、函数 96.97%）；lint、双 typecheck、密钥扫描、
+  `verify:arch`、`verify:wiki` 与 `verify:bench` 保持全绿。
+
 ## [0.358.0] - 2026-12-03
 
 - **修复 `buildCallEdges` 对畸形索引文件条目的崩溃**：`collectInheritanceCandidates`
