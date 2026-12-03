@@ -5,6 +5,32 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.355.0] - 2026-12-03
+
+### Changed
+
+- **Transfer-tool branch coverage closure (test-only)**: the three
+  lowest-branch-coverage tool entry points — `repowiki-import`
+  (69.64% → 93.48%), `repowiki-export` (76.67% → 91.11%) and
+  `repowiki-index` (73.91% → 90.91%) — are driven to ≥90% branches with a
+  dedicated suite (`test/tool-transfer-branches.test.js`, 14 tests) that
+  enumerates the previously unexercised paths instead of touching product
+  code: the `output.render` conditional matrices (legacy hand-made
+  snapshots without a manifest, verified vs failed verification with the
+  check-capped suffix, unlisted files with and without path lists,
+  cancelled runs, bounded failed-copy details, incompatible-index
+  warnings, index capped/ignored/skipped suffixes and git provenance with
+  a branch name and a detached HEAD) plus the defensive `execute` edges
+  (an unparseable `_snapshot.json` refused by default and imported under
+  `allowCorrupt=true`, a manifest whose `files` field is not an array
+  degrading the copy allow-list to "everything", a pre-aborted signal
+  producing a partial snapshot/import with the actionable re-run hint,
+  missing `ctx.fs` capability, whitespace-`root` fallback to the session
+  directory and non-array `exclude`). The full suite grows
+  1058 → 1072 and the repo-wide branch coverage 87.35% → 87.56%
+  (lines 98.32%, functions 96.67%); lint, both typecheck configs, the
+  secret scan, `verify:arch` and `verify:wiki` stay green.
+
 ## [0.354.0] - 2026-12-03
 
 ### Changed

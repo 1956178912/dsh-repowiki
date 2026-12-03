@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.355.0] - 2026-12-03
+
+- **导出/导入/重建工具分支覆盖补齐（纯测试）**：分支覆盖率最低的三个工具
+  入口——`repowiki-import`（69.64% → 93.48%）、`repowiki-export`
+  （76.67% → 91.11%）、`repowiki-index`（73.91% → 90.91%）——在不改动产品
+  代码的前提下补到 ≥90%：新增 `test/tool-transfer-branches.test.js`
+  （14 个用例）穷举此前未走的路径——`output.render` 的条件矩阵（无清单的
+  手工快照、校验通过与校验失败带截断后缀、未登记文件带/不带路径清单、
+  取消运行、有界复制失败明细、索引不兼容告警、capped/ignored/skipped 后缀
+  与 git 溯源的分支名/detached HEAD 两种形态）以及 `execute` 的防御性边界
+  （非法 JSON 清单默认拒绝而 `allowCorrupt=true` 放行、清单 `files` 非数组
+  时复制白名单退化为全量、预取消信号产生部分快照/导入并给出可操作的续传
+  提示、缺 `ctx.fs` 能力、空白 root 回退会话目录、非数组 exclude）。
+  全量测试 1058 → 1072，全仓分支覆盖率 87.35% → 87.56%
+  （行 98.32%、函数 96.67%）；lint、双 typecheck、密钥扫描、
+  `verify:arch` 与 `verify:wiki` 保持全绿。
+
 ## [0.354.0] - 2026-12-03
 
 - **DSH 上游双分支治理（BA1–BA10）**：stable/develop 分治 + upstream-mirror
