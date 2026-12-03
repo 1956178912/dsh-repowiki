@@ -1,9 +1,11 @@
 /**
- * 本地发布：校验 → 跑测试 → bump 版本 → 本地 commit/tag（不 push）。
+ * 本地发布：校验 → bump 版本 → 跑测试（失败回滚版本号）→ 本地 commit/tag（不 push）。
  * 用法：npm run release -- patch|minor|major
  *
  * 约定：CHANGELOG 的版本条目须先提交；脚本只负责版本号、commit 与 tag，
  * 不生成 CHANGELOG 文本、不添加任何署名 trailer。
+ * 版本号先于测试写入：test/pack.test.js 要求 package.json 与 CHANGELOG
+ * 最新条目一致（条目先行提交，故旧版本号会在测试期被判漂移）。
  */
 
 import { execFileSync } from 'node:child_process'
@@ -63,8 +65,18 @@ function main() {
     process.exit(1)
   }
 
-  execFileSync('npm', ['test'], { cwd: root, stdio: 'inherit' })
   execFileSync('npm', ['version', type, '--no-git-tag-version'], { cwd: root, stdio: 'inherit' })
+  // 版本号必须先于 npm test 写入：test/pack.test.js 的版本一致性守卫要求
+  // package.json 与 CHANGELOG 最新条目一致，而条目按 CONTRIBUTING §5 是先行
+  // 提交的（此时 package.json 仍是旧版本）。测试失败时回滚版本号，避免
+  // 工作区残留脏文件导致下一次发版被“working tree is not clean”误拒。
+  try {
+    execFileSync('npm', ['test'], { cwd: root, stdio: 'inherit' })
+  } catch (err) {
+    git(['checkout', '--', 'package.json', 'package-lock.json'])
+    console.error('release: npm test failed; version bump rolled back. Fix the failures and re-run.')
+    throw err
+  }
   git(['commit', '-am', `chore(release): v${next}`])
   git(['tag', `v${next}`])
   console.log(`release: v${next} committed and tagged locally (not pushed).`)
