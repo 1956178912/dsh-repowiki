@@ -5,6 +5,40 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.356.0] - 2026-12-03
+
+### Changed
+
+- **repowiki-status render matrix and diagnostic defenses (test-only)**: the
+  status tool's branch coverage goes 87.04% → 94.59% (100% lines) with a
+  dedicated suite (`test/tool-status-branches.test.js`, 22 tests) and no
+  product-code changes. The pure `output.render` path is exercised through a
+  synthetic-value matrix: locale fallback annotation, the `Index:` line
+  combinations (missing schemaVersion, INCOMPATIBLE, parser version
+  presence, skipped and untrusted index counts), call-graph unavailability,
+  call-insights hub/cycle/recursive folding (including the member-list
+  fallback when a call cycle's route is elided), broken-citation totals with
+  bounded pages, citation range/drift summaries (empty state, example and
+  unchecked counts), citation-digest coverage with all four reason counts and
+  the per-page example, docs-coverage stale/largest-gap, health issues, plan
+  error, git detached/non-repository, module dependency/coupling empty
+  states, import-cycle folding with representative routes, fan-in/PageRank
+  rows, complexity high-burden line, unresolved/duplicate/layer empty and
+  example states, the five architecture-baseline shapes (missing, unusable
+  error, unusable shape, OK with/without fixed findings, regression),
+  unused-export candidates and warning folding. The `execute` defensive
+  edges are driven by malformed-asset fixtures: a `knowledge/_index.json`
+  `lastRun` with illegal fields (shapeLastExtract defaults), a wiki manifest
+  whose `pages` carry non-string slug/path and non-array `sources`/`sections`,
+  absolute/escaping cited paths that are never probed, non-integer or absent
+  `lines` in index files, a crafted legacy index without `edges`/`calls`
+  beside a broken-JSON architecture baseline, a plan referencing an unknown
+  layer, and a manifest citing 201 paths to exhaust the 200-probe existence
+  cap (unverified citations are not reported as broken). The full suite grows
+  1072 → 1094 and repo-wide branch coverage 87.56% → 87.93%
+  (lines 98.33%, functions 96.75%); lint, both typecheck configs, the secret
+  scan, `verify:arch` and `verify:wiki` stay green.
+
 ## [0.355.0] - 2026-12-03
 
 ### Changed
