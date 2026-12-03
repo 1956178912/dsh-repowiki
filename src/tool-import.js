@@ -40,6 +40,159 @@ function normalizeManifestPath(value) {
 }
 
 /**
+ * 构造"前置拒绝"结果（零文件复制：source 缺失/为空、目标已有资产等）。
+ * @param {string} root - 项目根。
+ * @param {string} source - 快照源目录（绝对路径）。
+ * @param {string} hint - 拒绝原因提示。
+ * @param {number} [durationMs] - 已耗时。
+ * @returns {object} 拒绝结果对象。
+ */
+function importRefusalResult(root, source, hint, durationMs = 0) {
+  return {
+    root, source, files: 0, dirs: 0, skipped: 0,
+    snapshotManifest: false, snapshotVerified: false, snapshotChecked: 0,
+    snapshotProblems: 0, snapshotCapped: false, snapshotUnlisted: 0, snapshotUnlistedPaths: [],
+    indexOk: false, durationMs,
+    hint,
+  }
+}
+
+/**
+ * 快照问题总数（无校验结果时按清单存在性计 1）。
+ * @param {object|null} verification - verifySnapshot 结果。
+ * @param {{exists:boolean}} snapshot - 清单读取结果。
+ * @returns {number} 问题计数。
+ */
+function snapshotProblemCount(verification, snapshot) {
+  return verification
+    ? verification.mismatched + verification.missing + verification.unreadable
+      + verification.invalid + (verification.partial ? 1 : 0)
+    : (snapshot.exists ? 1 : 0)
+}
+
+/**
+ * 快照校验失败的人类可读明细（各类问题计数与截断/部分导出标记）。
+ * @param {object|null} verification - verifySnapshot 结果。
+ * @param {string|undefined} manifestError - 清单读取/解析失败原因。
+ * @returns {string} 明细字符串。
+ */
+function snapshotFailureDetail(verification, manifestError) {
+  return verification
+    ? [
+      verification.mismatched > 0 ? `${verification.mismatched} mismatched` : '',
+      verification.missing > 0 ? `${verification.missing} missing` : '',
+      verification.unreadable > 0 ? `${verification.unreadable} unreadable` : '',
+      verification.invalid > 0 ? `${verification.invalid} invalid` : '',
+      verification.capped ? 'verification capped at 20,000 files' : '',
+      verification.partial ? 'the export was partial' : '',
+    ].filter(Boolean).join(', ')
+    : (manifestError || 'manifest invalid')
+}
+
+/**
+ * 校验失败的结果对象（清单存在但不允许放行）。
+ * @param {string} root - 项目根。
+ * @param {string} sourceAbs - 快照源绝对路径。
+ * @param {object|null} verification - verifySnapshot 结果。
+ * @param {number} problems - 问题总数。
+ * @param {number} startedAt - 开始时间戳。
+ * @param {string|undefined} manifestError - 清单读取/解析失败原因。
+ * @returns {object} 校验失败结果。
+ */
+function snapshotVerificationResult(root, sourceAbs, verification, problems, startedAt, manifestError) {
+  return {
+    root, source: sourceAbs, files: 0, dirs: 0, skipped: 0,
+    snapshotManifest: true,
+    snapshotVerified: false,
+    snapshotChecked: verification?.checked ?? 0,
+    snapshotProblems: problems,
+    snapshotCapped: verification?.capped ?? false,
+    snapshotUnlisted: 0, snapshotUnlistedPaths: [],
+    indexOk: false, durationMs: Date.now() - startedAt,
+    hint: `Snapshot verification failed (${snapshotFailureDetail(verification, manifestError)}). Pass allowCorrupt=true to import anyway.`,
+  }
+}
+
+/**
+ * 清单登记的允许复制集合（只复制清单内路径；无清单或非法形态为 null）。
+ * @param {{exists:boolean, value?:{files?:Array}}} snapshot - 清单读取结果。
+ * @returns {Set<string>|null} 允许复制的相对路径集合。
+ */
+function snapshotOnlyFiles(snapshot) {
+  return snapshot.exists && Array.isArray(snapshot.value?.files)
+    ? new Set(snapshot.value.files.map(item => normalizeManifestPath(item?.path)).filter(Boolean))
+    : null
+}
+
+/**
+ * 复制完成后的最终结果（含快照校验计数与三种放行提示）。
+ * @param {string} root - 项目根。
+ * @param {string} sourceAbs - 快照源绝对路径。
+ * @param {object} counts - copyTree 计数。
+ * @param {{exists:boolean}} snapshot - 清单读取结果。
+ * @param {object|null} verification - verifySnapshot 结果。
+ * @param {number} problems - 问题总数。
+ * @param {boolean} indexOk - 导入后索引可读性。
+ * @param {number} startedAt - 开始时间戳。
+ * @param {string|undefined} manifestError - 清单读取/解析失败原因。
+ * @returns {object} 导入结果。
+ */
+function importCountsResult(root, sourceAbs, counts, snapshot, verification, problems, indexOk, startedAt, manifestError) {
+  return {
+    root,
+    source: sourceAbs,
+    files: counts.files,
+    dirs: counts.dirs,
+    skipped: counts.skipped,
+    failed: counts.failed,
+    aborted: counts.aborted,
+    snapshotManifest: snapshot.exists,
+    snapshotVerified: verification?.verified === true,
+    snapshotChecked: verification?.checked ?? 0,
+    snapshotProblems: problems,
+    snapshotCapped: verification?.capped ?? false,
+    snapshotUnlisted: counts.unlisted,
+    snapshotUnlistedPaths: counts.unlistedPaths,
+    indexOk,
+    ...(counts.aborted ? { hint: 'Cancelled: the import may be partial. Re-run repowiki-import to complete it.' } : {}),
+    ...(snapshot.exists && !verification ? { hint: `Snapshot manifest is invalid (${manifestError}); imported because allowCorrupt=true.` } : {}),
+    ...(snapshot.exists && verification && !verification.verified
+      ? { hint: `Snapshot verification failed; imported because allowCorrupt=true.` }
+      : {}),
+    durationMs: Date.now() - startedAt,
+  }
+}
+
+/**
+ * 取工具调用的项目根参数（缺省/空串回退到会话目录）。
+ * @param {object} args - 工具入参。
+ * @param {PluginContext} ctx - 插件上下文。
+ * @returns {string} 起始目录。
+ */
+function toolRootArg(args, ctx) {
+  return typeof args.root === 'string' && args.root.trim() ? args.root : cwdOf(ctx)
+}
+
+/**
+ * 读取并初步校验快照清单（存在且 JSON 合法时执行摘要校验）。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} sourceAbs - 快照源绝对路径。
+ * @returns {Promise<{snapshot:object, verification:object|null, manifestError:string|undefined}>}
+ *   清单读取结果、校验结果与清单错误原因。
+ */
+async function readSnapshotForImport(fs, sourceAbs) {
+  const snapshot = await readSnapshotManifest(fs, sourceAbs)
+  let verification = null
+  let manifestError = snapshot.error
+  if (snapshot.exists && snapshot.value) {
+    verification = await verifySnapshot(fs, sourceAbs, snapshot.value)
+  } else if (snapshot.exists) {
+    manifestError = manifestError || 'snapshot manifest is not valid JSON'
+  }
+  return { snapshot, verification, manifestError }
+}
+
+/**
  * 构造 repowiki-import 工具定义。
  * @param {PluginContext} ctx - 插件上下文（提供 ctx.fs）。
  * @returns {object} ToolDefinition。
@@ -118,84 +271,33 @@ export function repowikiImportTool(ctx) {
       const fs = ctx.fs
       if (!fs) throw new Error('repowiki-import requires the ctx.fs capability')
       const startedAt = Date.now()
-      const startDir = typeof args.root === 'string' && args.root.trim() ? args.root : cwdOf(ctx)
+      const startDir = toolRootArg(args, ctx)
       const { root, assetDir } = await resolveAssetRoot(fs, startDir)
 
       if (typeof args.source !== 'string' || !args.source.trim()) {
-        return {
-          root, source: '', files: 0, dirs: 0, skipped: 0,
-          snapshotManifest: false, snapshotVerified: false, snapshotChecked: 0,
-          snapshotProblems: 0, snapshotCapped: false, snapshotUnlisted: 0, snapshotUnlistedPaths: [],
-          indexOk: false, durationMs: 0,
-          hint: 'source is required: the snapshot directory to import from.',
-        }
+        return importRefusalResult(root, '', 'source is required: the snapshot directory to import from.')
       }
       const sourceAbs = toAbsPath(args.source, cwdOf(ctx))
       if (!(await dirHasContent(fs, sourceAbs))) {
-        return {
-          root, source: sourceAbs, files: 0, dirs: 0, skipped: 0,
-          snapshotManifest: false, snapshotVerified: false, snapshotChecked: 0,
-          snapshotProblems: 0, snapshotCapped: false, snapshotUnlisted: 0, snapshotUnlistedPaths: [],
-          indexOk: false, durationMs: 0,
-          hint: `Source ${sourceAbs} does not exist or is empty. Nothing to import.`,
-        }
+        return importRefusalResult(root, sourceAbs, `Source ${sourceAbs} does not exist or is empty. Nothing to import.`)
       }
       // 写操作串行化（O5，ADR-0005）：校验、覆盖判定与复制整体进入临界区，
       // 避免“检查通过→另一路并发改动→复制”的 TOCTOU 交错
       return withLock(root, async () => {
         if (!args.overwrite && (await dirHasContent(fs, assetDir))) {
-          return {
-            root, source: sourceAbs, files: 0, dirs: 0, skipped: 0,
-            snapshotManifest: false, snapshotVerified: false, snapshotChecked: 0,
-            snapshotProblems: 0, snapshotCapped: false,
-            snapshotUnlisted: 0, snapshotUnlistedPaths: [],
-            indexOk: false, durationMs: 0,
-            hint: `${assetDir} already holds assets. Pass overwrite=true to replace them.`,
-          }
+          return importRefusalResult(root, sourceAbs, `${assetDir} already holds assets. Pass overwrite=true to replace them.`)
         }
         // 快照清单校验：导出写入的 _snapshot.json 记录每个文件的指纹；
         // 损坏/缺失/部分导出默认拒绝，allowCorrupt=true 才继续。
-        const snapshot = await readSnapshotManifest(fs, sourceAbs)
-        let verification = null
-        let manifestError = snapshot.error
-        if (snapshot.exists && snapshot.value) {
-          verification = await verifySnapshot(fs, sourceAbs, snapshot.value)
-        } else if (snapshot.exists) {
-          manifestError = manifestError || 'snapshot manifest is not valid JSON'
-        }
-        const problems = verification
-          ? verification.mismatched + verification.missing + verification.unreadable
-            + verification.invalid + (verification.partial ? 1 : 0)
-          : (snapshot.exists ? 1 : 0)
+        const { snapshot, verification, manifestError } = await readSnapshotForImport(fs, sourceAbs)
+        const problems = snapshotProblemCount(verification, snapshot)
         const allowCorrupt = args.allowCorrupt === true
         if (snapshot.exists && (!verification || !verification.verified) && !allowCorrupt) {
-          const detail = verification
-            ? [
-              verification.mismatched > 0 ? `${verification.mismatched} mismatched` : '',
-              verification.missing > 0 ? `${verification.missing} missing` : '',
-              verification.unreadable > 0 ? `${verification.unreadable} unreadable` : '',
-              verification.invalid > 0 ? `${verification.invalid} invalid` : '',
-              verification.capped ? 'verification capped at 20,000 files' : '',
-              verification.partial ? 'the export was partial' : '',
-            ].filter(Boolean).join(', ')
-            : (manifestError || 'manifest invalid')
-          return {
-            root, source: sourceAbs, files: 0, dirs: 0, skipped: 0,
-            snapshotManifest: true,
-            snapshotVerified: false,
-            snapshotChecked: verification?.checked ?? 0,
-            snapshotProblems: problems,
-            snapshotCapped: verification?.capped ?? false,
-            snapshotUnlisted: 0, snapshotUnlistedPaths: [],
-            indexOk: false, durationMs: Date.now() - startedAt,
-            hint: `Snapshot verification failed (${detail}). Pass allowCorrupt=true to import anyway.`,
-          }
+          return snapshotVerificationResult(root, sourceAbs, verification, problems, startedAt, manifestError)
         }
         // 只复制清单登记过的文件：快照目录里混入的未登记文本文件会被
         // 跳过并计数，避免手工添加/被注入的内容随导入进入资产。
-        const only = snapshot.exists && Array.isArray(snapshot.value?.files)
-          ? new Set(snapshot.value.files.map(item => normalizeManifestPath(item?.path)).filter(Boolean))
-          : null
+        const only = snapshotOnlyFiles(snapshot)
         const counts = await copyTree(fs, sourceAbs, assetDir, {
           signal: exec.signal,
           exclude: new Set([SNAPSHOT_MANIFEST]),
@@ -203,29 +305,7 @@ export function repowikiImportTool(ctx) {
         })
         // 导入后校验索引可读性（版本不兼容时提示重建而非失败）
         const indexOk = (await readIndex(fs, root)) !== null
-        return {
-          root,
-          source: sourceAbs,
-          files: counts.files,
-          dirs: counts.dirs,
-          skipped: counts.skipped,
-          failed: counts.failed,
-          aborted: counts.aborted,
-          snapshotManifest: snapshot.exists,
-          snapshotVerified: verification?.verified === true,
-          snapshotChecked: verification?.checked ?? 0,
-          snapshotProblems: problems,
-          snapshotCapped: verification?.capped ?? false,
-          snapshotUnlisted: counts.unlisted,
-          snapshotUnlistedPaths: counts.unlistedPaths,
-          indexOk,
-          ...(counts.aborted ? { hint: 'Cancelled: the import may be partial. Re-run repowiki-import to complete it.' } : {}),
-          ...(snapshot.exists && !verification ? { hint: `Snapshot manifest is invalid (${manifestError}); imported because allowCorrupt=true.` } : {}),
-          ...(snapshot.exists && verification && !verification.verified
-            ? { hint: `Snapshot verification failed; imported because allowCorrupt=true.` }
-            : {}),
-          durationMs: Date.now() - startedAt,
-        }
+        return importCountsResult(root, sourceAbs, counts, snapshot, verification, problems, indexOk, startedAt, manifestError)
       })
     },
     presentCall: (args) => ({
