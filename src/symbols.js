@@ -1349,8 +1349,9 @@ function javaMemberName(line, className) {
   // 构造器：Name(...) {，可带可见性修饰符
   const ctor = new RegExp(`^(?:(?:public|protected|private)\\s+)?${className.replace(/[$]/g, '\\$&')}\\s*\\([^;]*\\)\\s*(?:throws\\s+[\\w$.,\\s]+)?\\{`)
   if (ctor.test(trimmed)) return { name: className }
-  // 方法：修饰符 + 可选泛型 + 返回类型 + 名称 + 参数 + {
-  const mm = /^(?:(?:public|protected|private|static|final|abstract|synchronized|native|default|strictfp)\s+)*(?:<[^>]+>\s*)?(?:[\w$.[\]<>?, ]+?)\s+(?<name>[A-Za-z_$][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w$.,\s]+)?\{/.exec(trimmed)
+  // 方法：修饰符 + 可选泛型 + 返回类型 + 名称 + 参数 + { 或 ;
+  // （接口方法与抽象方法只有签名、无方法体，以分号结尾）
+  const mm = /^(?:(?:public|protected|private|static|final|abstract|synchronized|native|default|strictfp)\s+)*(?:<[^>]+>\s*)?(?:[\w$.[\]<>?, ]+?)\s+(?<name>[A-Za-z_$][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w$.,\s]+)?(?:\{|;)/.exec(trimmed)
   if (mm && !JAVA_MEMBER_BLACKLIST.has(mm.groups.name)) return { name: mm.groups.name }
   return null
 }
@@ -1391,8 +1392,9 @@ function extractJava(lines) {
           symbols.push({
             name: member.name,
             kind: 'method',
+            // 无方法体的签名（接口/抽象方法）止于本行
             line: j + 1,
-            endLine: Math.min(findBlockEnd(lines, j), end),
+            endLine: lines[j].includes('{') ? Math.min(findBlockEnd(lines, j), end) : j + 1,
             exported: /(?:^|\s)public\s/.test(lines[j]),
             parent: name,
           })
@@ -1469,7 +1471,7 @@ function csharpMemberName(line, className) {
   if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('[') || trimmed.startsWith('#')) return null
   const ctor = new RegExp(`^(?:(?:public|private|protected|internal|static)\\s+)*${className}\\s*\\([^;]*\\)\\s*(?::\\s*(?:base|this)\\s*\\([^)]*\\)\\s*)?(?:\\{|=>)`)
   if (ctor.test(trimmed)) return className
-  const mm = /^(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|new|partial|readonly|required)\s+)*(?:<[^>]+>\s*)?(?:[\w$.[\]<>?,]+)\s+(?<name>[A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?:where\s+[^{]+)?(?:\{|=>)/.exec(trimmed)
+  const mm = /^(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|new|partial|readonly|required)\s+)*(?:<[^>]+>\s*)?(?:[\w$.[\]<>?,]+)\s+(?<name>[A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?:where\s+[^{;]+)?(?:\{|=>|;)/.exec(trimmed)
   if (mm && !CS_MEMBER_BLACKLIST.has(mm.groups.name)) return mm.groups.name
   return null
 }

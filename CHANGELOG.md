@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.381.0] - 2026-12-04
+
+### Fixed
+
+- **Symbol extraction: register Java/C# interface and abstract method
+  signatures**: `public interface Opts { void run(); }` and
+  `public interface Opts { void Run(); }` extracted no method symbol
+  because the member matchers required a method body (`{` or `=>`). The
+  signature's `run(` then became a module-level call site, and when `run`
+  was uniquely defined in another file the resolver built a phantom
+  cross-file edge (module → `b.java#run`, `fromSymbol: null`). The Java
+  and C# member matchers now also accept the `;` terminator, and the Java
+  symbol push uses line-local `endLine` for body-less signatures so
+  `findBlockEnd` cannot overflow past the enclosing type. This closes the
+  cross-language gap against TS (v0.380.0) and Kotlin/Scala/PHP, which
+  already register interface methods. Constant fields, properties and
+  events (no parentheses) are still not registered, and constructors
+  (which always have bodies) are unaffected. Parser version 65 → 66
+  (existing indexes rebuild once); AITester and skillspector indexes are
+  byte-identical apart from the version bump (no Java/C# in those
+  corpora). Seven regression tests in `test/symbols-java-csharp-iface.test.js`
+  cover both languages, abstract methods, the constant/property guards
+  and end-to-end `buildIndex` phantom-edge checks.
+
 ## [0.380.0] - 2026-12-04
 
 ### Fixed

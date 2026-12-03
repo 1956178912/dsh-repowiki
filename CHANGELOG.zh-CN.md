@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.381.0] - 2026-12-04
+
+- **符号提取修复：登记 Java/C# interface 与抽象方法签名**：
+  `interface Opts { void run(); }`/`void Run();` 此前因成员匹配器要求
+  方法体（`{` 或 `=>`）而失配——签名不进符号表，`run(` 成为模块级假
+  调用点，别处唯一同名定义时产生假跨文件边（模块 → b.java#run，
+  fromSymbol 为 null）。Java 与 C# 成员匹配器现接受 `;` 结尾，Java
+  无方法体的签名 endLine 止于本行（防 findBlockEnd 溢出类块）。至此
+  TS（v0.380.0）与 Kotlin/Scala/PHP 的 interface 方法登记全部对齐。
+  常量字段/属性/事件（无括号）仍不登记，构造器（总有体）不受影响。
+  解析器 65 → 66（存量索引重建一次）；AITester 与 skillspector 索引
+  除版本号外逐字节一致（语料无 Java/C#）。7 个回归测试
+  （test/symbols-java-csharp-iface.test.js）覆盖两语言、抽象方法、
+  常量/属性守卫与端到端假边检查。
+
 ## [0.380.0] - 2026-12-04
 
 - **符号提取修复：登记 TypeScript interface/type 方法签名**：

@@ -181,8 +181,13 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v65：TS interface/type 方法签名登记——`interface Opts { run(): void }`
  *       的签名此前不进符号表且 `run(` 成为模块级假调用点（别处唯一
  *       同名定义时出假跨文件边）；登记为 method 符号与 Kotlin/Scala/
- *       PHP 的 interface 方法对齐。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 65
+ *       PHP 的 interface 方法对齐。旧缓存需重提取。
+ *  v66：Java/C# interface（及抽象方法）签名登记——`void run();`/
+ *       `void Run();` 此前要求方法体 `{` 而失配：签名不进符号表且
+ *       `run(` 成为模块级假调用点（别处唯一同名定义时出假跨文件
+ *       边）；登记后与 TS/Kotlin/Scala/PHP 的 interface 方法对齐，
+ *       无方法体的签名 endLine 止于本行。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 66
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
