@@ -15,11 +15,15 @@ export const COMPLEXITY_THRESHOLD = 15
 /** 高复杂度函数明细上限。 */
 export const MAX_COMPLEXITY_ENTRIES = 10
 
-/** 单文件参与统计的函数上限。 */
-const MAX_FUNCTIONS_PER_FILE = 200
+/** 单文件参与统计的函数上限。
+ * 校准依据：项目自身最大的文件（symbols.js）约 340 个函数符号；
+ * 低于该值的上限会把真实的尾部高复杂度函数切出统计（BA62 时
+ * indexer.js 达 208 个函数，200 的旧上限藏住了 resolveDependencyEdges
+ * 的 17 级 high），故取 400 留有余量。 */
+const MAX_FUNCTIONS_PER_FILE = 400
 
-/** 参与统计的函数总数上限。 */
-const MAX_FUNCTIONS_TOTAL = 2000
+/** 参与统计的函数总数上限（同理按全量语料校准留余量）。 */
+const MAX_FUNCTIONS_TOTAL = 4000
 
 /** 行首分支关键字（大小写不敏感）。 */
 const BRANCH_KEYWORD_RE = /^(?:if|for|while|case|catch|when|elif|elseif|except|match|reswitch)\b/i

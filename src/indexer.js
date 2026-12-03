@@ -860,43 +860,102 @@ function buildWorkspacePackages(manifestTexts) {
     const name = json.name.trim()
     if (!name) continue
     const dir = path.posix.dirname(rel)
-    const entries = []
-    for (const field of [json.main, json.module, json.types, json.typings]) {
-      if (typeof field !== 'string') continue
-      const cleaned = normalizePackageEntry(field)
-      if (cleaned) entries.push(cleaned)
-    }
-    // exports：'.'/子路径键直接映射；无子路径键时是条件导出（仅作包根入口）
-    const exportMap = new Map()
-    if (typeof json.exports === 'string') {
-      const cleaned = normalizePackageEntry(json.exports)
-      if (cleaned) exportMap.set('.', [cleaned])
-    } else if (json.exports && typeof json.exports === 'object') {
-      const keys = Object.keys(json.exports)
-      if (keys.some(k => k.startsWith('.'))) {
-        for (const [key, value] of Object.entries(json.exports)) {
-          if (!key.startsWith('.')) continue
-          const targets = []
-          collectExportTargets(value, targets)
-          const cleaned = targets.map(normalizePackageEntry).filter(Boolean)
-          if (cleaned.length > 0) exportMap.set(key, cleaned)
-        }
-      } else {
-        const targets = []
-        collectExportTargets(json.exports, targets)
-        const cleaned = targets.map(normalizePackageEntry).filter(Boolean)
-        if (cleaned.length > 0) exportMap.set('.', cleaned)
-      }
-    }
     const existing = packages.get(name)
-    const existingDir = existing?.dir ?? ''
     // 同名包优先目录更浅者；同深度按字典序取小，保证与遍历顺序无关
-    if (!existing || dirDepth(dir) < dirDepth(existingDir)
-      || (dirDepth(dir) === dirDepth(existingDir) && dir < existingDir)) {
-      packages.set(name, { dir: dir === '.' ? '' : dir, entries, exports: exportMap })
-    }
+    if (!preferWorkspacePackage(existing, dir)) continue
+    packages.set(name, {
+      dir: dir === '.' ? '' : dir,
+      entries: packageEntries(json),
+      exports: packageExportMap(json),
+    })
   }
   return packages
+}
+
+/**
+ * 取包清单的入口字段候选（main/module/types/typings，归一去空）。
+ * @param {{main?:unknown, module?:unknown, types?:unknown, typings?:unknown}} json
+ *   解析后的 package.json。
+ * @returns {string[]} 入口候选。
+ */
+function packageEntries(json) {
+  const entries = []
+  for (const field of [json.main, json.module, json.types, json.typings]) {
+    if (typeof field !== 'string') continue
+    const cleaned = normalizePackageEntry(field)
+    if (cleaned) entries.push(cleaned)
+  }
+  return entries
+}
+
+/**
+ * 取一个导出值（string/条件对象）的目标列表（归一去空）。
+ * @param {unknown} value - exports 条目值。
+ * @returns {string[]} 目标候选。
+ */
+function packageExportTargets(value) {
+  const targets = []
+  collectExportTargets(value, targets)
+  return targets.map(normalizePackageEntry).filter(Boolean)
+}
+
+/**
+ * exports 的子路径键形态（'.'/'./x'）：按具名键映射目标。
+ * @param {{exports?:Record<string, unknown>}} json - 解析后的 package.json。
+ * @returns {Map<string, string[]>} 子路径键 → 目标列表。
+ */
+function subpathExportMap(json) {
+  const exportMap = new Map()
+  for (const [key, value] of Object.entries(json.exports)) {
+    if (!key.startsWith('.')) continue
+    const cleaned = packageExportTargets(value)
+    if (cleaned.length > 0) exportMap.set(key, cleaned)
+  }
+  return exportMap
+}
+
+/**
+ * exports 的条件导出形态（无子路径键）：整体作为包根入口。
+ * @param {{exports?:Record<string, unknown>}} json - 解析后的 package.json。
+ * @returns {Map<string, string[]>} `.` → 目标列表。
+ */
+function conditionalExportMap(json) {
+  const exportMap = new Map()
+  const cleaned = packageExportTargets(json.exports)
+  if (cleaned.length > 0) exportMap.set('.', cleaned)
+  return exportMap
+}
+
+/**
+ * 取包清单的 exports 映射：'.'/子路径键直接映射；无子路径键时是条件导出
+ * （仅作包根入口）。
+ * @param {{exports?:unknown}} json - 解析后的 package.json。
+ * @returns {Map<string, string[]>} 子路径键 → 目标列表。
+ */
+function packageExportMap(json) {
+  if (typeof json.exports === 'string') {
+    const cleaned = normalizePackageEntry(json.exports)
+    const exportMap = new Map()
+    if (cleaned) exportMap.set('.', [cleaned])
+    return exportMap
+  }
+  if (!(json.exports && typeof json.exports === 'object')) return new Map()
+  const keys = Object.keys(json.exports)
+  return keys.some(k => k.startsWith('.'))
+    ? subpathExportMap(json)
+    : conditionalExportMap(json)
+}
+
+/**
+ * 同名包覆盖判定：目录更浅者优先；同深度按字典序取小（与遍历顺序无关）。
+ * @param {{dir:string}|undefined} existing - 已登记的同名包信息。
+ * @param {string} dir - 新包目录。
+ * @returns {boolean} 新包应覆盖为 true。
+ */
+function preferWorkspacePackage(existing, dir) {
+  const existingDir = existing?.dir ?? ''
+  return !existing || dirDepth(dir) < dirDepth(existingDir)
+    || (dirDepth(dir) === dirDepth(existingDir) && dir < existingDir)
 }
 
 /**
@@ -1920,30 +1979,73 @@ function resolveHaskellSpecifier(specifier, roots, indexed) {
  * @returns {string|null} 命中文件；未命中（外部包）返回 null。
  */
 function resolveWorkspaceSpecifier(specifier, packages, indexed) {
+  const match = matchWorkspacePackage(specifier, packages)
+  if (!match) return null
+  const { dir, entries, exports } = match.info
+  const sub = specifier.slice(match.name.length).replace(/^\//, '')
+  const subKey = sub ? './' + sub : '.'
+  const exact = exactExportTarget(exports, subKey, dir, indexed)
+  if (exact) return exact
+  const wildcard = wildcardExportTarget(exports, subKey, dir, indexed)
+  if (wildcard) return wildcard
+  // 无 exports 映射时按包内相对路径落地（如 `@acme/ui/src/button`）
+  return packageFallbackTarget(sub, entries, dir, indexed)
+}
+
+/**
+ * 找到 specifier 命中的最长工作区包名（`name` 或 `name/...` 前缀）。
+ * @param {string} specifier - 工作区包引用。
+ * @param {Map<string, object>} packages - 包名 → 包信息。
+ * @returns {{name:string, info:object}|null} 最长命中包；未命中返回 null。
+ */
+function matchWorkspacePackage(specifier, packages) {
   let match = null
   for (const [name, info] of packages) {
     if (specifier !== name && !specifier.startsWith(name + '/')) continue
     if (!match || name.length > match.name.length) match = { name, info }
   }
-  if (!match) return null
-  const { dir, entries, exports } = match.info
-  const sub = specifier.slice(match.name.length).replace(/^\//, '')
-  const subKey = sub ? './' + sub : '.'
-  const tryTargets = (targets, captured) => {
-    for (const target of targets) {
-      const replaced = captured === null ? target : target.replace('*', captured)
-      const hit = resolveJsBase(normalizeRel(dir, replaced), indexed)
-      if (hit) return hit
-    }
-    return null
-  }
-  // 精确导出入口
-  const exact = exports.get(subKey)
-  if (exact) {
-    const hit = tryTargets(exact, null)
+  return match
+}
+
+/**
+ * 在导出目标列表中按候选解析（`*` 以 captured 替换），命中首个返回。
+ * @param {string[]} targets - 导出目标列表。
+ * @param {string|null} captured - 通配捕获段（null 表示精确替换）。
+ * @param {string} dir - 包根相对目录。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @returns {string|null} 命中文件；未命中返回 null。
+ */
+function tryExportTargets(targets, captured, dir, indexed) {
+  for (const target of targets) {
+    const replaced = captured === null ? target : target.replace('*', captured)
+    const hit = resolveJsBase(normalizeRel(dir, replaced), indexed)
     if (hit) return hit
   }
-  // 通配导出手册（如 "./*": "./src/*.ts"）
+  return null
+}
+
+/**
+ * 精确导出入口（subKey 完整命中 exports 键）。
+ * @param {Map<string, string[]>} exports - 包导出映射。
+ * @param {string} subKey - 子路径键（`.` 或 `./x`）。
+ * @param {string} dir - 包根相对目录。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @returns {string|null} 命中文件；未命中返回 null。
+ */
+function exactExportTarget(exports, subKey, dir, indexed) {
+  const exact = exports.get(subKey)
+  return exact ? tryExportTargets(exact, null, dir, indexed) : null
+}
+
+/**
+ * 通配导出手册（如 "./*": "./src/*.ts"）：subKey 前后缀包裹捕获段。
+ * @param {Map<string, string[]>} exports - 包导出映射。
+ * @param {string} subKey - 子路径键（`.` 或 `./x`）。
+ * @param {string} dir - 包根相对目录。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @returns {string|null} 命中文件；未命中返回 null。
+ */
+function wildcardExportTarget(exports, subKey, dir, indexed) {
   for (const [key, targets] of exports) {
     const star = key.indexOf('*')
     if (star < 0) continue
@@ -1952,10 +2054,22 @@ function resolveWorkspaceSpecifier(specifier, packages, indexed) {
     if (subKey.length < prefix.length + suffix.length) continue
     if (!subKey.startsWith(prefix) || !subKey.endsWith(suffix)) continue
     const captured = subKey.slice(prefix.length, subKey.length - suffix.length)
-    const hit = tryTargets(targets, captured)
+    const hit = tryExportTargets(targets, captured, dir, indexed)
     if (hit) return hit
   }
-  // 无 exports 映射时按包内相对路径落地（如 `@acme/ui/src/button`）
+  return null
+}
+
+/**
+ * 无 exports 映射时的兜底：子路径按包内相对路径落地，包根按条目字段与
+ * `src/index`、`index` 约定。
+ * @param {string} sub - 去掉包名后的子路径（空串表示包根）。
+ * @param {string[]} entries - 包的入口字段候选。
+ * @param {string} dir - 包根相对目录。
+ * @param {Set<string>} indexed - 已索引文件集合。
+ * @returns {string|null} 命中文件；未命中返回 null。
+ */
+function packageFallbackTarget(sub, entries, dir, indexed) {
   if (sub) return resolveJsBase(normalizeRel(dir, sub), indexed)
   for (const entry of entries) {
     const hit = resolveJsBase(normalizeRel(dir, entry), indexed)
