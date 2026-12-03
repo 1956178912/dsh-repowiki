@@ -5,6 +5,38 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.364.0] - 2026-12-03
+
+### Changed
+
+- **Language-import resolver contract batches A + B (test-only)**:
+  `indexer.js` branch coverage 83.40% → 86.51% (98.46% → 99.43% lines)
+  with 21 tests across two suites and no product-code changes.
+  `test/indexer-resolvers-a.test.js` (11 tests) drives the F# (`open`
+  segment fallback), Perl (`use`/`require` over `lib/` roots and the
+  script directory), Tcl (`source`), Nix (`import` incl. directory
+  `default.nix`), Pascal (`uses` unit-name map, `in 'path'` path form,
+  illegal name guard), Shell (`source`/dot), R (`source`), Julia
+  (`include` with `.jl` completion), Nim (`import` over `src/` roots,
+  `std/` guard), Solidity (relative `import` with `.sol` completion,
+  npm guard) and PowerShell (`using module` with `.psm1`) resolvers;
+  `test/indexer-resolvers-b.test.js` (10 tests) drives HCL
+  (`module source` → directory `main.tf`), Clojure (`ns :require` over
+  `src/` roots), Erlang (`-include` over `include/` roots), Java
+  (static-import segment fallback to the class), Godot (`preload`
+  relative and `res://`), Ruby (`require_relative` with
+  `.rb`/`index.rb`), Verilog (`` `include ``) and Rust (`mod` file and
+  directory conventions, root crate with a top-level `main.rs`, and a
+  named crate whose entry fallback exhausts). Each fixture combines a
+  resolving import with a missing target and a rejected guard case
+  (absolute path, `..` escape, external package, `std/`, `res://`
+  misuse), asserting the same contract: resolving imports produce
+  edges, everything else conservatively returns null without throwing
+  or creating spurious edges. The full suite grows 1196 → 1217 and
+  repo-wide branch coverage 89.37% → 89.75% (lines 98.87% → 98.96%,
+  functions 97.04%); lint, both typecheck configs, the secret scan,
+  `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+
 ## [0.363.0] - 2026-12-03
 
 ### Changed

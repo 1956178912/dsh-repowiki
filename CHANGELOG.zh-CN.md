@@ -3,6 +3,29 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.364.0] - 2026-12-03
+
+- **语言 import 解析器契约 A+B 批（纯测试）**：新增
+  `test/indexer-resolvers-a.test.js`（11 用例）与
+  `test/indexer-resolvers-b.test.js`（10 用例），产品代码零改动，
+  `indexer.js` 分支覆盖率 83.40% → 86.51%（行 98.46% → 99.43%）。
+  A 批覆盖 F#（open 逐段回退）、Perl（use/require 走 lib 根与脚本
+  目录）、Tcl（source）、Nix（import 含目录 default.nix）、Pascal
+  （uses 单元名映射、in 路径形式、非法名守卫）、Shell（source/点号）、
+  R（source）、Julia（include 补 .jl）、Nim（import 走 src 根、std/
+  守卫）、Solidity（相对 import 补 .sol、npm 守卫）、PowerShell
+  （using module 补 .psm1）；B 批覆盖 HCL（module source 解析到目录
+  main.tf）、Clojure（ns :require 走 src 根）、Erlang（-include 走
+  include 根）、Java（static 导入逐段回退到类）、Godot（preload 相对
+  路径与 res://）、Ruby（require_relative 补 .rb/index.rb）、Verilog
+  （`include）、Rust（mod 文件与目录约定、根 crate（根级 main.rs）、
+  具名 crate 入口回退耗尽）。每个夹具都组合"命中 + 缺失目标 + 守卫拒绝"
+  （绝对路径/上跳/外部包/std://res:// 误用）三类 import，断言同一
+  契约：命中建边、其余保守返回 null（不抛错、不误建边）。全量测试
+  1196 → 1217，全仓分支覆盖率 89.37% → 89.75%（行 98.87% → 98.96%、
+  函数 97.04%）；lint、双 typecheck、密钥扫描、`verify:arch`、
+  `verify:wiki` 与 `verify:bench` 保持全绿。
+
 ## [0.363.0] - 2026-12-03
 
 - **扫描器兜底尾巴批次（纯测试）**：新增
