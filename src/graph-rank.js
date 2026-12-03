@@ -79,29 +79,58 @@ function buildGraph(edges) {
  * @returns {{entries:RankEntry[], nodes:number, iterations:number, converged:boolean}}
  *   排名条目与迭代信息。
  */
-export function computeFileRank(edges = [], options = {}) {
-  const limit = Number.isInteger(options.limit) && options.limit > 0
-    ? Math.min(MAX_CORE_FILES * 10, Math.floor(options.limit))
-    : MAX_CORE_FILES
-  const damping = typeof options.damping === 'number' && Number.isFinite(options.damping)
-    ? Math.min(0.99, Math.max(0.01, options.damping))
-    : RANK_DAMPING
-  const epsilon = typeof options.epsilon === 'number' && Number.isFinite(options.epsilon)
-    ? Math.max(1e-12, options.epsilon)
-    : RANK_EPSILON
-  const maxIterations = Number.isInteger(options.maxIterations) && options.maxIterations > 0
-    ? Math.min(1000, Math.floor(options.maxIterations))
-    : MAX_RANK_ITERATIONS
-  const graph = buildGraph(edges)
+/**
+ * 归一化排名参数（limit/damping/epsilon/maxIterations 均有默认与上下限）。
+ * @param {{limit?:number, damping?:number, epsilon?:number,
+ *   maxIterations?:number}} options - 调用方传入的算法参数。
+ * @returns {{limit:number, damping:number, epsilon:number, maxIterations:number}}
+ *   生效参数。
+ */
+function rankOptions(options) {
+  return {
+    limit: Number.isInteger(options.limit) && options.limit > 0
+      ? Math.min(MAX_CORE_FILES * 10, Math.floor(options.limit))
+      : MAX_CORE_FILES,
+    damping: typeof options.damping === 'number' && Number.isFinite(options.damping)
+      ? Math.min(0.99, Math.max(0.01, options.damping))
+      : RANK_DAMPING,
+    epsilon: typeof options.epsilon === 'number' && Number.isFinite(options.epsilon)
+      ? Math.max(1e-12, options.epsilon)
+      : RANK_EPSILON,
+    maxIterations: Number.isInteger(options.maxIterations) && options.maxIterations > 0
+      ? Math.min(1000, Math.floor(options.maxIterations))
+      : MAX_RANK_ITERATIONS,
+  }
+}
+
+/**
+ * 汇总参与排名的节点：图的节点并上调用方给的全量文件清单（确定性排序）。
+ * @param {{nodes:string[]}} graph - 依赖图（buildGraph 输出）。
+ * @param {string[]} [files] - 调用方给的全量文件。
+ * @returns {string[]} 排序后的节点列表。
+ */
+function rankNodes(graph, files = []) {
   /** @type {Set<string>} */
   const allNodes = new Set(graph.nodes)
-  for (const file of options.files ?? []) {
+  for (const file of files) {
     if (typeof file === 'string' && file.length > 0) allNodes.add(file)
   }
-  const nodes = [...allNodes].sort()
-  const total = nodes.length
-  if (total === 0) return { entries: [], nodes: 0, iterations: 0, converged: true }
+  return [...allNodes].sort()
+}
 
+/**
+ * PageRank 迭代主体：dangling 节点把自身权重均分给全部节点；
+ * L1 差值小于 epsilon 判收敛，达 maxIterations 停止。
+ * @param {string[]} nodes - 参与排名的节点（确定顺序）。
+ * @param {{out:Map<string, Set<string>>, outDegree:Map<string, number>}} graph
+ *   依赖图。
+ * @param {{damping:number, epsilon:number, maxIterations:number}} params
+ *   算法参数。
+ * @returns {{rank:Map<string, number>, iterations:number, converged:boolean}}
+ *   最终权重与迭代信息。
+ */
+function pageRankIterate(nodes, graph, { damping, epsilon, maxIterations }) {
+  const total = nodes.length
   /** @type {Map<string, number>} */
   const rank = new Map(nodes.map(path => [path, 1 / total]))
   let converged = false
@@ -129,7 +158,26 @@ export function computeFileRank(edges = [], options = {}) {
       break
     }
   }
+  return { rank, iterations, converged }
+}
 
+/**
+ * 静态 import 图上的 PageRank：dangling 权重均分、确定性排序、
+ * 分数保留 6 位小数（确定性输出）。
+ * @param {RankEdge[]} [edges] - 索引依赖边。
+ * @param {{files?:string[], limit?:number, damping?:number, epsilon?:number,
+ *   maxIterations?:number}} [options] - 参与排名的全量文件、返回条数与算法参数。
+ * @returns {{entries:RankEntry[], nodes:number, iterations:number, converged:boolean}}
+ *   排名条目与迭代信息。
+ */
+export function computeFileRank(edges = [], options = {}) {
+  const { limit, ...params } = rankOptions(options)
+  const graph = buildGraph(edges)
+  const nodes = rankNodes(graph, options.files)
+  const total = nodes.length
+  if (total === 0) return { entries: [], nodes: 0, iterations: 0, converged: true }
+
+  const { rank, iterations, converged } = pageRankIterate(nodes, graph, params)
   const entries = nodes
     .map(path => ({
       path,
