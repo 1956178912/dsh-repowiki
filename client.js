@@ -987,14 +987,6 @@ window.__ModuleLoader__.load({
     const CYCLE_ANALYSIS_CACHE = new WeakMap()
 
     /**
-     * 文件级循环依赖分析（与 src/cycles.js 同口径的强连通分量）。
-     * 前端无法 import src 模块（浏览器 bundle 自包含），故本地实现：
-     * 返回文件 → 循环组大小/代表性路径，以及排序后的循环组成员（size ≥ 2）。
-     * @param {object|null} index - 工作区 index.json。
-     * @returns {{infos:Map<string, {size:number, sample:string[]}>, groups:string[][]}}
-     *   文件级信息与循环组列表。
-     */
-    /**
      * 从索引边构建有向图（邻接表，目标排序保证遍历确定性）。
      * 防御性守卫：坏边（非对象/缺 from/to）、自引用边跳过；目标节点
      * 无出边时也登记为键（空数组），保证 SCC 遍历覆盖孤立节点。
@@ -1188,11 +1180,6 @@ window.__ModuleLoader__.load({
       return count === 0 ? base : `${base}-${count}`
     }
 
-    /**
-     * 客户端检索切词（与 src/search.js tokenize 同规则：拉丁词 + CJK 单字/二元组）。
-     * @param {string} text - 文本。
-     * @returns {string[]} token。
-     */
     /**
      * 查询侧分词（与 src/search.js tokenizeQuery 同构）：CJK 连续段长度
      * ≥2 时只取双字组，避免单字误召回；单字段仍保留单字。
@@ -4178,7 +4165,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Wiki 面板：页面列表与单页原文浏览；打开页面时聚焦返回按钮。 */
     /** 已选中 Wiki 页面的原文视图（返回按钮 + 标题 + Markdown 渲染）。 */
     function wikiSelectedView({ selected, backRef, onClose, t }) {
       return h('div', null,
@@ -4523,14 +4509,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 解析 mermaid flowchart 源码为节点/边/分组（纯字符串处理，无渲染依赖）。
-     * `%%` 注释与 classDef/style 等指令行跳过；非 flowchart/graph 或无节点时 null。
-     * @param {string} source - mermaid 源码。
-     * @returns {{nodes:Map<string, {label:string, shape:string}>,
-     *   edges:Array<{from:string, to:string, label:string}>,
-     *   groups:Map<string, string[]>, ids:string[], dir:string}|null} 解析结果。
-     */
-    /**
      * 把节点登记进当前 subgraph（已在组内不重复加入；无当前组时无操作）。
      * @param {Map<string, string[]>} groups - subgraph 组名 → 成员节点。
      * @param {string|null} currentGroup - 当前 subgraph 名。
@@ -4732,20 +4710,6 @@ window.__ModuleLoader__.load({
       return { positions, width, height }
     }
 
-    /**
-     * 极简 mermaid flowchart 渲染（零依赖，纯 SVG）。
-     * 只支持生成 prompt 约定出的常见子集：`flowchart|graph TD|TB|LR`、
-     * 节点 `id[label]` / `id(label)` / `id{label}` / `id((label))`（含
-     * `[[..]]`、`{{..}}`）、边 `-->` / `---` / `==>` / `-.->`（可带
-     * `|label|`），以及 `subgraph 名称` … `end` 分组（渲染为虚线框 +
-     * 组名）。`%%` 注释与 classDef/style 等指令行跳过；其他图类型
-     * （sequenceDiagram 等）返回 null，由调用方降级为代码块。
-     * 布局为确定性分层：TD 按最长路径分层、层内按出现顺序排列；LR 交换
-     * 轴。环回边反向连接，环不会无限展开（迭代上限 12 层）。
-     * @param {string} source - mermaid 源码（围栏内文本）。
-     * @param {number} key - React key。
-     * @returns {object|null} SVG 元素；无法识别时 null。
-     */
     /** mermaid 渲染配色（主题令牌 + 字面量回退）。 */
     const MERMAID_COLORS = {
       edge: 'var(--dsw-alias-border-l2, #9ca3af)',
@@ -5025,15 +4989,6 @@ window.__ModuleLoader__.load({
       })))
     }
 
-    /**
-     * 极简 Markdown 渲染器（零依赖：practices 禁止引入第三方前端包，
-     * 手写解析器复用宿主 React）。支持：frontmatter 跳过、#~/##~/### 标题、
-     * 代码围栏、无序/有序列表（含两级以上缩进嵌套）、引用、分隔线、GFM
-     * 表格（含对齐与 `\|` 转义）、加粗、行内代码、链接。
-     * 不支持图片与 HTML 内嵌（资产文本不含这些形态）。
-     * @param {string} md - Markdown 文本。
-     * @returns {Array} React 元素数组。
-     */
     /**
      * 收集代码围栏内容行（遇到闭合 ``` 为止）。
      * @param {string[]} lines - 归一化 LF 后的行。

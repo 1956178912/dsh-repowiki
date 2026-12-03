@@ -212,22 +212,6 @@ export function findSymbolUsages(source, symbolName, options = {}) {
   return { usages, truncated }
 }
 
-/**
- * 找出直接具名导入某符号的依赖方文件及其 import 行号。
- *
- * 只接受 `edge.symbols` 明确包含该符号的边：副作用导入（无符号）与
- * 引用同文件其他符号的边不属于本符号的使用者。自引用忽略。提供索引
- * 文件条目时，还会沿 `export * from`/同名具名再导出链把"从 barrel
- * 导入该符号"的文件纳入扫描；barrel 自身的再导出边不算使用点。
- * @param {Array<{from:string, to:string, kind?:string, line?:number, symbols?:string[],
- *   aliases?:Array<{from:string, to:string}>, hidden?:string[]}>} edges
- *   index.json 的依赖边。
- * @param {{path:string, name:string}} symbol - 已解析的符号定义。
- * @param {Array<{path?:string, lang?:string, symbols?:Array<{name?:string, exported?:boolean}>}>} [files]
- *   索引文件条目（用于解析再导出链）。
- * @returns {Array<{path:string, importLines:number[], names?:string[]}>}
- *   按路径排序的依赖方；别名导入时 `names` 为导入方实际使用的名字。
- */
 /** 边是否是符号的潜在导入方：具名/星号命中之后过 Python `__all__` 收窄、
  * Dart `hide` 排除与 Rust/Go 通配可见性三道过滤。
  * @param {{from:string, to:string, symbols?:string[], hidden?:string[]}} edge - 索引边。
@@ -352,28 +336,6 @@ export function selectUsageFiles(importers = [], limit = MAX_USAGE_FILES) {
 /** 单次 cards 查询最多扫描的匹配符号数（其余计入 skipped）。 */
 export const MAX_USAGE_TARGETS = 5
 
-/**
- * 收集命中符号的词法使用点。
- *
- * 在**直接具名导入方**、**符号定义文件**与 **Dart 同库文件（主库 + part）**
- * 里定位：依赖边必须显式列出该符号，副作用导入与引用同文件其他符号的边
- * 不算证据；定义文件用于发现同文件内的局部调用，定义所在行范围通过
- * `skipRanges` 排除；同库文件之间没有 import 边，作为额外扫描目标单独
- * 限额（`MAX_LIBRARY_FILES`），不计入导入方名额。导入方文件数、每符号
- * 站点数与总站点数均有上限；读取失败的文件逐个披露（unknown，不是未
- * 使用），因文件上限未扫描的导入方计入 `skippedFiles` 并把相关符号标记
- * 为 truncated。
- * @param {any} fs - ctx.fs 服务。
- * @param {string} root - 项目根。
- * @param {Array<{from:string, to:string, kind?:string, line?:number, symbols?:string[],
- *   aliases?:Array<{from:string, to:string}>, hidden?:string[]}>} edges - 索引依赖边。
- * @param {Array<{path:string, symbols?:Array<{name:string, line?:number, endLine?:number}>}>} matches
- *   - 定义文件命中（searchIndex 结果或符号锚点）。
- * @param {Array<{path?:string, lang?:string, symbols?:Array<{name?:string, exported?:boolean}>}>} [files]
- *   - 索引文件条目；提供时沿再导出链纳入 barrel 导入方。
- * @returns {Promise<{entries:Array, skipped:number, skippedFiles:number, truncated:boolean}>}
- *   逐符号使用点、目标数缺口、文件数缺口与截断标记。
- */
 /** 使用点目标键（定义路径 + NUL + 符号名），plan/结果两地共用。 */
 const usageTargetKey = target => `${target.path}\u0000${target.name}`
 
@@ -442,7 +404,6 @@ function dartLibraryScanState(selected, siblingsByPath) {
 function buildUsageScanPlan({ selected, edges, files }) {
   /** @type {Map<string, Array<{path:string, importLines:number[]}>>} */
   const importersByTarget = new Map()
-  /** 文件 → 符号 → 跳过行/闭区间（import 行与定义范围）。 */
   /** @type {Map<string, Map<string, {lines:Set<number>, ranges:Array<[number, number]>, aliases:Set<string>}>>} */
   const scanPlan = new Map()
   const definitionFiles = new Set(selected.map(target => target.path))

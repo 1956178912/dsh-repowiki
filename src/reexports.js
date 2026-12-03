@@ -1,20 +1,4 @@
 // @ts-check
-/**
- * 再导出链解析（纯函数）。
- *
- * 支持三类能由索引边证明的形态：
- * - ES 模块：`export * from './x'` 与同名 `export { x } from './x'`；
- * - Python 包 barrel：`from .core import parse` 会把 `parse` 绑定进当前
- *   模块的命名空间，因此 `from pkg import parse` 可沿 `__init__.py` 归到
- *   `core.py`；
- * - Dart part：`part 'x.dart'` 把 part 文件并入当前库，主库对外导出
- *   part 内的全部声明（等价于星号再导出，`part` 边本身不声称符号引用）。
- *
- * 别名再导出在 deps 中记录的是原名，无法从边数据恢复导出名，因此不猜测
- * （保守漏报）；barrel 自身导出的同名符号会遮蔽星号来源；多个来源同时
- * 导出同名符号按歧义处理，返回空。
- */
-
 /** 再导出链的最大跳数（防止异常图把查询拖成长链）。 */
 export const MAX_BARREL_DEPTH = 4
 
@@ -109,26 +93,6 @@ export function wildcardImportedNamesByFile(files = []) {
   return out
 }
 
-/**
- * 汇总再导出边：
- * - JS/TS：`export * from`、同名 `export { x } from` 与别名
- *   `export { x as y } from`；
- * - Python：具名 `from .x import y`（y 进入当前模块命名空间，等价于
- *   同名再导出；`as` 别名记为导出名）；
- * - Rust：`pub use`（别名同样记录）；
- * - Dart：`part 'x.dart'`（part 文件声明并入主库，按星号再导出登记）。
- * @param {ReexportEdge[]} edges - 索引边。
- * @param {Array<{path?:string, lang?:string,
- *   symbols?:Array<{name?:string, default?:boolean}>}>} [files] - 索引文件
- *   （用于识别 Python barrel 与具名默认导出；缺省时只处理显式再导出）。
- * @returns {{stars:Map<string, string[]>,
- *   named:Map<string, Map<string, Set<string>>>,
- *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>,
- *   defaults:Map<string, string>, starDefinitions:Map<string, Set<string>>}}
- *   barrel → 星号目标；barrel → 同名导出 → 目标；barrel → 别名导出 →
- *   {目标文件, 目标原名}；文件 → 具名默认导出符号；Python 文件 →
- *   星号可见名。
- */
 /** 文件默认导出名表与 Python 文件集合（Python 包 barrel 判定用）。 */
 function reexportDefinitions(files) {
   /** @type {Map<string, string>} */
@@ -213,16 +177,6 @@ function aliasMapOf(edgeAliases) {
   return aliasByLocal
 }
 
-/**
- * 边扫描：Dart `part` 与星号再导出入 stars，具名/别名再导出入 named/aliases。
- * Python 包具名导入（非显式 export-from/reexport）也按 barrel 再导出处理。
- * @param {Array<{from:string, to:string, kind?:string, symbols?:string[],
- *   aliases?:Array<{from:string, to:string}>}>} edges - 索引边。
- * @param {{stars:Map<string, string[]>, named:Map<string, Map<string, Set<string>>>,
- *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>,
- *   pythonFiles:Set<string>}} maps - 再导出表（写入侧）。
- * @returns {void}
- */
 /**
  * 取一条边的再导出符号名（显式再导出或 Python barrel 才有效）。
  * @param {ReexportEdge} edge - 索引边（已排除 part 边）。
@@ -418,13 +372,6 @@ export function barrelFiles(maps) {
 }
 
 /**
- * Dart 同库文件分组：主库文件与它的 `part` 文件属于同一库，组内文件可以
- * 互相使用对方声明的符号（不需要 import）。从 `kind: 'part'` 边构建无向
- * 连通分量；只返回有同伴的文件。
- * @param {ReexportEdge[]} [edges] - 索引边。
- * @returns {Map<string, string[]>} 文件 → 同库其他文件（排序、去重）。
- */
-/**
  * 构造并查集（路径压缩）。
  * @returns {{parent:Map<string, string>, find:(start:string) => string}} 父表与查找函数。
  */
@@ -518,18 +465,6 @@ export function dartLibrarySiblings(edges = []) {
   return siblingMaps(unionGroups(uf))
 }
 
-/**
- * 找出经由 barrel 再导出 `targetPath#name` 的导入边。默认跳过再导出边
- * 本身（它只说明符号继续下传，不构成使用证据）；影响面分析可开启
- * `includeReexports` 把中间 barrel 也视为直接受影响文件。
- * @param {ReexportEdge[]} edges - 索引边。
- * @param {Array<{path?:string, symbols?:Array<{name?:string, exported?:boolean}>}>} files - 索引文件。
- * @param {string} targetPath - 符号定义文件。
- * @param {string} name - 符号名。
- * @param {{includeReexports?:boolean}} [options] - 是否包含再导出边。
- * @returns {Array<{path:string, line?:number, names?:string[]}>} 导入方位置
- *   （别名导入时带导入方实际使用的名字；按路径、行号排序）。
- */
 /**
  * 取一个 barrel 在本查询中的候选导出名（定义名本身 + 该 barrel 的
  * 具名/别名列出键）。

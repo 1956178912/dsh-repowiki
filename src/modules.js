@@ -1,16 +1,4 @@
 // @ts-check
-/**
- * 模块树：把索引文件按目录归并为模块（对齐 Qoder Repo Wiki 的模块层级）。
- *
- * 约定（决策见 ADR-0006）：
- * - 模块路径为相对仓库根的目录路径，深度上限 MODULE_MAX_DEPTH（默认 2）；
- *   更深的文件归入二级目录（如 src/graph/nodes/x.ts → src/graph）；
- * - 仓库根下的文件归入 '.'（ROOT_MODULE）；
- * - 每个模块只统计"直属文件"的 files/symbols，不向上汇总；父子关系由
- *   parent 字段表达，UI/清单按需聚合；
- * - 输出按路径排序（'.' 最前），保证 index.json 的 Git diff 稳定。
- */
-
 /** 模块路径的最大目录层级（含）。 */
 export const MODULE_MAX_DEPTH = 2
 

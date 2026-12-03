@@ -81,12 +81,6 @@ function formatReferenceSite(site) {
 }
 
 /**
- * 构造 repowiki-cards 工具定义。
- * @param {PluginContext} ctx - 插件上下文。
- * @returns {object} ToolDefinition。
- */
-
-/**
  * 归一化查询参数：target/limit/offset/depth 的钳制集中一处。
  * @param {object} args - 工具入参（limit=0 钳制为 ≥1，depth 钳制到 1–MAX_IMPORT_DEPTH）。
  * @returns {{target:string, limit:number|undefined, offset:number, depth:number}} 归一化参数。
@@ -414,11 +408,6 @@ function assembleCardsResult({
   }
 }
 
-/**
- * 渲染搜索结果为文本（官方渲染词汇：发现型搜索按文件分组显示匹配）。
- * @param {object} value - execute 的结果。
- * @returns {Array<{type:string, text:string}>} 文本片段。
- */
 /**
  * 匹配文件行（前 8 个符号，超出标省略号）。
  * @param {Array<{path:string, symbols:Array<{name:string, kind:string, line:number, parent?:string}>}>} matches

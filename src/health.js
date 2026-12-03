@@ -1,25 +1,4 @@
 // @ts-check
-/**
- * 知识库健康度：文档覆盖率与加权健康分（纯函数，无 IO）。
- *
- * 业界仓库知识产品通常给出一个可比较的健康分（CodeScene 的 code health、
- * GitHub 的 community health 同理），但分数必须能解释、可复现、口径固定，
- * 否则只是装饰。本模块的四个分量都由已有事实推导：
- *
- * - 文档覆盖（40%）：达到卡片复杂度阈值的文件中，有多少已有卡片；
- *   分母是"有资格生成卡片"的文件，而不是全部文件——简单文件本就不该
- *   为凑数生成卡片（见 src/config.js 的 selectCandidates）。
- * - Wiki（25%）：是否生成过页面、陈旧与孤儿比例，以及引用完整性
- *   （缺失路径、行号越界、内容漂移；未覆盖引用作为提示项，不扣分）；
- *   引用缺陷只扣 Wiki 分量，不改变权重。
- * - 架构（20%）：文件级 import 环数量、最高 fan-in 入口的集中度、分层
- *   规则违规数、跨文件重复块数与高复杂度函数数。
- * - 卫生（15%）：索引告警与被跳过文件。
- *
- * 分数越低越应先处理 `issues` 中列出的前几条；分量分与权重同时输出，
- * 调用方可自行复算或只取需要的部分。
- */
-
 /** 健康分权重（总和 100）。 */
 export const HEALTH_WEIGHTS = Object.freeze({
   documentation: 40,
@@ -118,30 +97,6 @@ function citationCounts(citations) {
   }
 }
 
-/**
- * 评估知识库健康度。
- * @param {object} input - 已由调用方读取的事实快照。
- * @param {{eligible:number, documented:number, fresh:number, stale:number, percent:number}} input.coverage
- *   文档覆盖率。
- * @param {{count:number, stale:number, orphaned:number, missing?:number,
- *   failed?:number, invalid?:number}} input.wiki - Wiki 页面统计；
- *   `missing` 为清单登记但磁盘缺失，`failed` 为上次生成写失败，
- *   `invalid` 为路径非法/与文件位置不符（调用方应排除已计入 missing 的）。
- * @param {{broken?:number, outOfRange?:number, drift?:number, untracked?:number,
- *   unchecked?:number}} [input.citations]
- *   引用完整性问题计数（缺失路径/行号越界/内容漂移/未覆盖/未验证）；前 3 类扣 Wiki 分量。
- * @param {Array<{files:string[], size:number}>} [input.cycles] - 文件级循环组。
- * @param {Array<{path:string, dependents:number}>} [input.hubs] - fan-in 排名。
- * @param {{total?:number}} [input.layers] - 分层违规计数（plan 声明层时）。
- * @param {{total?:number}} [input.duplicates] - 跨文件重复块计数。
- * @param {{high?:number}} [input.complexity] - 高复杂度函数计数。
- * @param {string[]} [input.warnings] - 索引/环境告警。
- * @param {number} [input.skipped] - 索引跳过文件数。
- * @returns {{score:number, grade:'A'|'B'|'C'|'D',
- *   components:Array<{key:string, score:number, weight:number, detail:string}>,
- *   issues:string[]}}
- *   健康分、等级、可解释分量与前四条待办。
- */
 /**
  * 归一化健康度输入的非负计数与数组字段（缺省/非法值按 0，非数组按空）。
  * @param {any} input - 已由调用方读取的事实快照（字段见 assessHealth 文档）。

@@ -544,14 +544,6 @@ function iosTechName(name) {
 }
 
 /**
- * 从 `*.podspec`（Ruby DSL）提取名称、版本与依赖。
- * 依赖覆盖 `s.dependency` 与 subspec 的 `sp.dependency`；注释行跳过，
- * 可选版本约束取声明后的第一个字符串。
- * @param {string} text - podspec 内容。
- * @returns {{name?:string, version?:string, dependencies:Array<{name:string, version?:string}>}}
- *   元数据与依赖。
- */
-/**
  * 从 `*.podspec.json`（CocoaPods JSON 规格）提取名称、版本与依赖。
  * 依赖覆盖顶层 `dependencies` 与 `subspecs[].dependencies`；坏 JSON 返回空。
  * @param {string} text - podspec JSON 内容。
@@ -1290,11 +1282,6 @@ function cmakeProjectName(text) {
   return /project\s*\(\s*([A-Za-z0-9_.+-]+)/i.exec(text)?.[1]
 }
 
-/**
- * 识别技术栈（纯函数入口）。
- * @param {Record<string, string>} manifests - 相对路径 → 清单文件文本。
- * @returns {StackInfo} 识别结果。
- */
 /**
  * 技术栈检测：package.json（npm 依赖、项目元数据）。
  * @param {StackInfo} info - 就地更新的识别结果。

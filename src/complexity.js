@@ -1,14 +1,4 @@
 // @ts-check
-/**
- * 函数级圈复杂度估算（纯函数）。
- *
- * 在索引给出的符号范围内按行统计分支关键字（行首 `if`/`for`/`while`/
- * `case`/`catch`/`when`/`elif`/`elseif`/`except`/`match` 等）与逻辑运算符
- * （`&&`/`||`）出现次数，复杂度 = 1 + 分支数。它是轻量启发式：注释与
- * 字符串内的关键字未做屏蔽，因此用于"找出值得复核的长分支函数"，而
- * 不是精确的 McCabe 值。
- */
-
 /** 报告的高复杂度函数下限。 */
 export const COMPLEXITY_THRESHOLD = 15
 
@@ -52,19 +42,6 @@ function countBranches(lines, startLine, endLine) {
   return branches
 }
 
-/**
- * 计算函数级复杂度。
- * @param {Array<{path:string, symbols?:Array}>} files - 索引文件条目。
- * @param {Array<{path:string, text:string}>} sources - 已读取的源码。
- * @param {{threshold?:number, limit?:number}} [opts] - 阈值与明细上限。
- * @returns {{total:number, threshold:number, average:number, max:number, highTotal:number,
- *   burden:number,
- *   high:Array<{path:string, name:string, line:number, endLine:number, complexity:number}>}}
- *   统计结果：`total` 为参与统计的函数数，`highTotal` 为达到阈值的精确函数数，
- *   `burden` 为复杂度负担（各函数超出阈值的部分之和：拆分不增（次可加）、新增复杂
- *   函数按超出量累加——补齐 highTotal 计数在拆分激增时的口径盲区），
- *   `high` 为有界明细。
- */
 /**
  * 归一化阈值与明细上限。
  * @param {{threshold?:number, limit?:number}} opts - 调用方覆盖。

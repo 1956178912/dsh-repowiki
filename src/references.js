@@ -48,15 +48,6 @@ function compareSite(a, b) {
 }
 
 /**
- * 构建反向引用索引。
- * @param {IndexEdge[]} [edges] - 索引中的依赖边。
- * @param {Array<{path?:string, lang?:string, symbols?:Array<{name?:string, exported?:boolean}>}>} [files]
- *   索引文件条目；提供时沿 `export * from`/具名再导出链把引用归到真实
- *   定义文件（缺省保持只按直接边记账）。
- * @returns {Map<string, Map<string, ReferenceSite[]>>}
- *   目标文件 → 符号名 → 已排序引用位置（同一文件同一行只记一次）。
- */
-/**
  * 导出名表的惰性求值器（Dart `hide` 展开用到目标星号定义）。
  * 只有真正需要时才计算一次 exportedNamesByFile，保持拆分前的惰性语义。
  * @param {Array<object>} files - 索引文件条目。
@@ -413,14 +404,6 @@ export function dependentsFor(edges = [], matches = [], limit = MAX_IMPORT_ENTRI
  */
 export const MAX_HUB_ENTRIES = 10
 
-/**
- * 文件级 fan-in 排名：被最多文件 import 的目标文件（架构 hub）。
- * 同一文件多处 import 同一目标只计一次，自引用忽略；并列时按路径升序，
- * 保证输出稳定。这是"改哪个文件最危险"的静态信号，不含调用图信息。
- * @param {IndexEdge[]} [edges] - 索引中的依赖边。
- * @param {number} [limit] - 返回条目上限（默认 MAX_HUB_ENTRIES）。
- * @returns {Array<{path:string, dependents:number}>} 按依赖方数量降序排序。
- */
 /**
  * 聚合文件级 fan-in：每个目标文件收集不同依赖方（from 文件）集合，
  * 自引用忽略。共享实现：topDependents（全局）与 module-doc 的

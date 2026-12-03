@@ -3222,14 +3222,6 @@ function rustRootEntry(root, indexed) {
 }
 
 /**
- * 建立 crate 入口文件的导出名字集合：入口自身公开符号 + `pub use`
- * 再导出名。用于 `use crate::Foo` 在模块路径解析失败时精确回退到入口
- * （不把笔误/外部路径误连到入口）。
- * @param {Array<{path:string, symbols?:Array<{name?:string, exported?:boolean}>, imports?:Array<{kind?:string, imported?:string[]}>}>} files
- *   已解析文件条目。
- * @returns {Map<string, {names:Set<string>, star:boolean}>} 入口 → 导出名/星号。
- */
-/**
  * 取一个 crate 根文件（lib.rs / main.rs）的顶层导出符号名（非显式
  * `exported === false` 的符号均计）。
  * @param {Array<{name?:string, exported?:boolean}>} symbols - 索引符号。

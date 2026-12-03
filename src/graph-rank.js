@@ -1,16 +1,4 @@
 // @ts-check
-/**
- * 文件级图重要性排名（PageRank，纯函数）。
- *
- * 只依赖 index.json 的静态 import 边：被核心模块依赖的文件即使自身
- * fan-in 不高，也会因上游权重获得更高排名。这是 repo map（仓库地图）
- * 的经典做法，用于在"没有直接词法命中"时给出仓库的架构中心，而不是
- * 凭文件名猜测相关性。
- *
- * 边界：静态 import 图不是运行时调用图；dangling 节点的权重按标准
- * PageRank 均分回全图。迭代次数与收敛阈值固定，结果确定且可复现。
- */
-
 /** 返回的核心文件上限。 */
 export const MAX_CORE_FILES = 10
 
@@ -67,18 +55,6 @@ function buildGraph(edges) {
   return { nodes: [...nodes].sort(), out, inDegree, outDegree }
 }
 
-/**
- * 计算文件级 PageRank。
- *
- * 节点集合为 `options.files` 与边端点的并集；无边文件获得基础份额，但
- * 没有出边时其权重按 dangling 规则均分回全图。输出按分数降序、同分按
- * 路径升序，分数保留 6 位小数（确定性输出）。
- * @param {RankEdge[]} [edges] - 索引依赖边。
- * @param {{files?:string[], limit?:number, damping?:number, epsilon?:number,
- *   maxIterations?:number}} [options] - 参与排名的全量文件、返回条数与算法参数。
- * @returns {{entries:RankEntry[], nodes:number, iterations:number, converged:boolean}}
- *   排名条目与迭代信息。
- */
 /**
  * 归一化排名参数（limit/damping/epsilon/maxIterations 均有默认与上下限）。
  * @param {{limit?:number, damping?:number, epsilon?:number,

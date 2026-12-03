@@ -140,11 +140,6 @@ export function generatePrompt(cards, stack, locale, memories = [], moduleRelati
   ].join('\n')
 }
 
-/**
- * 选代码围栏语言标识（源码高亮用）。
- * @param {string} lang - 语言标识。
- * @returns {string} 围栏语言。
- */
 /** Markdown 围栏语言别名：绝大多数语言与 id 同名，仅少数有约定俗成的标签。 */
 const FENCE_LANG_ALIASES = { shell: 'bash', objc: 'objectivec' }
 

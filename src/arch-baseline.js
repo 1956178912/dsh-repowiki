@@ -264,15 +264,6 @@ export function snapshotArchitecture(input = {}) {
 }
 
 /**
- * 归一化磁盘上读到的基线：丢弃畸形条目、去重、排序、钳制计数。
- *
- * 基线随 Git 传播，与索引一样属于不可信输入：手工编辑或旧版本字段都可能
- * 让比较逻辑读到非数组/非字符串。这里不抛错，而是返回可比较的干净对象
- * 与人类可读的问题列表（调用方决定告警还是失败）。
- * @param {unknown} raw - JSON.parse 的结果。
- * @returns {{baseline:ArchitectureSnapshot|null, problems:string[]}} 归一结果与问题描述。
- */
-/**
  * 归一化基线循环依赖条目：非数组条目、去重后不足 2 成员的条目丢弃并
  * 计数；成员排序拼接为键去重（同一循环不同排列只保留一份）。
  * @param {Record<string, any>} record - 原始基线对象。
@@ -428,13 +419,6 @@ export function normalizeBaseline(raw) {
   }
 }
 
-/**
- * 比较当前快照与基线，得出新增退化（失败项）与可收紧项。
- * @param {ArchitectureSnapshot} baseline - 归一化后的基线。
- * @param {ArchitectureSnapshot} current - `snapshotArchitecture` 的输出。
- * @returns {{ok:boolean, regressions:Array<{kind:string, key:string, message:string}>,
- *   improvements:Array<{kind:string, key:string, message:string}>}} 比较结果。
- */
 /**
  * 比较循环依赖：当前新增的循环组为回归，已消解的为改进。
  * @param {ArchitectureSnapshot} baseline - 归一化后的基线。

@@ -103,11 +103,6 @@ function jsDefaultLocalName(clause) {
 }
 
 /**
- * 提取 JS/TS 的 import / export-from / require 引用。
- * @param {string[]} lines - 代码行。
- * @returns {ImportInfo[]} 引用记录。
- */
-/**
  * 拼接格式化的多行具名导入/导出语句：只拼接以 `{` 结束的静态语句头，
  * 保留起始行号；避免把动态 import 或任意后续代码吞进来。100 行上限
  * 保证畸形文件也有界。
@@ -428,16 +423,6 @@ function expandRustUse(prefix, body) {
   return out
 }
 
-/**
- * 提取 Rust 的 mod 声明与 use 引用。
- * - `mod foo;` 记为 kind='mod'，indexer 按文件所在模块目录解析；
- * - `use crate::a::b::C;` / `use super::x;` / `use self::y;` 标记为候选，
- *   由 indexer 从 crate 根/当前模块目录做启发式解析；
- * - 嵌套分组（`use crate::{a, b::{C, D}}`）展开为多条叶子路径；
- * - 外部 crate 的 use 也会尝试解析，失败即不计边（不影响正确性）。
- * @param {string[]} lines - 代码行。
- * @returns {ImportInfo[]} 引用记录。
- */
 /**
  * 取行内 `#[path = "…"]` 属性声明的路径（无则 null）。
  * @param {string} trimmed - 去空白的代码行。
@@ -1672,15 +1657,6 @@ const PERL_PRAGMAS = new Set([
 ])
 
 /**
- * 提取 Perl 的 `use`/`require` 引用：
- * - `use Foo::Bar` / `require Foo::Bar` 记录模块名；
- * - `use parent 'Foo::Bar'` / `use base qw(Foo::Bar)` 记录父模块；
- * - `require "./x.pl"` / `require 'Foo/Bar.pm'` 记录路径形式。
- * 版本号、编译指示与注释/POD/heredoc 内的伪语句跳过。
- * @param {string[]} lines - 代码行。
- * @returns {ImportInfo[]} 引用记录。
- */
-/**
  * 解析 `use parent`/`use base` 参数里的父类名（引号列表与 qw// 两种形态）。
  * @param {string} text - 参数原文（正则第 1 组）。
  * @returns {Set<string>} 父类名集合。
@@ -2186,12 +2162,6 @@ function extractGdscriptImports(lines) {
   return result
 }
 
-/**
- * 从源码提取模块引用（纯函数入口）。
- * @param {string} code - 源码文本。
- * @param {string} lang - 语言标识。
- * @returns {ImportInfo[]} 引用记录；不支持的语言返回空数组。
- */
 /** 把源码按 CRLF/CR 归一后切成行（各语言导入提取器共用）。 */
 const importLinesOf = (code) => code.replace(/\r\n?/g, '\n').split('\n')
 

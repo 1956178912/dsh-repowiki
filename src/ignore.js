@@ -1,20 +1,4 @@
 // @ts-check
-/**
- * .gitignore 子集匹配（零依赖，索引遍历用）。
- *
- * 支持：
- * - 注释 `#` 与空行；
- * - `!` 否定（按顺序 last-match-wins）；
- * - `/` 锚定（相对所在 .gitignore 目录）；
- * - 目录尾 `/`（只匹配目录，遍历时直接剪枝）；
- * - `*`、`?`、`**` 通配与字符类 `[abc]`/`[a-z]`/`[!a-z]`；
- * - 嵌套 `.gitignore` / `.repowikiignore`：规则只作用于其所在目录子树，
- *   更深目录的规则后置生效（与 Git 的层级优先级一致）。
- *
- * 不支持（有意，文档化）：全局 excludes、反斜杠转义。需要更复杂规则时
- * 用 plan 的 exclude。
- */
-
 /** 正则元字符转义（保留我们自行展开的通配符）。 */
 const RE_META = /[.+^${}()|[\]\\]/g
 
@@ -154,13 +138,6 @@ export function isIgnored(relPath, isDir, rules) {
   return ignored
 }
 
-/**
- * 读取仓库根的 .gitignore 与 .repowikiignore。
- * 读取失败不阻断索引：返回 warnings 供工具结果透出。
- * @param {FsService} fs - ctx.fs 服务。
- * @param {string} root - 仓库根绝对路径。
- * @returns {Promise<{rules:IgnoreRule[], warnings:string[]}>} 规则与告警。
- */
 /**
  * 读取某个目录的 .gitignore/.repowikiignore（根与嵌套目录共用）。
  * @param {any} fs - ctx.fs 服务。

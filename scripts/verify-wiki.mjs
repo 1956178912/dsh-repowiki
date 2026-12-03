@@ -646,12 +646,6 @@ async function collectLinkDiagnostics(root, diskPages, strict, addIssue, addWarn
   return { brokenLinks, unsafeLinks, linkCapped: state.capped }
 }
 
-/**
- * 收集引用诊断：清单 sources 的存在性（索引文件 + 磁盘探测，与 status
- * 同口径）、行号越界、内容漂移与指纹覆盖率。
- * @param {object} opts - { root, manifest, index, strict, addIssue, addWarning }。
- * @returns {Promise<object>} { broken, ranges, drift, coverage, coveragePages }。
- */
 /** 严格/宽松双态记录：strict 下记失败项，否则记警告。 */
 function severityReport(strict, addIssue, addWarning, code, message) {
   if (strict) addIssue(code, message)
@@ -706,15 +700,6 @@ async function collectCitationDiagnostics({ root, manifest, index, strict, addIs
   return { broken, ranges, drift, coverage, coveragePages }
 }
 
-/**
- * 校验单个 locale。
- * @param {string} root - 项目根。
- * @param {string} locale - 语言目录名。
- * @param {{files:Array<{path?:string, lines?:number}>}} index - 索引摘要。
- * @param {boolean} strict - 严格模式。
- * @param {boolean} requireAssets - 要求存在可用资产（空清单失败）。
- * @returns {Promise<object>} locale 结果。
- */
 /** 清单读取失败的 locale 结果（单条失败项）。 */
 function manifestFailureResult(locale, manifestRel, code, message) {
   return {

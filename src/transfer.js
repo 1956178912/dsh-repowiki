@@ -197,18 +197,6 @@ export async function readSnapshotManifest(fs, dirAbs, opts = {}) {
 }
 
 /**
- * 校验快照清单与实际文件的一致性（只读；默认上限 20000 个文件、8 路并发）。
- * 清单本身也按不可信输入校验：schemaVersion 必须为当前版本，显式 `count`
- * 必须与 `files` 长度一致，否则计入 invalid 并使校验失败。
- * @param {FsService} fs - ctx.fs 服务。
- * @param {string} dirAbs - 快照根目录绝对路径。
- * @param {object} manifest - readSnapshotManifest 的 value。
- * @param {{limit?:number}} [opts] - 覆盖比对上限（仅测试/特殊场景使用）。
- * @returns {Promise<{verified:boolean, checked:number, mismatched:number,
- *   missing:number, unreadable:number, invalid:number, capped:boolean,
- *   partial:boolean, mismatchedPaths:string[], missingPaths:string[]}>} 校验结果。
- */
-/**
  * 归一化快照校验的比对上限。
  * @param {{limit?:number}} opts - 调用方上限覆盖。
  * @returns {number} 生效上限。
