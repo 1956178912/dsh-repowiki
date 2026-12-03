@@ -5,6 +5,55 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.386.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch five; whole-suite branches cross 92% (test-only)**:
+  six new test files (41 tests, no product-code changes).
+  `test/impact-edges2.test.js` (7) lifts `impact.js` branches
+  87.21 → 91.57 — the risk-assessment caps per band and grade boundaries
+  (critical 70, moderate 39/16, low 4), recommendation branches with the
+  tests>5 truncation and short-sample path omission, the four
+  confinement states, affected-doc card normalization (meta-title
+  fallback to the path) and limit truncation, plus depth/limit clamping
+  in `computeImpact` (99→3, 0→1, 2.7→default 2, limit 0→1, non-integer→50).
+  `test/layers-edges.test.js` (6) lifts `layers.js` branches
+  92.39 → 95.00 — layer normalization (backslashes, trailing slashes,
+  duplicates, blank paths; paths are **not** deduplicated),
+  `evaluateLayers` violation counting / whitelisting / same-layer edges,
+  detail truncation, layer file stats, and `unknownRefs` including
+  undefined core modules.
+  `test/util-edges.test.js` (9) lifts `util.js` branches
+  92.86 → 98.70 — cwdOf degrading to `process.cwd` on a throwing getter,
+  locale resolution falling back to the first supported locale (`zh`),
+  frontmatter encode/round-trip boundaries (version mismatch, no-version
+  skip), `writeTextVerified` failure paths with the `(unknown)` label
+  degradation, and `delayWithSignal`'s three states (no signal / already
+  aborted / mid-await abort).
+  `test/duplicates-edges.test.js` (6) lifts `duplicates.js` branches
+  91.38 → 97.01 — option fallbacks, the default
+  `DUPLICATE_WINDOW_LINES=8` window (blocks under 8 lines do not pair),
+  malformed sources and over-limit files skipped, all-blank windows
+  skipped, and already-scanned short files.
+  `test/unused-exports-edges.test.js` (6) lifts `unused-exports.js`
+  branches 92.98 → 98.39 — files with only unnamed incoming edges are
+  skipped entirely (and do not enter the total), fallback vs effective
+  caps, the default-export exclusion, detail ordering (line 0 first,
+  then lexicographic), and malformed inputs.
+  `test/complexity-edges.test.js` (7) lifts `complexity.js` branches
+  91.67 → 96.30 — threshold/limit fallbacks for illegal values, branch
+  counting (keywords plus `&&`/`||`), function-symbol filtering
+  (non-function kinds, non-integer lines, endLine<line), burden
+  accumulation with the average=0 fallback, sort tie-breakers
+  (complexness desc, then path, then line), the 400-per-file and
+  4000-total function caps, and guards for files without usable sources.
+  Also clears all eight remaining lint warnings (seven inherited from
+  earlier batches) — unused imports, an unused helper, an unused
+  parameter, never-asserted counters and unused bindings — leaving
+  `npm run lint` at 0 errors / 0 warnings. Whole-suite branches
+  91.78 → 92.02 with all nine gates green; no parser or schema change.
+
 ## [0.385.0] - 2026-12-04
 
 ### Changed

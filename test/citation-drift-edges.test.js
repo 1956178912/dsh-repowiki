@@ -18,11 +18,6 @@ function driftingManifest(pages) {
   return { pages }
 }
 
-/** 变化条目：digest 固定写错。 */
-function changed(source, expected) {
-  return { source, expected: expected ?? '0'.repeat(12) }
-}
-
 test('选项归一化：非整数、零与负数上限回退默认值', async () => {
   const manifest = driftingManifest([{
     slug: 'p', title: 'P',
@@ -42,7 +37,7 @@ test('选项归一化：maxEntries 与 maxReads 生效截断', async () => {
   const digests = {}
   for (let i = 0; i < 3; i += 1) digests[`f${i}.ts#L1`] = 'y'.repeat(12)
   const manifest = driftingManifest([{ slug: 'p', title: 'P', citationDigests: digests }])
-  const readText = async (rel) => 'line1\nline2\n'
+  const readText = async () => 'line1\nline2\n'
   const limited = await checkCitationDrift(manifest, readText, { maxEntries: 2 })
   assert.equal(limited.unchecked, 1, '第三条超出比较上限计 unchecked')
   assert.equal(limited.truncated, true)

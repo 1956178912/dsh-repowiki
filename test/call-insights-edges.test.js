@@ -7,7 +7,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  analyzeCallGraph, callCyclesContaining, MAX_CALL_INSIGHT_HUBS,
+  analyzeCallGraph, callCyclesContaining,
 } from '../src/call-insights.js'
 
 /** 构造一条调用边。 */

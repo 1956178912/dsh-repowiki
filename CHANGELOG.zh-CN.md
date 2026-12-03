@@ -3,6 +3,41 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.386.0] - 2026-12-04
+
+- **分支覆盖率批次五：全仓分支首破 92%（纯测试）**：
+  六个新测试文件（41 个测试，无产品代码变更）。
+  test/impact-edges2.test.js（7）把 impact.js 分支
+  87.21 → 91.57——风险评分各档封顶与等级边界（critical 70、moderate
+  39/16、low 4）、建议分支（tests>5 截断、短样本不附路径）、四态
+  作用域分类、受影响卡片归一（无 meta title 回退路径）与 limit 截断、
+  computeImpact 的 depth/limit 钳制（99→3、0→1、2.7→默认 2、
+  limit 0→1、非整数→50 上限）。
+  test/layers-edges.test.js（6）把 layers.js 分支
+  92.39 → 95.00——层归一（反斜杠/尾斜杠/重名/空路径，paths 不去重）、
+  evaluateLayers 违规计数/白名单/同层边、明细截断、层文件统计、
+  unknownRefs（core 未定义也计入）。
+  test/util-edges.test.js（9）把 util.js 分支
+  92.86 → 98.70——cwdOf 抛错降级 process.cwd、locale 回退到首个
+  支持项（zh）、frontmatter 互逆边界（版本不符/无版本跳过校验）、
+  writeTextVerified 失败路径与 (unknown) 标签降级、delayWithSignal
+  三态（无信号/已中止/中途 abort）。
+  test/duplicates-edges.test.js（6）把 duplicates.js 分支
+  91.38 → 97.01——选项回退、默认 8 行窗口（不足 8 行的块不成对）、
+  畸形源与超限文件跳过、全空白窗口跳过、短文件已扫无窗口。
+  test/unused-exports-edges.test.js（6）把 unused-exports.js 分支
+  92.98 → 98.39——仅无名入边的文件整体跳过（不入 total）、上限回退
+  与生效、default 排除、明细排序（line 0 最前后按字典序）、畸形输入。
+  test/complexity-edges.test.js（7）把 complexity.js 分支
+  91.67 → 96.30——阈值/上限非法回退、分支计数（关键字 + &&/||）、
+  函数符号过滤（非函数类/非整数行/endLine<line）、burden 累加与
+  average=0 兜底、排序决胜（复杂度降序→path→line）、单文件 400 与
+  总量 4000 函数截断、无有效源码守卫。
+  另清理全部 8 个 lint warnings（其中 7 个为此前批次遗留）——未用
+  导入/helper/参数、从未断言的计数器与未用绑定，`npm run lint` 至
+  0 errors / 0 warnings。全仓分支 91.78 → 92.02，九项门禁全绿；
+  无解析器或 schema 变更。
+
 ## [0.385.0] - 2026-12-04
 
 - **分支覆盖率批次四：extract 与 context 工具（纯测试）**：

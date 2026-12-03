@@ -38,7 +38,7 @@ async function setupTool() {
 }
 
 test('repowiki-cards：target=docs 走 BM25 正文检索，空查询给出提示', async () => {
-  const { dir, ctx, tool } = await setupTool()
+  const { ctx, tool } = await setupTool()
   await repowikiEditTool(ctx).execute({
     action: 'create', path: 'src/core.ts', title: 'Foo Core', body: 'foo helper for the parse pipeline', locale: 'en',
   }, fakeExec)
@@ -54,7 +54,7 @@ test('repowiki-cards：target=docs 走 BM25 正文检索，空查询给出提示
 })
 
 test('repowiki-cards：target=all 同时给符号与文档命中', async () => {
-  const { dir, ctx, tool } = await setupTool()
+  const { ctx, tool } = await setupTool()
   await repowikiEditTool(ctx).execute({
     action: 'create', path: 'src/core.ts', title: 'Foo Core', body: 'foo helper for the parse pipeline', locale: 'en',
   }, fakeExec)
@@ -65,7 +65,7 @@ test('repowiki-cards：target=all 同时给符号与文档命中', async () => {
 })
 
 test('repowiki-cards：hybrid=true 用知识正文重排符号命中', async () => {
-  const { dir, ctx, tool } = await setupTool()
+  const { ctx, tool } = await setupTool()
   await repowikiEditTool(ctx).execute({
     action: 'create', path: 'src/app.ts', title: 'App Notes', body: 'foo foo foo usage story', locale: 'en',
   }, fakeExec)

@@ -122,12 +122,8 @@ test('重试语义：首次坏输出、第二次成功（retried 计数）', asy
 
 test('重试语义：subagent 明确 skip 不重试', async () => {
   const root = await setupProject()
-  let call = 0
   const { ctx, activationSpecs } = makeCtx(root, {
-    'repowiki-extract': () => {
-      call += 1
-      return { structured: { skip: true, reason: 'too simple' }, stopReason: 'done' }
-    },
+    'repowiki-extract': () => ({ structured: { skip: true, reason: 'too simple' }, stopReason: 'done' }),
   })
   const result = await repowikiExtractTool(ctx).execute({ attempts: 3 }, fakeExec)
   assert.equal(result.extracted, 0, 'skip 不产出卡片')
