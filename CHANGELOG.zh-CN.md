@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.369.0] - 2026-12-04
+
+- **ignore 与 tool-edit 边缘路径批次（纯测试）**：新增
+  `test/tool-edit-ignore-edges.test.js`（7 个测试，产品代码零改动），
+  两个模块达到 100% 行覆盖：ignore.js 92.77% → 100%（无尾斜杠的
+  `**`、`?` 单字通配、空/含斜杠字符类按字面降级、loadIgnoreRules
+  对非 ENOENT 错误记录告警）；tool-edit.js 92.31% → 100%（纯非
+  ASCII 路径不可 slug 化的守卫，以及 update 时卡片在枚举与再读之间
+  被并发写破坏的两种降级——不可读与坏 frontmatter，用按调用计数
+  的读故障注入覆盖）。至此九个模块达到 100% 行覆盖；全量测试
+  1254 → 1261，全仓覆盖率保持 lines 99.35% / branches 90.47% /
+  functions 97.41%；lint、双 typecheck、密钥扫描、`verify:arch`、
+  `verify:wiki` 与 `verify:bench` 保持全绿。
+
 ## [0.368.0] - 2026-12-04
 
 - **分析层边缘路径批次（纯测试）**：新增

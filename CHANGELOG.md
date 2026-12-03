@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.369.0] - 2026-12-04
+
+### Changed
+
+- **ignore + tool-edit edge-path batch (test-only)**: both modules reach
+  100% line coverage with `test/tool-edit-ignore-edges.test.js`
+  (7 tests, no product-code changes). `ignore.js` 92.77% → 100%
+  (double-star without trailing slash, `?` single-char wildcard, empty
+  and slash-containing character classes degrading to literals, and
+  `loadIgnoreRules` recording a warning for non-ENOENT failures) and
+  `tool-edit.js` 92.31% → 100% (the unslugifiable pure-non-ASCII path
+  guard plus the two update-time corruption paths where a card becomes
+  unreadable or gains unusable frontmatter between enumeration and
+  re-read, covered by a call-counting read fault). Repo-wide coverage
+  now lists nine modules at 100% lines
+  (knowledge/impact/deps/memory/sfc/ignore/tool-edit plus the earlier
+  batches); the full suite grows 1254 → 1261 and repo-wide coverage
+  stays at lines 99.35% / branches 90.47% / functions 97.41%; lint,
+  both typecheck configs, the secret scan, `verify:arch`, `verify:wiki`
+  and `verify:bench` stay green.
+
 ## [0.368.0] - 2026-12-04
 
 ### Changed
