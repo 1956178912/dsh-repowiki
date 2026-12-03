@@ -662,6 +662,45 @@ function mixAppName(text) {
 }
 
 /**
+ * 跳过 ZON 字符串字面量（处理转义），返回闭合引号后的位置。
+ * @param {string} text - ZON 内容。
+ * @param {number} i - 起始引号下标。
+ * @returns {number} 闭合引号后的下标（越界即到文件尾）。
+ */
+function skipZonString(text, i) {
+  i++
+  while (i < text.length && text[i] !== '"') {
+    if (text[i] === '\\') i++
+    i++
+  }
+  return i + 1
+}
+
+/**
+ * 跳过行注释（`//` 与 `\\` 两种前缀），返回下一行起点。
+ * @param {string} text - ZON 内容。
+ * @param {number} i - 注释前缀起点下标。
+ * @returns {number} 换行后的下标（无换行即到文件尾）。
+ */
+function skipZonLine(text, i) {
+  while (i < text.length && text[i] !== '\n') i++
+  return i
+}
+
+/**
+ * 在 depth 1 的位置尝试匹配 ZON 直接子键 `.name =`。
+ * @param {string} text - ZON 内容。
+ * @param {number} i - 当前下标。
+ * @param {number} depth - 当前对象深度。
+ * @returns {{name:string, length:number}|null} 命中的键名与匹配长度。
+ */
+function zonKeyMatch(text, i, depth) {
+  if (depth !== 1 || text[i] !== '.') return null
+  const key = /^\.([A-Za-z_]\w*)\s*=/.exec(text.slice(i, i + 128))
+  return key ? { name: key[1], length: key[0].length } : null
+}
+
+/**
  * 扫描 ZON（Zig Object Notation）某个 `.{...}` 段的直接子键（depth 1）。
  * 跳过字符串与 `//` 行注释，嵌套对象里的 `.url`/`.hash` 不会被误收集。
  * @param {string} text - ZON 内容。
@@ -677,31 +716,24 @@ function zonSectionKeys(text, section) {
   while (i < text.length && depth > 0) {
     const ch = text[i]
     if (ch === '"') {
-      i++
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === '\\') i++
-        i++
-      }
-      i++
+      i = skipZonString(text, i)
       continue
     }
     if (ch === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++
+      i = skipZonLine(text, i)
       continue
     }
     if (ch === '\\' && text[i + 1] === '\\') {
-      while (i < text.length && text[i] !== '\n') i++
+      i = skipZonLine(text, i)
       continue
     }
     if (ch === '{') { depth++; i++; continue }
     if (ch === '}') { depth--; i++; continue }
-    if (depth === 1 && ch === '.') {
-      const key = /^\.([A-Za-z_]\w*)\s*=/.exec(text.slice(i, i + 128))
-      if (key) {
-        keys.push(key[1])
-        i += key[0].length
-        continue
-      }
+    const key = zonKeyMatch(text, i, depth)
+    if (key) {
+      keys.push(key.name)
+      i += key.length
+      continue
     }
     i++
   }
