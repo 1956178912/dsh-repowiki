@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.361.0] - 2026-12-03
+
+- **语言解析器边界批次三：Solidity/Groovy/HCL/Haskell/Shell/Kotlin/Julia/Nim（纯测试）**：
+  `symbols.js` 分支覆盖率 92.93% → 93.95%（行 98.22% → 99.05%、函数
+  100%），产品代码零改动。solidity-edges：modifier 成员、用户定义值类型
+  （`type Wei is uint256;`）、error 声明、receive/fallback 特殊函数、
+  跨行 `/* … */` 块注释不破坏成员扫描；mask-edges：驱动导出的遮蔽状态
+  机——Groovy 跨行块注释、三引号字符串带转义、未闭合普通字符串、HCL
+  跨行块注释、Haskell 字符字面量（转义/闭合/未闭合跨行）、Shell 双引号
+  反斜杠转义与未闭合引号延续；lang-edges-3：Kotlin constructor 成员
+  （带修饰符可见性、多行签名止于声明行）、Julia export 逗号续行、Nim
+  三引号字符串跨行与延伸到文件尾的块。
+  全量测试 1151 → 1165，全仓分支覆盖率 88.76% → 88.95%
+  （行 98.68%、函数 97.04%）；lint、双 typecheck、密钥扫描、
+  `verify:arch`、`verify:wiki` 与 `verify:bench` 保持全绿。
+
 ## [0.360.0] - 2026-12-03
 
 - **语言解析器边界批次：C++/Julia/Lua/Python/Scala（纯测试）**：

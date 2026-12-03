@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.361.0] - 2026-12-03
+
+### Changed
+
+- **Language-parser edge batches: Solidity, Groovy, HCL, Haskell, Shell,
+  Kotlin, Julia, Nim (test-only)**: `symbols.js` branch coverage
+  92.93% → 93.95% (98.22% → 99.05% lines, 100% functions) with three
+  suites and no product-code changes —
+  `test/symbols-solidity-edges.test.js` registers `modifier` members,
+  user-defined value types (`type Wei is uint256;`), `error` declarations
+  and `receive`/`fallback` specials, and checks that a cross-line
+  `/* … */` block comment does not break member scanning;
+  `test/symbols-mask-edges.test.js` drives the exported masking state
+  machines: Groovy cross-line block comments, triple-quote strings with
+  escapes, unterminated plain strings, an HCL cross-line block comment,
+  Haskell character literals (escape, close, unterminated cross-line) and
+  Shell double-quote backslash escapes with unterminated quote
+  continuation; `test/symbols-lang-edges-3.test.js` covers Kotlin
+  `constructor` members with access modifiers and multi-line signatures,
+  Julia `export` comma continuation, and Nim triple-quote strings spanning
+  lines plus blocks that extend to end-of-file. The full suite grows
+  1151 → 1165 and repo-wide branch coverage 88.76% → 88.95%
+  (lines 98.68%, functions 97.04%); lint, both typecheck configs, the
+  secret scan, `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+
 ## [0.360.0] - 2026-12-03
 
 ### Changed
