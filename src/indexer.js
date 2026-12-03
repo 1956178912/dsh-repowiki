@@ -3544,9 +3544,7 @@ function resolveImportEdge(lang, fromRel, imp, ctx) {
  * @returns {void}
  */
 function resolveDefaultImportSymbols(edges, files) {
-  const hasMarker = edges.some(edge => Array.isArray(edge.symbols)
-    && edge.symbols.some(name => typeof name === 'string' && name.startsWith(JS_DEFAULT_PREFIX)))
-  if (!hasMarker) return
+  if (!hasDefaultImportMarker(edges)) return
   const byPath = new Map(files.map(file => [file.path, file]))
   const definitions = exportedNamesByFile(files)
   const maps = buildReexportMaps(edges, files)
@@ -3555,45 +3553,82 @@ function resolveDefaultImportSymbols(edges, files) {
     const target = byPath.get(edge.to)
     const exported = (target?.symbols ?? []).filter(symbol =>
       typeof symbol?.name === 'string' && symbol.exported !== false)
-    /** @type {Array<{from:string, to:string}>} */
-    const aliases = Array.isArray(edge.aliases)
-      ? edge.aliases.filter(alias => alias && typeof alias.from === 'string' && typeof alias.to === 'string')
-      : []
-    const addAlias = (from, to) => {
-      if (!from || !to || from === to) return
-      if (!aliases.some(alias => alias.from === from && alias.to === to)) aliases.push({ from, to })
-    }
+    const aliases = defaultImportEdgeAliases(edge)
+    const addAlias = aliasAppender(aliases)
     const resolved = []
     for (const name of edge.symbols) {
-      if (typeof name !== 'string') continue
-      if (!name.startsWith(JS_DEFAULT_PREFIX)) {
-        resolved.push(name)
-        continue
-      }
-      const local = name.slice(JS_DEFAULT_PREFIX.length)
-      // 目标文件同名导出：沿用既有保守规则
-      if (exported.some(symbol => symbol.name === local)) {
-        resolved.push(local)
-        continue
-      }
-      // 否则解析具名默认导出（含经 barrel 的再导出）；解析不到则丢弃标记
-      const origins = resolveReexportOrigins(edge.to, 'default', maps, definitions)
-      if (origins.length !== 1) continue
-      const origin = origins[0]
-      if (origin.path === edge.to) {
-        resolved.push(origin.name)
-        addAlias(origin.name, local)
-      } else {
-        // 经 barrel：保留 barrel 的导出名 default 供引用/site 归因，
-        // 本地绑定名进入 aliases 供词法扫描
-        resolved.push('default')
-        addAlias('default', local)
-      }
+      const out = resolveOneDefaultName(name, edge, exported, definitions, maps, addAlias)
+      if (out !== undefined) resolved.push(out)
     }
     edge.symbols = [...new Set(resolved)]
     if (aliases.length > 0) edge.aliases = aliases
     else delete edge.aliases
   }
+}
+
+/**
+ * 边表是否存在默认导入标记（`default:` 前缀符号）。
+ * @param {Array<{symbols?:Array}>} edges - 依赖边。
+ * @returns {boolean} 存在标记为 true。
+ */
+function hasDefaultImportMarker(edges) {
+  return edges.some(edge => Array.isArray(edge.symbols)
+    && edge.symbols.some(name => typeof name === 'string' && name.startsWith(JS_DEFAULT_PREFIX)))
+}
+
+/**
+ * 取一条边的别名列表快照（仅保留 from/to 均为字符串的条目）。
+ * @param {{aliases?:Array}} edge - 依赖边。
+ * @returns {Array<{from:string, to:string}>} 别名列表。
+ */
+function defaultImportEdgeAliases(edge) {
+  /** @type {Array<{from:string, to:string}>} */
+  return Array.isArray(edge.aliases)
+    ? edge.aliases.filter(alias => alias && typeof alias.from === 'string' && typeof alias.to === 'string')
+    : []
+}
+
+/**
+ * 构造别名追加工厂（from/to 非空且不同、且未重复时追加）。
+ * @param {Array<{from:string, to:string}>} aliases - 别名列表（写入侧）。
+ * @returns {(from:string, to:string) => void} 追加函数。
+ */
+function aliasAppender(aliases) {
+  return (from, to) => {
+    if (!from || !to || from === to) return
+    if (!aliases.some(alias => alias.from === from && alias.to === to)) aliases.push({ from, to })
+  }
+}
+
+/**
+ * 解析一个默认导入符号名的最终引用名（返回 undefined 表示丢弃）。
+ * - 非 `default:` 前缀：原样保留；
+ * - 目标文件同名导出：沿用既有保守规则，用本地名；
+ * - 否则解析具名默认导出（含经 barrel 的再导出）：解析不到则丢弃；
+ * - 经 barrel 时保留 barrel 的导出名 `default` 供引用/site 归因，本地
+ *   绑定名进入 aliases 供词法扫描。
+ * @param {unknown} name - 边的引用符号名。
+ * @param {{to:string}} edge - 依赖边。
+ * @param {Array<{name:string}>} exported - 目标文件的导出符号。
+ * @param {Map<string, Set<string>>} definitions - 文件 → 导出符号名。
+ * @param {object} maps - 再导出表。
+ * @param {(from:string, to:string) => void} addAlias - 别名追加函数。
+ * @returns {string|undefined} 最终引用名；undefined 表示丢弃。
+ */
+function resolveOneDefaultName(name, edge, exported, definitions, maps, addAlias) {
+  if (typeof name !== 'string') return undefined
+  if (!name.startsWith(JS_DEFAULT_PREFIX)) return name
+  const local = name.slice(JS_DEFAULT_PREFIX.length)
+  if (exported.some(symbol => symbol.name === local)) return local
+  const origins = resolveReexportOrigins(edge.to, 'default', maps, definitions)
+  if (origins.length !== 1) return undefined
+  const origin = origins[0]
+  if (origin.path === edge.to) {
+    addAlias(origin.name, local)
+    return origin.name
+  }
+  addAlias('default', local)
+  return 'default'
 }
 
 /**
@@ -3607,73 +3642,133 @@ function resolveDefaultImportSymbols(edges, files) {
  *   索引条目与增量归类（skipped 时 file 为 null，reason 说明原因）。
  */
 async function indexOneFile(fs, entry, previousFiles, allowReuse) {
-  const { abs, rel } = entry
+  const { rel } = entry
   const ext = rel.slice(rel.lastIndexOf('.') + 1)
-  let lang = EXTENSION_LANGS[ext]
-  let text
-  try {
-    const target = await fs.resolve(abs)
-    text = await fs.readText(target)
-  } catch {
-    return { file: null, kind: 'skipped', reason: 'unreadable' }
-  }
+  const baseLang = EXTENSION_LANGS[ext]
+  const text = await readIndexSource(fs, entry)
+  if (text === null) return { file: null, kind: 'skipped', reason: 'unreadable' }
   if (text.length > MAX_FILE_BYTES) return { file: null, kind: 'skipped', reason: 'too-large' }
-  // `.v` 与 Coq 共用扩展名：按内容识别，避免把证明脚本标成 Verilog
-  if (ext === 'v' && lang === 'verilog' && isCoqSource(text)) lang = 'coq'
-  // `.h` 里的 Objective-C 声明（@interface/@protocol）改判为 objc，
-  // 提取器仍合并 C/C++ 符号，因此不会丢失结构体/函数
-  if (ext === 'h' && lang === 'c' && isObjCSource(text)) lang = 'objc'
-  // `.m` 同时被 MATLAB 使用：无 Objective-C 标记而有 MATLAB 标记时改判
-  if (ext === 'm' && lang === 'objc' && !isObjCSource(text) && isMatlabSource(text)) lang = 'matlab'
+  const lang = detectFileLang(ext, baseLang, text)
   const digest = digestText(text)
   const cached = previousFiles.get(rel)
-  let symbols
-  let imports
-  let callSites
-  let classInheritance
-  let receiverOrigins
+  let parts
   let kind
-  if (allowReuse && cached && cached.digest === digest && cached.lang === lang
-    && Array.isArray(cached.symbols) && Array.isArray(cached.imports)
-    && Array.isArray(cached.callSites) && Array.isArray(cached.classInheritance)
-    && Array.isArray(cached.receiverOrigins)) {
+  if (allowReuse && cacheEntryReusable(cached, digest, lang)) {
     // 内容未变：复用旧条目的解析结果（提取是 CPU 大头；读盘省不了）
-    symbols = cached.symbols
-    imports = cached.imports
-    callSites = cached.callSites
-    classInheritance = cached.classInheritance
-    receiverOrigins = cached.receiverOrigins
+    parts = {
+      symbols: cached.symbols,
+      imports: cached.imports,
+      callSites: cached.callSites,
+      classInheritance: cached.classInheritance,
+      receiverOrigins: cached.receiverOrigins,
+    }
     kind = 'reused'
   } else {
     kind = cached ? 'changed' : 'added'
-    symbols = extractSymbols(text, lang)
-    imports = extractImports(text, lang)
-    // 调用点与 receiver 赋值来源只依赖源码与符号行范围，无需 AST；
-    // 与 symbols/imports 一起缓存（单次遮蔽，重复使用同一份词法结果）
-    const extracted = extractCalls(text, symbols, lang)
-    callSites = extracted.sites
-    receiverOrigins = extracted.receiverOrigins
-    // 轻量继承声明（extends / Python 基类），用于 this/super 沿链归因
-    classInheritance = extractClassInheritance(text, lang)
+    parts = extractFileParts(text, lang)
   }
   return {
-    file: {
-      path: rel,
-      // 模块归属（目录层级，见 modules.js）：供清单、检索过滤与面板分组
-      module: moduleOf(rel),
-      lang,
-      // 字段名为历史约定：值是 readText 解码后的字符数（UTF-8 字节数约为
-      // 其 1–3 倍），见 schema.js MAX_FILE_BYTES 注释
-      sizeBytes: text.length,
-      lines: countSourceLines(text),
-      digest,
-      symbols,
-      imports,
-      callSites,
-      classInheritance,
-      receiverOrigins,
-    },
+    file: indexFileEntry(rel, lang, text, digest, parts),
     kind,
+  }
+}
+
+/**
+ * 读取一个索引文件的文本（不可读返回 null：权限/IO 问题不阻断整体索引）。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {{abs:string}} entry - 文件条目。
+ * @returns {Promise<string|null>} 文本；不可读为 null。
+ */
+async function readIndexSource(fs, entry) {
+  try {
+    const target = await fs.resolve(entry.abs)
+    return await fs.readText(target)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 按内容修正扩展名歧义的语言判定：
+ * - `.v` 与 Coq 共用扩展名，避免把证明脚本标成 Verilog；
+ * - `.h` 里的 Objective-C 声明（@interface/@protocol）改判为 objc
+ *   （提取器仍合并 C/C++ 符号，不丢失结构体/函数）；
+ * - `.m` 同时被 MATLAB 使用：无 Objective-C 标记而有 MATLAB 标记时改判。
+ * @param {string} ext - 扩展名（无前导点）。
+ * @param {string|undefined} lang - 扩展名映射的基准语言。
+ * @param {string} text - 文件文本。
+ * @returns {string|undefined} 最终语言。
+ */
+function detectFileLang(ext, lang, text) {
+  if (ext === 'v' && lang === 'verilog' && isCoqSource(text)) return 'coq'
+  if (ext === 'h' && lang === 'c' && isObjCSource(text)) return 'objc'
+  if (ext === 'm' && lang === 'objc' && !isObjCSource(text) && isMatlabSource(text)) return 'matlab'
+  return lang
+}
+
+/**
+ * 判断旧索引条目可复用（摘要一致、语言一致、五个数组字段齐全）。
+ * @param {{digest?:string, lang?:string, symbols?:Array, imports?:Array,
+ *   callSites?:Array, classInheritance?:Array, receiverOrigins?:Array}|undefined} cached
+ *   旧索引条目。
+ * @param {string} digest - 当前文件摘要。
+ * @param {string|undefined} lang - 当前语言判定。
+ * @returns {boolean} 可复用为 true。
+ */
+function cacheEntryReusable(cached, digest, lang) {
+  return !!(cached && cached.digest === digest && cached.lang === lang
+    && Array.isArray(cached.symbols) && Array.isArray(cached.imports)
+    && Array.isArray(cached.callSites) && Array.isArray(cached.classInheritance)
+    && Array.isArray(cached.receiverOrigins))
+}
+
+/**
+ * 从源码文本提取索引的五元组（符号/导入/调用点/继承/receiver 来源）。
+ * 调用点与 receiver 赋值来源只依赖源码与符号行范围，无需 AST。
+ * @param {string} text - 文件文本。
+ * @param {string|undefined} lang - 语言。
+ * @returns {{symbols:Array, imports:Array, callSites:Array,
+ *   classInheritance:Array, receiverOrigins:Array}} 提取结果。
+ */
+function extractFileParts(text, lang) {
+  const symbols = extractSymbols(text, lang)
+  const imports = extractImports(text, lang)
+  const extracted = extractCalls(text, symbols, lang)
+  // 轻量继承声明（extends / Python 基类），用于 this/super 沿链归因
+  return {
+    symbols,
+    imports,
+    callSites: extracted.sites,
+    receiverOrigins: extracted.receiverOrigins,
+    classInheritance: extractClassInheritance(text, lang),
+  }
+}
+
+/**
+ * 组装单文件索引条目。
+ * @param {string} rel - 根相对路径。
+ * @param {string|undefined} lang - 语言。
+ * @param {string} text - 文件文本。
+ * @param {string} digest - 摘要。
+ * @param {{symbols:Array, imports:Array, callSites:Array,
+ *   classInheritance:Array, receiverOrigins:Array}} parts - 提取结果。
+ * @returns {object} 索引条目（字段名为历史约定：sizeBytes 值是 readText
+ *   解码后的字符数，UTF-8 字节数约为其 1–3 倍，见 schema.js）。
+ */
+function indexFileEntry(rel, lang, text, digest, parts) {
+  return {
+    path: rel,
+    // 模块归属（目录层级，见 modules.js）：供清单、检索过滤与面板分组
+    module: moduleOf(rel),
+    lang,
+    sizeBytes: text.length,
+    lines: countSourceLines(text),
+    digest,
+    symbols: parts.symbols,
+    imports: parts.imports,
+    callSites: parts.callSites,
+    classInheritance: parts.classInheritance,
+    receiverOrigins: parts.receiverOrigins,
   }
 }
 
