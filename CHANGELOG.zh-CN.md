@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.380.0] - 2026-12-04
+
+- **符号提取修复：登记 TypeScript interface/type 方法签名**：
+  `interface Opts { run(): void }` 与 `type Handler = { run(): void }`
+  此前不登记方法符号，签名行的 `run(` 被当作模块级假调用点——run
+  在别处唯一定义时产生假跨文件边。跨语言对照发现 Kotlin/Scala/PHP
+  本就登记 interface 方法（签名从不产生调用点），而 TS/Java/C# 不
+  登记。pushJsTypeDecls 现把 interface/type 体内的每个签名（含单行
+  形态与可选方法 `run?()`）登记为归属声明的 method 符号，经既有
+  定义行集合机制消除假调用点——与 Kotlin/PHP 同机制。纯属性、
+  索引签名与 `new (...)` 构造签名刻意不登记；参数含函数类型的
+  签名保守跳过。解析器 64 → 65（存量索引重建一次）；AITester 与
+  skillspector 索引除版本号外逐字节一致（TS interface 仅存在于被
+  排除的 node_modules）。6 个回归测试
+  （test/symbols-ts-signatures.test.js）覆盖多行/单行 interface、
+  可选方法、type 别名、属性/new 守卫与端到端假边检查。
+
 ## [0.379.0] - 2026-12-04
 
 - **符号提取修复：登记单行 class 方法**："单行紧凑写法漏符号+假调用点"

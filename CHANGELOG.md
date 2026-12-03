@@ -5,6 +5,32 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.380.0] - 2026-12-04
+
+### Fixed
+
+- **Symbol extraction: register TypeScript interface/type method
+  signatures**: `interface Opts { run(): void }` and
+  `type Handler = { run(): void }` extracted no method symbol, so the
+  signature's `run(` was picked up as a module-level call site — when `run`
+  was uniquely defined in another file the resolver built a phantom
+  cross-file edge. A cross-language check showed Kotlin, Scala and PHP
+  already register interface methods (their signatures never produce call
+  sites), while TS, Java and C# did not. `pushJsTypeDecls` now registers
+  each signature in the interface/type body (including the opener-line
+  single-line form and optional `run?()` methods) as a `method` symbol
+  attributed to the declaration, which removes the phantom site through
+  the existing defined-here set — the same mechanism Kotlin/PHP use.
+  Plain properties, index signatures and `new (...)` call signatures are
+  deliberately not registered, and signatures whose parameters contain
+  function types are conservatively skipped. Parser version 64 → 65
+  (existing indexes rebuild once); AITester and skillspector indexes are
+  byte-identical apart from the version bump (no TS interfaces outside
+  excluded `node_modules`). Six regression tests in
+  `test/symbols-ts-signatures.test.js` cover multi-line and one-line
+  interfaces, optional methods, type aliases, the property/`new` guard
+  and an end-to-end `buildIndex` phantom-edge check.
+
 ## [0.379.0] - 2026-12-04
 
 ### Fixed

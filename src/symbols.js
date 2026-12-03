@@ -663,6 +663,60 @@ function pushJsClassDecl(symbols, lines, i, rest, exported, isDefault) {
 }
 
 /**
+ * 匹配 TS interface/type 体内的方法签名：`run(): void`、`run?(): T`、
+ * `run(a: string): number`。签名无方法体，后跟 `;`/`,`/`}` 或行尾。
+ * 纯属性（`name: string`）、索引签名（`[key: string]: T`）、参数含
+ * 括号的函数类型不匹配（保守漏登，不误报）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @returns {string|null} 方法名；不是签名形态返回 null。
+ */
+function matchTsSignatureName(rest) {
+  const m = /^(?:readonly\s+)?(?<name>[A-Za-z_$][\w$]*)\??\s*(?:<[^>]*>)?\s*\([^()]*\)\s*(?::[^={;(]+)?(?=\s*[;,}]|\s*$)/.exec(rest)
+  return m ? m.groups.name : null
+}
+
+/**
+ * TS interface/type 体内方法签名的登记：`run(): void` 这类签名无函数体，
+ * 不登记时其 `run(` 会被调用点提取当作模块级调用点——名字在别处唯一定
+ * 义时产生假的跨文件调用边；登记为 method 符号后定义行集合自动排除
+ * 签名（与 Kotlin/Scala/PHP 的 interface 方法登记一致）。块内逐行
+ * 扫描 + 开启行 `{` 之后扫描（单行形态），上限 20 个。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 代码行。
+ * @param {number} i - 当前行下标（0-based）。
+ * @param {string} rest - 声明后的剩余片段。
+ * @param {string} ownerName - interface/type 名。
+ * @param {number} bodyEnd - 声明体结束行（1-based）。
+ * @returns {void}
+ */
+function pushTsSignatureMethods(symbols, lines, i, rest, ownerName, bodyEnd) {
+  const push = (j, methName) => symbols.push({
+    name: methName,
+    kind: 'method',
+    line: j + 1,
+    endLine: j + 1,
+    exported: false,
+    parent: ownerName,
+  })
+  for (let j = i + 1; j < bodyEnd; j += 1) {
+    const mm = matchDeclare(lines[j])
+    if (!mm) continue
+    const methName = matchTsSignatureName(mm.groups.rest)
+    if (methName && !JS_METHOD_BLACKLIST.has(methName)) push(j, methName)
+  }
+  // 单行 interface/type：开启行 `{` 之后的签名序列
+  const braceAt = rest.indexOf('{')
+  if (braceAt < 0) return
+  let tail = rest.slice(braceAt + 1).replace(/^\s+/, '')
+  for (let guard = 0; guard < 20 && tail.trim(); guard += 1) {
+    const m = /^(?:readonly\s+)?(?<name>[A-Za-z_$][\w$]*)\??\s*(?:<[^>]*>)?\s*\([^()]*\)\s*(?::[^={;(]+)?(?=\s*[;,}]|\s*$)/.exec(tail)
+    if (!m || JS_METHOD_BLACKLIST.has(m.groups.name)) return
+    push(i, m.groups.name)
+    tail = tail.slice(m[0].length).replace(/^\s*[;,]\s*/, '').replace(/^\s+/, '')
+  }
+}
+
+/**
  * TypeScript interface 与 type 声明。
  * @param {object[]} symbols - 符号数组（引用传递）。
  * @param {string[]} lines - 代码行。
@@ -683,6 +737,8 @@ function pushJsTypeDecls(symbols, lines, i, rest, exported, isDefault) {
       exported,
       ...(isDefault ? { default: true } : {}),
     })
+    // 方法签名登记：消除签名的假调用点（与 Kotlin/Scala/PHP 对齐）
+    pushTsSignatureMethods(symbols, lines, i, rest, im.groups.name, findBlockEnd(lines, i))
     return true
   }
   const tm = /^type\s+(?<name>[A-Za-z_$][\w$]*)\s*[<=]/.exec(rest)
@@ -695,6 +751,10 @@ function pushJsTypeDecls(symbols, lines, i, rest, exported, isDefault) {
       endLine: rest.trim().endsWith('}') ? findBlockEnd(lines, i) : i + 1,
       exported,
     })
+    // 对象字面量形态（`type T = { run(): void }`）的方法签名同样登记
+    if (rest.includes('{')) {
+      pushTsSignatureMethods(symbols, lines, i, rest, tm.groups.name, findBlockEnd(lines, i))
+    }
     return true
   }
   return false
