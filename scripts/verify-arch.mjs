@@ -226,6 +226,104 @@ function countLanguages(files) {
   return langs.size
 }
 
+/** 索引不可读（缺失/损坏）时的失败结果。 */
+function indexReadFailureResult(root, index) {
+  return {
+    root,
+    ok: false,
+    updated: false,
+    exitCode: 2,
+    baselinePath: BASELINE_REL,
+    index: { exists: index.exists, files: 0, edges: 0 },
+    baseline: null,
+    current: null,
+    regressions: [],
+    improvements: [],
+    problems: [{
+      code: index.exists ? 'index/invalid' : 'index/missing',
+      severity: 'error',
+      message: index.error || `${ASSET_DIR}/${INDEX_FILE} is missing (run repowiki-index)`,
+    }],
+  }
+}
+
+/** 索引不信任条目告警（被忽略的不安全路径/边）。 */
+function reportUntrustedIndex(index, problems) {
+  if (index.droppedFiles > 0 || index.droppedEdges > 0) {
+    problems.push({
+      code: 'index/untrusted',
+      severity: 'warning',
+      message: `ignored ${index.droppedFiles} unsafe file path(s) and ${index.droppedEdges} unsafe edge(s) in index.json`,
+    })
+  }
+}
+
+/** 清单读取错误告警。 */
+function reportPlanProblem(planError, problems) {
+  if (planError) {
+    problems.push({ code: 'plan/invalid', severity: 'warning', message: `repowiki-plan.json: ${planError}` })
+  }
+}
+
+/**
+ * 读取基线 JSON 并判定状态。
+ * @param {string} baselinePath - 基线文件绝对路径。
+ * @param {Array<{code:string, severity:string, message:string}>} problems - 就地追加的问题列表。
+ * @returns {Promise<{rawBaseline:object|null, state:string}>}
+ *   原始基线与状态（missing / invalid / ok；invalid 时已附告警）。
+ */
+async function readBaselineState(baselinePath, problems) {
+  let rawBaseline = null
+  /** 基线状态：missing（不存在）/ invalid（坏 JSON）/ unusable（版本或结构不可用）/ ok。 */
+  let state = 'ok'
+  try {
+    rawBaseline = JSON.parse(await readFile(baselinePath, 'utf8'))
+  } catch (err) {
+    if (err?.code === 'ENOENT') state = 'missing'
+    else {
+      state = 'invalid'
+      problems.push({
+        code: 'baseline/invalid',
+        severity: 'error',
+        message: `${BASELINE_REL} is not valid JSON: ${err?.message ?? err}`,
+      })
+    }
+  }
+  return { rawBaseline, state }
+}
+
+/** 基线归一化告警：归一化问题与"从截断清单写出的基线无法探测超上限项"。 */
+function reportBaselineProblems({ baseline, normalized }, problems) {
+  for (const message of normalized.problems) {
+    problems.push({ code: 'baseline/normalized', severity: 'warning', message })
+  }
+  if (baseline?.truncated?.cycles || baseline?.truncated?.unresolvedImports) {
+    problems.push({
+      code: 'baseline/truncated',
+      severity: 'warning',
+      message: 'the baseline was written from truncated lists; new cycles/imports beyond the cap cannot be detected',
+    })
+  }
+}
+
+/** 基线缺失问题码（requireBaseline 决定严重级别）。 */
+function baselineMissingProblem(requireBaseline) {
+  return {
+    code: 'baseline/missing',
+    severity: requireBaseline ? 'error' : 'warning',
+    message: `${BASELINE_REL} is missing (run: npm run verify:arch -- --update)`,
+  }
+}
+
+/** 基线不可用问题码（schemaVersion/字段不兼容）。 */
+function baselineUnusableProblem() {
+  return {
+    code: 'baseline/unusable',
+    severity: 'error',
+    message: `${BASELINE_REL} cannot be used (unsupported schemaVersion or invalid fields); run: npm run verify:arch -- --update`,
+  }
+}
+
 /**
  * 执行架构基线校验或更新。
  * @param {{root?:string, update?:boolean, requireBaseline?:boolean}} [options] - 选项。
@@ -240,38 +338,11 @@ export async function verifyArchitecture(options = {}) {
   const baselinePath = path.join(root, ASSET_DIR, ARCH_BASELINE_FILE)
 
   const index = await loadIndex(root)
-  if (!index.exists || index.error) {
-    problems.push({
-      code: index.exists ? 'index/invalid' : 'index/missing',
-      severity: 'error',
-      message: index.error || `${ASSET_DIR}/${INDEX_FILE} is missing (run repowiki-index)`,
-    })
-    return {
-      root,
-      ok: false,
-      updated: false,
-      exitCode: 2,
-      baselinePath: BASELINE_REL,
-      index: { exists: index.exists, files: 0, edges: 0 },
-      baseline: null,
-      current: null,
-      regressions: [],
-      improvements: [],
-      problems,
-    }
-  }
-  if (index.droppedFiles > 0 || index.droppedEdges > 0) {
-    problems.push({
-      code: 'index/untrusted',
-      severity: 'warning',
-      message: `ignored ${index.droppedFiles} unsafe file path(s) and ${index.droppedEdges} unsafe edge(s) in index.json`,
-    })
-  }
+  if (!index.exists || index.error) return indexReadFailureResult(root, index)
+  reportUntrustedIndex(index, problems)
 
   const { plan, source: planSource, error: planError } = await readPlan(createNodeFs(), root)
-  if (planError) {
-    problems.push({ code: 'plan/invalid', severity: 'warning', message: `repowiki-plan.json: ${planError}` })
-  }
+  reportPlanProblem(planError, problems)
   const sources = await readSources(root, index.files, plan.maxStatusSourceFiles)
   const current = snapshotArchitecture({
     index: { files: index.files, edges: index.edges },
@@ -283,37 +354,14 @@ export async function verifyArchitecture(options = {}) {
     },
   })
 
-  let rawBaseline = null
-  /** 基线状态：missing（不存在）/ invalid（坏 JSON）/ unusable（版本或结构不可用）/ ok。 */
-  let baselineState = 'ok'
-  try {
-    rawBaseline = JSON.parse(await readFile(baselinePath, 'utf8'))
-  } catch (err) {
-    if (err?.code === 'ENOENT') baselineState = 'missing'
-    else {
-      baselineState = 'invalid'
-      problems.push({
-        code: 'baseline/invalid',
-        severity: 'error',
-        message: `${BASELINE_REL} is not valid JSON: ${err?.message ?? err}`,
-      })
-    }
-  }
+  const { rawBaseline, state } = await readBaselineState(baselinePath, problems)
+  let baselineState = state
   const normalized = rawBaseline === null
     ? { baseline: null, problems: [] }
     : normalizeBaseline(rawBaseline)
-  for (const message of normalized.problems) {
-    problems.push({ code: 'baseline/normalized', severity: 'warning', message })
-  }
   const baseline = normalized.baseline
-  if (baselineState === 'ok' && normalized.baseline === null) baselineState = 'unusable'
-  if (baseline?.truncated?.cycles || baseline?.truncated?.unresolvedImports) {
-    problems.push({
-      code: 'baseline/truncated',
-      severity: 'warning',
-      message: 'the baseline was written from truncated lists; new cycles/imports beyond the cap cannot be detected',
-    })
-  }
+  reportBaselineProblems({ baseline, normalized }, problems)
+  if (baselineState === 'ok' && baseline === null) baselineState = 'unusable'
 
   const shared = {
     root,
@@ -348,19 +396,8 @@ export async function verifyArchitecture(options = {}) {
   }
 
   if (baselineState !== 'ok') {
-    if (baselineState === 'missing') {
-      problems.push({
-        code: 'baseline/missing',
-        severity: requireBaseline ? 'error' : 'warning',
-        message: `${BASELINE_REL} is missing (run: npm run verify:arch -- --update)`,
-      })
-    } else if (baselineState === 'unusable') {
-      problems.push({
-        code: 'baseline/unusable',
-        severity: 'error',
-        message: `${BASELINE_REL} cannot be used (unsupported schemaVersion or invalid fields); run: npm run verify:arch -- --update`,
-      })
-    }
+    if (baselineState === 'missing') problems.push(baselineMissingProblem(requireBaseline))
+    else if (baselineState === 'unusable') problems.push(baselineUnusableProblem())
     const ok = baselineState === 'missing' && !requireBaseline
     return {
       ...shared,
