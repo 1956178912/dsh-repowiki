@@ -239,26 +239,24 @@ function cycleGroup(adjacency, group) {
 }
 
 /**
- * 分析函数级调用图：调用中枢、互相调用环与递归函数。
- *
- * @param {Array<CallRow>} calls - 索引 calls 数组（独立于文件级 edges）。
- * @param {{hubs?:number, cycles?:number}} [options] - 展示上限（默认模块常量）。
- * @returns {{functions:number, callSites:number, moduleCallSites:number,
- *   hubs:Array<{path:string, symbol:string, callers:number, callSites:number,
- *     sampleCallers:string[]}>, hubsTruncated:boolean,
- *   cycles:Array<{size:number, members:Array<{path:string, symbol:string}>,
- *     membersTruncated:boolean, path:Array<{path:string, symbol:string}>}>,
- *   cyclesTruncated:boolean, cycleTotal:number,
- *   recursive:Array<{path:string, symbol:string, callSites:number}>,
- *   recursiveTotal:number, recursiveTruncated:boolean}} 有界洞察。
+ * 归一化洞察上限（递归列表与环分组共用同一个展示上限，
+ * 两者都是"同规模列表"）。
+ * @param {{hubs?:number, cycles?:number}} options - 调用方上限覆盖。
+ * @returns {{hubLimit:number, cycleLimit:number, listLimit:number}} 生效上限。
  */
-export function analyzeCallGraph(calls, options = {}) {
+function insightLimits(options) {
   const hubLimit = Number.isInteger(options.hubs) && options.hubs > 0 ? options.hubs : MAX_CALL_INSIGHT_HUBS
   const cycleLimit = Number.isInteger(options.cycles) && options.cycles > 0 ? options.cycles : MAX_CALL_INSIGHT_CYCLES
-  // 递归列表与环分组共用同一个展示上限（两者都是"同规模列表"）
-  const listLimit = cycleLimit
-  const { adjacency, sites, callerSites, moduleSites, functions } = buildGraph(calls)
-  // 递归（自环）：函数直接调用自己；单独统计，不并入环分组
+  return { hubLimit, cycleLimit, listLimit: cycleLimit }
+}
+
+/**
+ * 递归（自环）：函数直接调用自己；单独统计，不并入环分组。
+ * @param {Map<string, string[]>} adjacency - 邻接表。
+ * @param {Map<string, Map<string, number>>} callerSites - 节点 → 调用方 → 调用点数。
+ * @returns {Array<{path:string, symbol:string, callSites:number}>} 递归条目（有序）。
+ */
+function recursiveEntries(adjacency, callerSites) {
   /** @type {Array<{path:string, symbol:string, callSites:number}>} */
   const recursive = []
   for (const [node, out] of adjacency) {
@@ -266,7 +264,18 @@ export function analyzeCallGraph(calls, options = {}) {
     recursive.push({ ...splitKey(node), callSites: callerSites.get(node)?.get(node) ?? 0 })
   }
   recursive.sort((a, b) => (a.path === b.path ? 0 : a.path < b.path ? -1 : 1) || (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0))
-  // 环分组：去掉自环后剩余的非平凡强连通分量
+  return recursive
+}
+
+/**
+ * 环分组：去掉自环后剩余的非平凡强连通分量（取展示条目并排序）。
+ * @param {Map<string, string[]>} adjacency - 邻接表。
+ * @param {Set<string>} functions - 全量函数节点集合。
+ * @returns {Array<{size:number, members:Array<{path:string, symbol:string}>,
+ *   membersTruncated:boolean, path:Array<{path:string, symbol:string}>}>}
+ *   环分组条目（按规模与代表成员排序）。
+ */
+function cycleGroupEntries(adjacency, functions) {
   const groups = stronglyConnected(adjacency, functions)
   /** @type {Array<NonNullable<ReturnType<typeof cycleGroup>>>} */
   const cycleGroups = []
@@ -277,7 +286,17 @@ export function analyzeCallGraph(calls, options = {}) {
   cycleGroups.sort((a, b) => b.size - a.size
     || (a.members[0]?.path ?? '').localeCompare(b.members[0]?.path ?? '')
     || (a.members[0]?.symbol ?? '').localeCompare(b.members[0]?.symbol ?? ''))
-  // 调用中枢：按调用方函数数与调用点数排序
+  return cycleGroups
+}
+
+/**
+ * 调用中枢：调用方数 ≥ 2 的函数，附调用点数与前若干调用方样本。
+ * @param {Map<string, Map<string, number>>} callerSites - 节点 → 调用方 → 调用点数。
+ * @param {Map<string, number>} sites - 节点 → 调用点总数。
+ * @returns {Array<{path:string, symbol:string, callers:number,
+ *   callSites:number, sampleCallers:string[]}>} 中枢条目（按调用方数与名称排序）。
+ */
+function hubEntries(callerSites, sites) {
   const hubs = []
   for (const [node, perCaller] of callerSites) {
     const callers = perCaller.size
@@ -295,11 +314,42 @@ export function analyzeCallGraph(calls, options = {}) {
   hubs.sort((a, b) => b.callers - a.callers
     || (a.path === b.path ? 0 : a.path < b.path ? -1 : 1)
     || (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0))
+  return hubs
+}
+
+/**
+ * 统计全部节点的调用点总数。
+ * @param {Map<string, number>} sites - 节点 → 调用点数。
+ * @returns {number} 总数。
+ */
+function callSiteTotal(sites) {
   let totalSites = 0
   for (const count of sites.values()) totalSites += count
+  return totalSites
+}
+
+/**
+ * 分析函数级调用图：调用中枢、互相调用环与递归函数。
+ * @param {Array<CallRow>} calls - 索引 calls 数组（独立于文件级 edges）。
+ * @param {{hubs?:number, cycles?:number}} [options] - 展示上限（默认模块常量）。
+ * @returns {{functions:number, callSites:number, moduleCallSites:number,
+ *   hubs:Array<{path:string, symbol:string, callers:number, callSites:number,
+ *     sampleCallers:string[]}>, hubsTruncated:boolean,
+ *   cycles:Array<{size:number, members:Array<{path:string, symbol:string}>,
+ *     membersTruncated:boolean, path:Array<{path:string, symbol:string}>}>,
+ *   cyclesTruncated:boolean, cycleTotal:number,
+ *   recursive:Array<{path:string, symbol:string, callSites:number}>,
+ *   recursiveTotal:number, recursiveTruncated:boolean}} 有界洞察。
+ */
+export function analyzeCallGraph(calls, options = {}) {
+  const { hubLimit, cycleLimit, listLimit } = insightLimits(options)
+  const { adjacency, sites, callerSites, moduleSites, functions } = buildGraph(calls)
+  const recursive = recursiveEntries(adjacency, callerSites)
+  const cycleGroups = cycleGroupEntries(adjacency, functions)
+  const hubs = hubEntries(callerSites, sites)
   return {
     functions: functions.size,
-    callSites: totalSites,
+    callSites: callSiteTotal(sites),
     moduleCallSites: moduleSites,
     hubs: hubs.slice(0, hubLimit),
     hubsTruncated: hubs.length > hubLimit,
