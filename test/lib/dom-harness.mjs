@@ -58,7 +58,8 @@ export async function loadClient() {
   gen.next()
   gen.next()
   const [, thunk] = injected[1]
-  return { dom, Page: thunk().component }
+  const [, sidebarThunk] = injected[0]
+  return { dom, Page: thunk().component, Icon: sidebarThunk().component }
 }
 
 /**
@@ -91,7 +92,7 @@ export async function mountLoaded(opts = {}) {
   const root = createRoot(container)
   await act(async () => {
     root.render(React.createElement(opts.Page, {
-      t: opts.t ?? ((key) => key), tt: (key) => key,
+      t: opts.t ?? ((key) => key), tt: opts.tt ?? ((key, _params) => key),
       workspaces, startSession: () => {}, files: wf, notice: opts.notice ?? null,
     }))
   })

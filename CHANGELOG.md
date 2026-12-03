@@ -5,6 +5,36 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.366.0] - 2026-12-03
+
+### Changed
+
+- **Client data-layer and fault-path batch (test-only)**: `client.js`
+  branch coverage 82.89% → 85.82% (98.32% → 99.54% lines, 93.39% →
+  94.53% functions) with `test/client-fault-paths.test.js` (13 tests,
+  no product-code changes) and two additive helpers in the shared
+  `test/lib/dom-harness.mjs` (the sidebar icon component is now
+  reachable, and `tt` can be overridden per mount). The suite drives the
+  data-layer fallbacks with a custom fake remote and real React mounts:
+  the sidebar `RepoWikiIcon` SVG, a JSON read that never reaches EOF
+  (`workspace-file/too-large`), a missing `workspaceFiles` contract,
+  a `crypto.subtle.digest` failure degrading the wiki signature to an
+  empty string, wiki and memory locale directories whose listing flaps
+  on the second call, wiki pages with malformed frontmatter, unreadable
+  pages and subdirectory recursion, memory cards with malformed
+  frontmatter or failed reads, an architecture baseline file without a
+  `cycles` array, overview rows whose `sessionIds` getter throws, and a
+  workspace-list subscription push. Interaction coverage includes the
+  equal-length dual-cycle tie-break (`a→b→a` vs `a→c→a`) with the cycle
+  badge rendered in list view, sort-by-title and sort-by-updated
+  comparators, a reload with no workspace selected, and a stale
+  language filter reset when switching to a workspace that lacks the
+  language. The full suite grows 1225 → 1238 and repo-wide branch
+  coverage 89.9% → 90.18%, crossing 90% for the first time
+  (lines 99.00% → 99.15%, functions 97.15% → 97.34%); lint, both
+  typecheck configs, the secret scan, `verify:arch`, `verify:wiki` and
+  `verify:bench` stay green.
+
 ## [0.365.0] - 2026-12-03
 
 ### Changed
