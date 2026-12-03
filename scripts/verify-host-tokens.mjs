@@ -78,6 +78,13 @@ function collectClientTokens() {
   return [...names].sort()
 }
 
+/** 从一段 CSS 文本收集令牌定义计数（就地累加进 allDefs）。 */
+function tokenDefsFromCss(text, allDefs) {
+  for (const m of text.matchAll(/(--ds[hw]-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\s*:/g)) {
+    allDefs.set(m[1], (allDefs.get(m[1]) || 0) + 1)
+  }
+}
+
 /**
  * 从本地 git 仓库的 dsh 上游引用收集令牌定义（--git-ref 模式）。
  *
@@ -105,9 +112,7 @@ export function collectGitTokenDefs(ref) {
   for (const f of cssFiles) {
     let text
     try { text = run(['show', `${ref}:${f}`]) } catch { continue }
-    for (const m of text.matchAll(/(--ds[hw]-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\s*:/g)) {
-      allDefs.set(m[1], (allDefs.get(m[1]) || 0) + 1)
-    }
+    tokenDefsFromCss(text, allDefs)
     if (text.includes(darkSelector)) darkSeen = true
   }
   return { cssFiles: cssFiles.length, allDefs, darkSeen }
@@ -118,6 +123,65 @@ export function findAsarPath() {
   return CANDIDATES.find((p) => { try { return fs.statSync(p).isFile() } catch { return false } }) || null
 }
 
+/**
+ * 从本机 app.asar 提取主题/布局 CSS 的令牌定义与深色选择器出现情况。
+ * @param {string} asarPath - app.asar 路径。
+ * @param {string} darkSelector - 深色主题选择器文本。
+ * @returns {{cssFiles:number, allDefs:Map<string, number>, darkSeen:boolean}} 定义集合。
+ */
+function asarTokenDefs(asarPath, darkSelector) {
+  const { base, files } = readAsarIndex(asarPath)
+  // 官方令牌定义源：主题包 src/styles（design-platform.css 的 264 个 alias
+  // 令牌 + base.css 的 radius 等尺寸令牌），以及布局包 AppFrame.module.css
+  // （--dsh-frame-top-clearance 等布局令牌）
+  const themeCss = files.filter((f) =>
+    /dsh-client-ui-theme\/src\/styles\/.*\.css$/.test(f.path)
+    || /dsh-client-ui-layout\/src\/client\/AppFrame\.module\.css$/.test(f.path))
+  const allDefs = new Map()
+  let darkSeen = false
+  for (const f of themeCss) {
+    const text = readAsarFile(asarPath, f, base)
+    tokenDefsFromCss(text, allDefs)
+    if (text.includes(darkSelector)) darkSeen = true
+  }
+  return { cssFiles: themeCss.length, allDefs, darkSeen }
+}
+
+/**
+ * 令牌核对结果：缺失、无深色变体（alias 颜色/语义类需 ≥2 处定义）与
+ * 主题无关尺寸类分组。--dsw-alias-* 为颜色/语义令牌，需 ≥2 处定义
+ * （浅色 + 深色重定义）；其余 --dsw-*（如 --dsw-radius-*）存在即可。
+ * @param {string[]} tokens - client.js 引用的令牌名。
+ * @param {Map<string, number>} allDefs - 定义计数集合。
+ * @returns {{missing:string[], noDark:string[], flatTokens:string[], isAlias:(t:string)=>boolean}} 核对结果。
+ */
+function tokenCheckResult(tokens, allDefs) {
+  const missing = tokens.filter((t) => !allDefs.has(t))
+  const isAlias = (t) => t.startsWith('--dsw-alias-')
+  const noDark = tokens.filter((t) => isAlias(t) && (allDefs.get(t) || 0) < 2)
+  const flatTokens = tokens.filter((t) => !isAlias(t))
+  return { missing, noDark, flatTokens, isAlias }
+}
+
+/** 逐令牌的人类可读明细行（缺失/无深色变体/通过三态标记）。 */
+function tokenReportLines(tokens, allDefs, isAlias) {
+  const lines = []
+  for (const t of tokens) {
+    const n = allDefs.get(t) || 0
+    const mark = n === 0 ? '✖ 缺失'
+      : (isAlias(t) && n < 2) ? '△ 无深色变体' : '✓'
+    lines.push(`  ${mark}  ${t}（${n} 处定义）`)
+  }
+  return lines
+}
+
+/** 输出跳过报告（json/人类两种形态）并返回退出码 3。 */
+function skipReport(reason, asJson, humanHint) {
+  if (asJson) console.log(JSON.stringify({ status: 'skip', reason }))
+  else console.log(humanHint ?? reason)
+  return 3
+}
+
 function main() {
   const asJson = process.argv.includes('--json')
   const refIdx = process.argv.indexOf('--git-ref')
@@ -125,54 +189,33 @@ function main() {
   const asarPath = findAsarPath()
   const darkSelector = 'body[data-ds-dark-theme]'
   // 令牌定义来源：--git-ref <ref>（上游 git 引用，无需安装宿主）或本机 app.asar
-  let allDefs = new Map()
-  let darkSeen = false
+  let allDefs
+  let darkSeen
   let source
   let cssFiles
   if (gitRef) {
     const got = collectGitTokenDefs(gitRef)
-    if (!got) {
-      if (asJson) console.log(JSON.stringify({ status: 'skip', reason: `git 引用不存在: ${gitRef}` }))
-      else console.log(`跳过：git 引用 ${gitRef} 不存在（CI 未带 upstream refs 时属正常）`)
-      return 3
-    }
+    if (!got) return skipReport(`git 引用不存在: ${gitRef}`, asJson, `跳过：git 引用 ${gitRef} 不存在（CI 未带 upstream refs 时属正常）`)
     allDefs = got.allDefs
     darkSeen = got.darkSeen
     cssFiles = got.cssFiles
     source = `git:${gitRef}（${got.cssFiles} 个主题/布局 CSS）`
   } else if (asarPath) {
-    const { base, files } = readAsarIndex(asarPath)
-    // 官方令牌定义源：主题包 src/styles（design-platform.css 的 264 个 alias
-    // 令牌 + base.css 的 radius 等尺寸令牌），以及布局包 AppFrame.module.css
-    // （--dsh-frame-top-clearance 等布局令牌）
-    const themeCss = files.filter((f) =>
-      /dsh-client-ui-theme\/src\/styles\/.*\.css$/.test(f.path)
-      || /dsh-client-ui-layout\/src\/client\/AppFrame\.module\.css$/.test(f.path))
-    for (const f of themeCss) {
-      const text = readAsarFile(asarPath, f, base)
-      for (const m of text.matchAll(/(--ds[hw]-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\s*:/g)) {
-        allDefs.set(m[1], (allDefs.get(m[1]) || 0) + 1)
-      }
-      if (text.includes(darkSelector)) darkSeen = true
-    }
-    cssFiles = themeCss.length
+    const got = asarTokenDefs(asarPath, darkSelector)
+    allDefs = got.allDefs
+    darkSeen = got.darkSeen
+    cssFiles = got.cssFiles
     source = asarPath
   } else {
-    if (asJson) console.log(JSON.stringify({ status: 'skip', reason: '本机未找到 app.asar' }))
-    else console.log('跳过：本机未找到 app.asar（CI 环境属正常；本机自检请确认 DSH 安装路径或设 DSH_APP_ASAR，或用 --git-ref <ref> 对上游版本校验）')
-    return 3
+    return skipReport('本机未找到 app.asar', asJson, '跳过：本机未找到 app.asar（CI 环境属正常；本机自检请确认 DSH 安装路径或设 DSH_APP_ASAR，或用 --git-ref <ref> 对上游版本校验）')
   }
   const tokens = collectClientTokens()
-  const missing = tokens.filter((t) => !allDefs.has(t))
-  // 两类规则：--dsw-alias-* 为颜色/语义令牌，需 ≥2 处定义（浅色 + 深色重定义）；
-  // 其余 --dsw-*（如 --dsw-radius-*）为主题无关尺寸令牌，存在即可。
-  const isAlias = (t) => t.startsWith('--dsw-alias-')
-  const noDark = tokens.filter((t) => isAlias(t) && (allDefs.get(t) || 0) < 2)
-  const flatTokens = tokens.filter((t) => !isAlias(t))
+  const { missing, noDark, flatTokens, isAlias } = tokenCheckResult(tokens, allDefs)
+  const ok = missing.length === 0 && noDark.length === 0
 
   if (asJson) {
     console.log(JSON.stringify({
-      status: missing.length === 0 && noDark.length === 0 ? 'pass' : 'fail',
+      status: ok ? 'pass' : 'fail',
       source, cssFiles, clientTokens: tokens,
       missing, noDark, darkSelectorSeen: darkSeen,
     }, null, 1))
@@ -181,20 +224,15 @@ function main() {
     console.log('主题 CSS：（dsh-client-ui-theme/src/styles + ui-layout AppFrame）')
     console.log(`深色选择器 ${darkSelector}：${darkSeen ? '存在' : '未发现'}`)
     console.log(`client.js 引用令牌 ${tokens.length} 个（alias 颜色类 ${tokens.filter(isAlias).length} + 尺寸类 ${flatTokens.length}）`)
-    for (const t of tokens) {
-      const n = allDefs.get(t) || 0
-      const mark = n === 0 ? '✖ 缺失'
-        : (isAlias(t) && n < 2) ? '△ 无深色变体' : '✓'
-      console.log(`  ${mark}  ${t}（${n} 处定义）`)
-    }
+    for (const line of tokenReportLines(tokens, allDefs, isAlias)) console.log(line)
     if (missing.length) console.log(`\n缺失令牌：${missing.join(', ')}`)
     if (noDark.length) console.log(`无深色变体：${noDark.join(', ')}`)
     if (!darkSeen) console.log('\n警告：未发现深色选择器，深色适配前提存疑')
-    console.log(missing.length === 0 && noDark.length === 0
+    console.log(ok
       ? '\n结论：全部令牌存在；alias 令牌带深色重定义 ✓'
       : '\n结论：存在令牌漂移，需同步 client.js ✗')
   }
-  return missing.length === 0 && noDark.length === 0 ? 0 : 1
+  return ok ? 0 : 1
 }
 
 // 仅作为脚本直接运行时执行（被测试 import 时不副作用退出——否则会在
