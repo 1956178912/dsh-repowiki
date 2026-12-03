@@ -108,6 +108,63 @@ function displayLine(line) {
 }
 
 /**
+ * 归一化别名列表（排除空串与符号本身）。
+ * @param {{aliasNames?:string[]}} options - 调用方别名。
+ * @param {string} name - 符号本身。
+ * @returns {string[]} 去重后的别名。
+ */
+function usageAliasNames(options, name) {
+  return [...new Set(
+    (Array.isArray(options.aliasNames) ? options.aliasNames : [])
+      .filter(alias => typeof alias === 'string' && alias && alias !== name),
+  )]
+}
+
+/**
+ * 归一化使用点上限。
+ * @param {{limit?:number}} options - 调用方上限。
+ * @returns {number} 生效上限。
+ */
+function usageScanLimit(options) {
+  return Number.isInteger(options.limit) && options.limit > 0
+    ? Math.floor(options.limit)
+    : MAX_USAGES_PER_SYMBOL
+}
+
+/**
+ * 归一化跳过行号集合与跳过闭区间（1 起，闭区间非法即丢弃）。
+ * @param {{skipLines?:Iterable<number>, skipRanges?:Array<[number, number]>}} options
+ *   - 调用方跳过配置。
+ * @returns {{skip:Set<number>, ranges:Array<[number, number]>}} 跳过集合与区间。
+ */
+function usageSkipSets(options) {
+  const skip = new Set()
+  for (const line of options.skipLines ?? []) {
+    if (Number.isInteger(line) && line > 0) skip.add(line)
+  }
+  const ranges = []
+  for (const range of Array.isArray(options.skipRanges) ? options.skipRanges : []) {
+    if (!Array.isArray(range) || range.length !== 2) continue
+    const [start, end] = range
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) continue
+    ranges.push([start, end])
+  }
+  return { skip, ranges }
+}
+
+/**
+ * 构造符号与别名的词法匹配模式（标识符边界，大小写敏感）。
+ * 通用标识符字符集：JS/PHP 的 `$`、Python/Go/Rust 的 `_` 均覆盖。
+ * @param {string} name - 符号名。
+ * @param {string[]} aliasNames - 别名。
+ * @returns {RegExp} 匹配模式。
+ */
+function usageMatchPattern(name, aliasNames) {
+  const alternatives = [name, ...aliasNames].map(escapeRegExp).join('|')
+  return new RegExp(`(^|[^A-Za-z0-9_$])(?:${alternatives})($|[^A-Za-z0-9_$])`)
+}
+
+/**
  * 在源码中查找符号的词法使用点。
  *
  * 匹配要求标识符边界（前后不是 `[A-Za-z0-9_$]`），大小写敏感；同一行只记
@@ -123,27 +180,10 @@ function displayLine(line) {
 export function findSymbolUsages(source, symbolName, options = {}) {
   const name = String(symbolName ?? '')
   if (!name) return { usages: [], truncated: false }
-  const aliasNames = [...new Set(
-    (Array.isArray(options.aliasNames) ? options.aliasNames : [])
-      .filter(alias => typeof alias === 'string' && alias && alias !== name),
-  )]
-  const limit = Number.isInteger(options.limit) && options.limit > 0
-    ? Math.floor(options.limit)
-    : MAX_USAGES_PER_SYMBOL
-  const skip = new Set()
-  for (const line of options.skipLines ?? []) {
-    if (Number.isInteger(line) && line > 0) skip.add(line)
-  }
-  const ranges = []
-  for (const range of Array.isArray(options.skipRanges) ? options.skipRanges : []) {
-    if (!Array.isArray(range) || range.length !== 2) continue
-    const [start, end] = range
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) continue
-    ranges.push([start, end])
-  }
-  // 通用标识符字符集：JS/PHP 的 `$`、Python/Go/Rust 的 `_` 均覆盖。
-  const alternatives = [name, ...aliasNames].map(escapeRegExp).join('|')
-  const pattern = new RegExp(`(^|[^A-Za-z0-9_$])(?:${alternatives})($|[^A-Za-z0-9_$])`)
+  const aliasNames = usageAliasNames(options, name)
+  const limit = usageScanLimit(options)
+  const { skip, ranges } = usageSkipSets(options)
+  const pattern = usageMatchPattern(name, aliasNames)
   const lines = String(source ?? '').split('\n')
   /** @type {Array<{line:number, text:string}>} */
   const usages = []
@@ -257,20 +297,32 @@ function summarizeUsageImporters(byPath) {
     .sort((a, b) => a.path.localeCompare(b.path))
 }
 
-export function usageImporters(edges = [], symbol, files = []) {
-  if (!symbol || typeof symbol.path !== 'string' || typeof symbol.name !== 'string') return []
+/**
+ * 构造语言特定的导入方过滤上下文（Python 文件集、星号可见名、通配可见名）。
+ * @param {Array<{path?:string, lang?:string, symbols?:Array<{name?:string, exported?:boolean}>}>} files
+ *   索引文件条目。
+ * @returns {{pythonFiles:Set<string>, pythonStarVisibility:Map<string, Set<string>>,
+ *   wildcardImports:Map<string, Set<string>>}} 过滤上下文。
+ */
+function usageImporterContext(files) {
   const pythonFiles = new Set(
     files.filter(file => file && file.path && file.lang === 'python').map(file => file.path),
   )
   const pythonStarVisibility = starExportedNamesByFile(files)
   // Rust/Go 通配导入只触达公开模块级项：私有项/方法没有潜在导入方
   const wildcardImports = wildcardImportedNamesByFile(files)
+  return { pythonFiles, pythonStarVisibility, wildcardImports }
+}
+
+export function usageImporters(edges = [], symbol, files = []) {
+  if (!symbol || typeof symbol.path !== 'string' || typeof symbol.name !== 'string') return []
+  const ctx = usageImporterContext(files)
   /** @type {Map<string, {lines:Set<number>, names:Set<string>}>} */
   const byPath = new Map()
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.to !== symbol.path || edge.from === symbol.path) continue
-    if (!isUsageImporterEdge(edge, symbol, { pythonFiles, pythonStarVisibility, wildcardImports })) continue
+    if (!isUsageImporterEdge(edge, symbol, ctx)) continue
     addUsageImporter(byPath, symbol, edge.from, edge.line, usageEdgeAliases(edge, symbol))
   }
   if (files.length > 0) {
@@ -393,52 +445,16 @@ function buildUsageScanPlan({ selected, edges, files }) {
   /** 文件 → 符号 → 跳过行/闭区间（import 行与定义范围）。 */
   /** @type {Map<string, Map<string, {lines:Set<number>, ranges:Array<[number, number]>, aliases:Set<string>}>>} */
   const scanPlan = new Map()
-  /**
-   * 登记一次文件扫描；同一文件可同时是定义文件与多个符号的导入方。
-   * @param {string} filePath - 待读文件。
-   * @param {string} name - 符号名。
-   * @param {{lines?:Iterable<number>, range?:[number, number]|null, aliases?:string[]}} [skip]
-   *   - 跳过行、定义闭区间与导入方别名。
-   * @returns {void}
-   */
-  const planScan = (filePath, name, skip = {}) => {
-    let names = scanPlan.get(filePath)
-    if (!names) {
-      names = new Map()
-      scanPlan.set(filePath, names)
-    }
-    const entry = names.get(name) ?? { lines: new Set(), ranges: [], aliases: new Set() }
-    for (const line of skip.lines ?? []) {
-      if (Number.isInteger(line) && line > 0) entry.lines.add(line)
-    }
-    for (const alias of skip.aliases ?? []) {
-      if (typeof alias === 'string' && alias && alias !== name) entry.aliases.add(alias)
-    }
-    const range = skip.range
-    if (Array.isArray(range) && range.length === 2
-      && Number.isInteger(range[0]) && Number.isInteger(range[1])
-      && range[0] >= 1 && range[1] >= range[0]
-      && !entry.ranges.some(([start, end]) => start === range[0] && end === range[1])) {
-      entry.ranges.push([range[0], range[1]])
-    }
-    names.set(name, entry)
-  }
-
   const definitionFiles = new Set(selected.map(target => target.path))
   for (const target of selected) {
     const importers = usageImporters(edges, target, files)
     importersByTarget.set(usageTargetKey(target), importers)
     // 定义文件也扫描（局部调用/同文件使用），定义本身的范围跳过
-    planScan(target.path, target.name, {
-      range: Number.isInteger(target.line)
-        ? [
-          target.line,
-          Number.isInteger(target.endLine) && target.endLine >= target.line ? target.endLine : target.line,
-        ]
-        : null,
+    planScanEntry(scanPlan, target.path, target.name, {
+      range: targetDefinitionRange(target),
     })
     for (const importer of importers) {
-      planScan(importer.path, target.name, { lines: importer.importLines, aliases: importer.names })
+      planScanEntry(scanPlan, importer.path, target.name, { lines: importer.importLines, aliases: importer.names })
     }
   }
   // Dart 同库文件（主库 + part）：组内可以直接使用彼此声明的符号，没有
@@ -447,12 +463,68 @@ function buildUsageScanPlan({ selected, edges, files }) {
   const { libraryNames, scannedLibrary, libraryOverflow } =
     dartLibraryScanState(selected, dartLibrarySiblings(edges))
   for (const path of scannedLibrary) {
-    for (const name of libraryNames.get(path)) planScan(path, name)
+    for (const name of libraryNames.get(path)) planScanEntry(scanPlan, path, name)
   }
   return {
     scanPlan, importersByTarget, definitionFiles,
     scannedLibrary, libraryOverflow, libraryScannedSet: new Set(scannedLibrary),
   }
+}
+
+/**
+ * 目标符号的定义范围（line 缺省为 null；endLine 缺省/早于 line 时退化为 line）。
+ * @param {{line?:number, endLine?:number}} target - 选中目标。
+ * @returns {[number, number]|null} 定义闭区间（1 起）。
+ */
+function targetDefinitionRange(target) {
+  if (!Number.isInteger(target.line)) return null
+  const endLine = Number.isInteger(target.endLine) && target.endLine >= target.line
+    ? target.endLine
+    : target.line
+  return [target.line, endLine]
+}
+
+/**
+ * 登记一次文件扫描（计划表写入侧）；同一文件可同时是定义文件与多个
+ * 符号的导入方。跳过行/闭区间/别名按符号累积。
+ * @param {Map<string, Map<string, {lines:Set<number>, ranges:Array<[number, number]>, aliases:Set<string>}>>} scanPlan
+ *   文件 → 符号 → 跳过配置（写入侧）。
+ * @param {string} filePath - 待读文件。
+ * @param {string} name - 符号名。
+ * @param {{lines?:Iterable<number>, range?:[number, number]|null, aliases?:string[]}} [skip]
+ *   - 跳过行、定义闭区间与导入方别名。
+ * @returns {void}
+ */
+function planScanEntry(scanPlan, filePath, name, skip = {}) {
+  let names = scanPlan.get(filePath)
+  if (!names) {
+    names = new Map()
+    scanPlan.set(filePath, names)
+  }
+  const entry = names.get(name) ?? { lines: new Set(), ranges: [], aliases: new Set() }
+  for (const line of skip.lines ?? []) {
+    if (Number.isInteger(line) && line > 0) entry.lines.add(line)
+  }
+  for (const alias of skip.aliases ?? []) {
+    if (typeof alias === 'string' && alias && alias !== name) entry.aliases.add(alias)
+  }
+  const range = rangePair(skip.range)
+  if (range && !entry.ranges.some(([start, end]) => start === range[0] && end === range[1])) {
+    entry.ranges.push(range)
+  }
+  names.set(name, entry)
+}
+
+/**
+ * 校验跳过闭区间（1 起、起点 ≤ 终点）。
+ * @param {Array<number>|null} range - 原始区间。
+ * @returns {[number, number]|null} 合法区间；否则 null。
+ */
+function rangePair(range) {
+  if (!Array.isArray(range) || range.length !== 2) return null
+  const [start, end] = range
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) return null
+  return [start, end]
 }
 
 /**
