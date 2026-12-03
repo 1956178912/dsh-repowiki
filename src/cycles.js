@@ -40,8 +40,15 @@ export const MAX_SAMPLE_NODES = 12
  * @param {Set<string>} members - 当前分量成员集合。
  * @returns {string[]} 环路径（首尾均为 start）；无可用短环时为空。
  */
-function shortestCycleFrom(start, adjacency, members) {
-  // 从 start 正向 BFS，记录到分量内各节点的最短路径
+/**
+ * 分量内从 start 做 BFS，记录每个首次到达节点的父节点。
+ * 仅在分量成员内传播（跨分量节点不可达，不计入）。
+ * @param {string} start - 起点。
+ * @param {Map<string, string[]>} adjacency - 全图邻接表。
+ * @param {Set<string>} members - 当前分量成员。
+ * @returns {Map<string, string|null>} 节点 → 父节点（start 映射为 null）。
+ */
+function bfsParents(start, adjacency, members) {
   /** @type {Map<string, string|null>} */
   const parent = new Map([[start, null]])
   const queue = [start]
@@ -53,25 +60,56 @@ function shortestCycleFrom(start, adjacency, members) {
       queue.push(next)
     }
   }
+  return parent
+}
+
+/**
+ * 沿父节点链回溯出 start → member 的路径（含两端）。
+ * @param {string} member - 终点（分量成员）。
+ * @param {Map<string, string|null>} parent - BFS 父节点表。
+ * @returns {string[]} 路径（首为 start、尾为 member）。
+ */
+function parentChainPath(member, parent) {
+  const path = []
+  let cursor = member
+  while (cursor !== null) {
+    path.push(cursor)
+    cursor = parent.get(cursor) ?? null
+  }
+  return path.reverse()
+}
+
+/**
+ * 候选环是否优先于当前最优（更短；并列按路径字典序）。
+ * @param {string[]|null} best - 当前最优（null 表示尚无候选）。
+ * @param {string[]} candidate - 候选路径（首尾均为 start）。
+ * @returns {boolean} 应采用候选为 true。
+ */
+function preferCycleCandidate(best, candidate) {
+  if (!best || candidate.length < best.length) return true
+  return candidate.length === best.length && candidate.join('\u0000') < best.join('\u0000')
+}
+
+/**
+ * 在强连通分量内找一条从 start 出发回到 start 的最短环。
+ * 取"最短"是为了给断链提供最小改动参考；并列时按路径字典序取小，
+ * 保证输出确定。环长超过 MAX_SAMPLE_NODES 时返回空数组（避免超长输出）。
+ * @param {string} start - 起点（组内字典序最小的文件）。
+ * @param {Map<string, string[]>} adjacency - 全图邻接表。
+ * @param {Set<string>} members - 当前分量成员集合。
+ * @returns {string[]} 环路径（首尾均为 start）；无可用短环时为空。
+ */
+function shortestCycleFrom(start, adjacency, members) {
+  // 从 start 正向 BFS，记录到分量内各节点的最短路径
+  const parent = bfsParents(start, adjacency, members)
   // 枚举"回到 start"的入边，取最短闭合路径
   /** @type {string[]|null} */
   let best = null
   for (const member of members) {
     if (member === start || !parent.has(member)) continue
     if (!(adjacency.get(member) ?? []).includes(start)) continue
-    const path = []
-    let cursor = member
-    while (cursor !== null) {
-      path.push(cursor)
-      cursor = parent.get(cursor) ?? null
-    }
-    path.reverse()
-    const candidate = [...path, start]
-    if (!best
-      || candidate.length < best.length
-      || (candidate.length === best.length && candidate.join('\u0000') < best.join('\u0000'))) {
-      best = candidate
-    }
+    const candidate = [...parentChainPath(member, parent), start]
+    if (preferCycleCandidate(best, candidate)) best = candidate
   }
   if (!best || best.length > MAX_SAMPLE_NODES + 1) return []
   return best
