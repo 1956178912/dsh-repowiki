@@ -365,27 +365,24 @@ function shapeLastExtract(run) {
 }
 
 /**
- * Wiki 完整性分析：依赖图陈旧、重复 slug（磁盘与清单）、孤儿/陈旧/缺失/非法
- * 路径页、上次失败页、已采信记忆指纹漂移；返回结构字段与告警（告警顺序与
- * 拆分前的逐条 push 一致）。清单路径相对资产根、磁盘路径相对项目根，
- * 比较前统一去掉资产前缀（否则每个正常页面都会被误报为路径不符）。
- * @param {object} opts - { manifest, wikiPages, index, locale, currentDigest, fs, root }。
- * @returns {Promise<object>} 分析结果（graphStale/stale/orphaned/missing/invalid/
- *   invalidNotMissing/duplicateSlugs/duplicateManifestPaths/duplicateTotal/failed/
- *   failedPages/memoryStale/warnings）。
+ * 结构指纹是否过期（文件集合/依赖边变化），旧清单缺字段视为未过期。
+ * @param {{graphDigest?:string}|null} manifest - Wiki 清单。
+ * @param {object|null} index - 索引文档。
+ * @returns {boolean} 清单结构指纹与当前图是否不一致。
  */
-async function analyzeWikiIntegrity({ manifest, wikiPages, index, locale, currentDigest, fs, root }) {
-  const warnings = []
-  // 结构指纹：文件集合 + 依赖边。旧清单缺该字段时跳过（不误报）。
+function wikiGraphStale(manifest, index) {
   const currentGraphDigest = digestText(wikiGraphText(index), 16)
-  const graphStale = Boolean(manifest && typeof manifest.graphDigest === 'string'
+  return Boolean(manifest && typeof manifest.graphDigest === 'string'
     && manifest.graphDigest && manifest.graphDigest !== currentGraphDigest)
-  if (graphStale) {
-    warnings.push('Wiki is stale: the indexed file set or dependency graph changed since generation; run repowiki-generate.')
-  }
-  const manifestSlugs = new Set((manifest?.pages ?? []).map(p => p.slug))
-  // 重复页：磁盘上两个文件声明同一 slug，或清单重复登记 slug/路径。
-  // 前者会让按 slug 解析的页面被静默覆盖，后者让页面归属依赖顺序。
+}
+
+/**
+ * 清单登记的重复 slug/路径与磁盘重复 slug（两者并集，去重排序）。
+ * @param {{pages?:Array}} manifest - Wiki 清单。
+ * @param {Array<{slug:string}>} wikiPages - 磁盘页面。
+ * @returns {{duplicateSlugs:string[], duplicateManifestPaths:string[], duplicateTotal:number}} 重复统计。
+ */
+function wikiDuplicateSlugs(manifest, wikiPages) {
   const rawManifestSlugList = (manifest?.pages ?? [])
     .map(page => (typeof page?.slug === 'string' ? page.slug : ''))
     .filter(Boolean)
@@ -407,15 +404,22 @@ async function analyzeWikiIntegrity({ manifest, wikiPages, index, locale, curren
     .map(([slug]) => slug)
   const duplicateSlugs = [...new Set([...duplicateDiskSlugs, ...duplicateManifestSlugs])].sort()
   const duplicateTotal = duplicateSlugs.length + duplicateManifestPaths.length
-  const orphaned = manifest ? wikiPages.filter(p => !manifestSlugs.has(p.slug)).length : 0
-  const stale = wikiPages.filter(p => p.inputDigest && p.inputDigest !== currentDigest).length
-  // 清单登记但磁盘缺失的页面：与 verify:wiki 的 missingPages 同口径。
+  return { duplicateSlugs, duplicateManifestPaths, duplicateTotal }
+}
+
+/**
+ * 清单页面的磁盘一致性：缺页与非法/错位路径（与 verify:wiki 同口径）。
+ * @param {{pages?:Array}|null} manifest - Wiki 清单。
+ * @param {Set<string>} manifestSlugs - 清单登记 slug 集合。
+ * @param {Array<{slug:string, path:string}>} wikiPages - 磁盘页面。
+ * @param {string} locale - 目标语言。
+ * @returns {{missing:string[], invalid:string[]}} 缺页与非法路径 slug。
+ */
+function wikiManifestPageValidity(manifest, manifestSlugs, wikiPages, locale) {
   const diskSlugs = new Set(wikiPages.map(page => page.slug))
   const missing = manifest
     ? [...manifestSlugs].filter(slug => !diskSlugs.has(slug))
     : []
-  // 清单路径非法或与实际文件位置不符：与 verify:wiki 的结构校验同口径，
-  // 但 status 不探测正文链接，保持只读诊断的轻量。
   const assetPathPrefix = `${ASSET_DIR}/`
   const diskPathBySlug = new Map(wikiPages.map(page => [
     page.slug,
@@ -433,8 +437,15 @@ async function analyzeWikiIntegrity({ manifest, wikiPages, index, locale, curren
     }
     if (diskPathBySlug.has(slug) && diskPathBySlug.get(slug) !== rel) invalid.push(slug)
   }
-  // 上次生成失败页：清单已更新输入指纹，但部分页面没写成功；
-  // 只在清单里持久化，不在本次 status 里重新推断。
+  return { missing, invalid }
+}
+
+/**
+ * 上次生成失败页：failedTotal 优先，failed 明细有界取前 10。
+ * @param {{failedTotal?:number, failed?:Array<{slug?:string}>}|null} manifest - Wiki 清单。
+ * @returns {{failed:number, failedPages:string[]}} 总数与明细 slug。
+ */
+function wikiManifestFailedPages(manifest) {
   const failed = manifest && Number.isInteger(manifest.failedTotal)
     ? manifest.failedTotal
     : Array.isArray(manifest?.failed) ? manifest.failed.length : 0
@@ -444,6 +455,127 @@ async function analyzeWikiIntegrity({ manifest, wikiPages, index, locale, curren
       .filter(Boolean)
       .slice(0, 10)
     : []
+  return { failed, failedPages }
+}
+
+/**
+ * 已采信记忆指纹是否漂移（生成侧用它做增量短路）。
+ * @param {{memoryDigest?:string}|null} manifest - Wiki 清单。
+ * @param {Array} wikiPages - 磁盘页面（非空才比较）。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @param {string} locale - 目标语言。
+ * @returns {Promise<boolean>} 已采信记忆是否变化。
+ */
+async function wikiMemoryStale(manifest, wikiPages, fs, root, locale) {
+  if (!(manifest && wikiPages.length > 0 && typeof manifest.memoryDigest === 'string')) return false
+  const accepted = await listMemory(fs, root, locale, 'accepted', true)
+  const currentMemoryDigest = digestText(
+    accepted.map(entry => `${entry.slug}:${(entry.body ?? '').trim()}`).sort().join('\n'),
+    16,
+  )
+  return currentMemoryDigest !== manifest.memoryDigest
+}
+
+/**
+ * 清单登记的全部被引源（页面级 + 章节级，归一化后的相对路径集合）。
+ * @param {{pages?:Array}} manifest - Wiki 清单。
+ * @returns {Set<string>} 去重后的被引相对路径。
+ */
+function collectWikiCitedSources(manifest) {
+  const cited = new Set()
+  for (const page of Array.isArray(manifest.pages) ? manifest.pages : []) {
+    for (const source of Array.isArray(page?.sources) ? page.sources : []) {
+      const rel = normalizeWikiSource(source)
+      if (rel) cited.add(rel)
+    }
+    for (const section of Array.isArray(page?.sections) ? page.sections : []) {
+      for (const source of Array.isArray(section?.sources) ? section.sources : []) {
+        const rel = normalizeWikiSource(source)
+        if (rel) cited.add(rel)
+      }
+    }
+  }
+  return cited
+}
+
+/**
+ * 用文件系统探测补全非索引被引路径（有上限，超限标记 capped）。
+ * 绝对路径与上跳路径不做探测（按缺失报告）。
+ * @param {Set<string>} cited - 被引相对路径。
+ * @param {Set<string>} known - 已知存在路径（索引命中即视为存在，就地补全）。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 项目根。
+ * @returns {Promise<{known:Set<string>, capped:boolean}>} 补全结果与是否触及探测上限。
+ */
+async function probeWikiCitedPaths(cited, known, fs, root) {
+  let probed = 0
+  let capped = false
+  for (const rel of cited) {
+    if (known.has(rel)) continue
+    // 绝对路径与上跳路径不是合法引用：不做文件系统探测，按缺失报告。
+    if (rel.startsWith('/') || /^[A-Za-z]:\//.test(rel) || rel.split('/').includes('..')) continue
+    if (probed >= WIKI_CITATION_CHECK_LIMIT) {
+      capped = true
+      break
+    }
+    probed++
+    try {
+      const stat = await fs.stat(await fs.resolve(rel, { cwd: root }))
+      if (stat && stat.type !== 'directory') known.add(rel)
+    } catch {
+      // 不存在/不可读：保留为缺失引用
+    }
+  }
+  return { known, capped }
+}
+
+/**
+ * 索引文件的可用行数（用于引用行号越界判定）。
+ * @param {object|null} index - 索引文档。
+ * @returns {Map<string, number>} 路径 → 行数。
+ */
+function wikiCitationLineCounts(index) {
+  /** @type {Map<string, number>} */
+  const lineCounts = new Map()
+  for (const file of index?.files ?? []) {
+    if (file && typeof file.path === 'string'
+      && Number.isInteger(file.lines) && file.lines >= 0) {
+      lineCounts.set(file.path, file.lines)
+    }
+  }
+  return lineCounts
+}
+
+/**
+ * Wiki 完整性分析：依赖图陈旧、重复 slug（磁盘与清单）、孤儿/陈旧/缺失/非法
+ * 路径页、上次失败页、已采信记忆指纹漂移；返回结构字段与告警（告警顺序与
+ * 拆分前的逐条 push 一致）。清单路径相对资产根、磁盘路径相对项目根，
+ * 比较前统一去掉资产前缀（否则每个正常页面都会被误报为路径不符）。
+ * @param {object} opts - { manifest, wikiPages, index, locale, currentDigest, fs, root }。
+ * @returns {Promise<object>} 分析结果（graphStale/stale/orphaned/missing/invalid/
+ *   invalidNotMissing/duplicateSlugs/duplicateManifestPaths/duplicateTotal/failed/
+ *   failedPages/memoryStale/warnings）。
+ */
+async function analyzeWikiIntegrity({ manifest, wikiPages, index, locale, currentDigest, fs, root }) {
+  const warnings = []
+  // 结构指纹：文件集合 + 依赖边。旧清单缺该字段时跳过（不误报）。
+  const graphStale = wikiGraphStale(manifest, index)
+  if (graphStale) {
+    warnings.push('Wiki is stale: the indexed file set or dependency graph changed since generation; run repowiki-generate.')
+  }
+  const manifestSlugs = new Set((manifest?.pages ?? []).map(p => p.slug))
+  // 重复页：磁盘上两个文件声明同一 slug，或清单重复登记 slug/路径。
+  // 前者会让按 slug 解析的页面被静默覆盖，后者让页面归属依赖顺序。
+  const { duplicateSlugs, duplicateManifestPaths, duplicateTotal } = wikiDuplicateSlugs(manifest, wikiPages)
+  const orphaned = manifest ? wikiPages.filter(p => !manifestSlugs.has(p.slug)).length : 0
+  const stale = wikiPages.filter(p => p.inputDigest && p.inputDigest !== currentDigest).length
+  // 清单登记但磁盘缺失的页面、清单路径非法或与实际文件位置不符：
+  // 与 verify:wiki 的结构校验同口径，但 status 不探测正文链接，保持只读诊断的轻量。
+  const { missing, invalid } = wikiManifestPageValidity(manifest, manifestSlugs, wikiPages, locale)
+  // 上次生成失败页：清单已更新输入指纹，但部分页面没写成功；
+  // 只在清单里持久化，不在本次 status 里重新推断。
+  const { failed, failedPages } = wikiManifestFailedPages(manifest)
   // 健康分只对"未同时缺页"的非法路径额外扣分，避免同一页面被
   // missing 与 invalid 双扣；invalid 可能含重复清单条目，先去重。
   const missingSlugSet = new Set(missing)
@@ -454,17 +586,9 @@ async function analyzeWikiIntegrity({ manifest, wikiPages, index, locale, curren
   }
   // 生成侧还会用已采信记忆指纹做增量短路：记忆变化时提示刷新，
   // 避免用户看到 stale=0 却在下一次 generate 触发重新合成
-  let memoryStale = false
-  if (manifest && wikiPages.length > 0 && typeof manifest.memoryDigest === 'string') {
-    const accepted = await listMemory(fs, root, locale, 'accepted', true)
-    const currentMemoryDigest = digestText(
-      accepted.map(entry => `${entry.slug}:${(entry.body ?? '').trim()}`).sort().join('\n'),
-      16,
-    )
-    memoryStale = currentMemoryDigest !== manifest.memoryDigest
-    if (memoryStale) {
-      warnings.push('Accepted memory changed since the wiki was generated; run repowiki-generate to refresh it.')
-    }
+  const memoryStale = await wikiMemoryStale(manifest, wikiPages, fs, root, locale)
+  if (memoryStale) {
+    warnings.push('Accepted memory changed since the wiki was generated; run repowiki-generate to refresh it.')
   }
   return {
     graphStale, stale, orphaned, missing, invalid, invalidNotMissing,
@@ -492,55 +616,18 @@ async function analyzeWikiCitations({ manifest, index, fs, root }) {
     }
   }
   const known = new Set((index?.files ?? []).map(file => file.path))
-  const cited = new Set()
-  for (const page of Array.isArray(manifest.pages) ? manifest.pages : []) {
-    for (const source of Array.isArray(page?.sources) ? page.sources : []) {
-      const rel = normalizeWikiSource(source)
-      if (rel) cited.add(rel)
-    }
-    for (const section of Array.isArray(page?.sections) ? page.sections : []) {
-      for (const source of Array.isArray(section?.sources) ? section.sources : []) {
-        const rel = normalizeWikiSource(source)
-        if (rel) cited.add(rel)
-      }
-    }
-  }
-  let probed = 0
-  let capped = false
-  for (const rel of cited) {
-    if (known.has(rel)) continue
-    // 绝对路径与上跳路径不是合法引用：不做文件系统探测，按缺失报告。
-    if (rel.startsWith('/') || /^[A-Za-z]:\//.test(rel) || rel.split('/').includes('..')) continue
-    if (probed >= WIKI_CITATION_CHECK_LIMIT) {
-      capped = true
-      break
-    }
-    probed++
-    try {
-      const stat = await fs.stat(await fs.resolve(rel, { cwd: root }))
-      if (stat && stat.type !== 'directory') known.add(rel)
-    } catch {
-      // 不存在/不可读：保留为缺失引用
-    }
-  }
-  if (capped) {
-    for (const rel of cited) known.add(rel)
+  const cited = collectWikiCitedSources(manifest)
+  const probed = await probeWikiCitedPaths(cited, known, fs, root)
+  if (probed.capped) {
+    for (const rel of cited) probed.known.add(rel)
     pushCitationWarning(`Wiki citation existence check stopped after ${WIKI_CITATION_CHECK_LIMIT} filesystem probes; unverified citations are not reported as broken.`)
   }
-  const brokenCitations = findBrokenWikiCitations(manifest, known)
+  const brokenCitations = findBrokenWikiCitations(manifest, probed.known)
   if (brokenCitations.total > 0) {
     pushCitationWarning(`${brokenCitations.total} wiki citation path(s) do not exist; regenerate the wiki or fix the cited paths.`)
   }
   // 行号越界：只对已有行数的索引文件判定；非索引/旧索引计入 unchecked。
-  /** @type {Map<string, number>} */
-  const lineCounts = new Map()
-  for (const file of index?.files ?? []) {
-    if (file && typeof file.path === 'string'
-      && Number.isInteger(file.lines) && file.lines >= 0) {
-      lineCounts.set(file.path, file.lines)
-    }
-  }
-  const citationRanges = findCitationRangeIssues(manifest, lineCounts, known)
+  const citationRanges = findCitationRangeIssues(manifest, wikiCitationLineCounts(index), probed.known)
   if (citationRanges.total > 0) {
     pushCitationWarning(`${citationRanges.total} wiki citation line range(s) exceed the cited file length.`)
   }
@@ -634,6 +721,123 @@ async function compareBaselineForStatus({ fs, root, index, plan, layerReport, un
     },
   })
   return { info: baselineComparison.info, warnings: baselineComparison.warnings }
+}
+
+/**
+ * 状态工具的 locale 请求：显式合法 locale 优先，否则沿用会话语言。
+ * @param {PluginContext} ctx - 插件上下文。
+ * @param {object} args - 工具入参。
+ * @returns {{requested:string, explicit:boolean}} 请求的 locale 与是否显式入参。
+ */
+function statusLocaleRequest(ctx, args) {
+  const explicit = typeof args.locale === 'string' && SUPPORTED_LOCALES.includes(args.locale)
+  return { requested: explicit ? args.locale : getLocale(ctx), explicit }
+}
+
+/**
+ * 状态工具的起始目录：显式 root 优先，否则会话 cwd。
+ * @param {PluginContext} ctx - 插件上下文。
+ * @param {object} args - 工具入参。
+ * @returns {string} 起始目录。
+ */
+function statusStartDir(ctx, args) {
+  return typeof args.root === 'string' && args.root.trim() ? args.root : cwdOf(ctx)
+}
+
+/**
+ * 索引调用图与调用图洞察渲染段（索引存在时输出）。
+ * @param {object} value - execute 返回的结果对象。
+ * @returns {Array<string>} 渲染行。
+ */
+function renderIndexCallLines(value) {
+  return [
+    ...(value.index.exists
+      ? [`Call graph: ${value.index.callGraph.available
+        ? `${value.index.callGraph.calls} call(s), ${value.index.callGraph.external} external, ${value.index.callGraph.ambiguous} ambiguous, ${value.index.callGraph.unresolved} unresolved${value.index.callGraph.truncated ? ' (truncated)' : ''}`
+        : 'not available in this index (rebuild to populate)'}`]
+      : []),
+    ...(value.index.exists && value.index.callInsights?.available
+      ? [`Call insights: ${value.index.callInsights.hubs.length > 0
+        ? `${value.index.callInsights.hubs.length} hub(s) — e.g. ${value.index.callInsights.hubs[0].symbol} ← ${value.index.callInsights.hubs[0].callers} caller(s)`
+        : 'no multi-caller function'}${value.index.callInsights.hubsTruncated ? ' (more)' : ''}; ${value.index.callInsights.cycleTotal} call cycle(s)${value.index.callInsights.cyclesTruncated ? ' (more)' : ''}${value.index.callInsights.cycleTotal > 0 && value.index.callInsights.cycles.length > 0 ? ` — e.g. ${routeOfCycle(value.index.callInsights.cycles[0])}` : ''}; ${value.index.callInsights.recursiveTotal} recursive${value.index.callInsights.recursiveTruncated ? ' (more)' : ''}`]
+      : []),
+  ]
+}
+
+/**
+ * 引用指纹覆盖率渲染段（存在未覆盖或缺失指纹时才输出）。
+ * @param {object} value - execute 返回的结果对象。
+ * @returns {Array<string>} 渲染行。
+ */
+function renderCitationDigestsLine(value) {
+  return value.citationCoverage && value.citationCoverage.total > 0
+    && (!value.citationCoverage.hasDigests || value.citationCoverage.untracked > 0)
+    ? [`Citation digests: ${formatCitationCoverage(value)}`]
+    : []
+}
+
+/**
+ * Git 分支与提交渲染行。
+ * @param {object} value - execute 返回的结果对象。
+ * @returns {string} 渲染行。
+ */
+function renderGitLine(value) {
+  return `Git: ${value.git ? `${value.git.branch || '(detached)'}@${value.git.shortCommit}` : '(not a repository)'}`
+}
+
+/**
+ * Wiki 陈旧原因（与 verify:wiki 同值域/同顺序）。
+ * @param {number} staleCount - 页面输入指纹陈旧计数。
+ * @param {{graphStale?:boolean, memoryStale?:boolean}} wiki - 完整性分析结果。
+ * @returns {Array<'cards'|'graph'|'memory'>} 陈旧原因列表。
+ */
+function wikiStaleReasonsList(staleCount, wiki) {
+  const reasons = []
+  if (staleCount > 0) reasons.push('cards')
+  if (wiki.graphStale) reasons.push('graph')
+  if (wiki.memoryStale) reasons.push('memory')
+  return reasons
+}
+
+/**
+ * 分层规则告警：plan 读取错误、未知层引用与跨层违规。
+ * @param {string|undefined} planError - 清单读取错误。
+ * @param {{unknownRefs?:Array, total?:number}|null} layerReport - 分层评估结果。
+ * @returns {Array<string>} 告警列表。
+ */
+function layerReportWarnings(planError, layerReport) {
+  const warnings = []
+  if (planError) warnings.push(`repowiki-plan.json: ${planError}`)
+  if (layerReport?.unknownRefs.length) {
+    warnings.push(`repowiki-plan.json layers: unknown layer reference(s): ${layerReport.unknownRefs.join(', ')}.`)
+  }
+  if (layerReport && layerReport.total > 0) {
+    warnings.push(`${layerReport.total} cross-layer import edge(s) violate the declared layers; see status.layers.`)
+  }
+  return warnings
+}
+
+/**
+ * 分层评估：plan 声明层且索引存在时按 import 边检查跨层依赖。
+ * @param {{layers:Array}} plan - 生成计划。
+ * @param {object|null} index - 索引文档。
+ * @returns {object|null} 分层评估结果或 null。
+ */
+function statusLayerReport(plan, index) {
+  return plan.layers.length > 0 && index
+    ? evaluateLayers(plan.layers, index.edges ?? [], index.files ?? [])
+    : null
+}
+
+/**
+ * 未解析相对导入告警（存在未解析项时输出单条告警）。
+ * @param {{total:number}|null} unresolved - 未解析导入统计。
+ * @returns {Array<string>} 告警列表。
+ */
+function unresolvedImportWarning(unresolved) {
+  return unresolved && unresolved.total > 0
+    ? [`${unresolved.total} relative import(s) could not be resolved; see status.unresolved.`]
+    : []
 }
 
 /**
@@ -1410,16 +1614,7 @@ export function repowikiStatusTool(ctx) {
         text: [
           `Knowledge base: ${value.root} (${value.locale}${value.localeSource === 'fallback' ? `, fallback from ${value.localeRequested}` : ''})`,
           `Index: ${value.index.exists ? `v${value.index.schemaVersion ?? '?'} ${value.index.compatible ? 'compatible' : 'INCOMPATIBLE'}, ${value.index.files} files / ${value.index.symbols} symbols / ${value.index.modules} modules${value.index.parserVersion !== undefined ? ` / parser v${value.index.parserVersion}` : ''}${value.index.skipped ? ` / ${value.index.skipped} skipped` : ''}${value.index.untrusted ? ` / ${value.index.untrusted.files} untrusted path(s), ${value.index.untrusted.edges} edge(s) dropped` : ''}` : 'missing'}`,
-          ...(value.index.exists
-            ? [`Call graph: ${value.index.callGraph.available
-              ? `${value.index.callGraph.calls} call(s), ${value.index.callGraph.external} external, ${value.index.callGraph.ambiguous} ambiguous, ${value.index.callGraph.unresolved} unresolved${value.index.callGraph.truncated ? ' (truncated)' : ''}`
-              : 'not available in this index (rebuild to populate)'}`]
-            : []),
-          ...(value.index.exists && value.index.callInsights?.available
-            ? [`Call insights: ${value.index.callInsights.hubs.length > 0
-              ? `${value.index.callInsights.hubs.length} hub(s) — e.g. ${value.index.callInsights.hubs[0].symbol} ← ${value.index.callInsights.hubs[0].callers} caller(s)`
-              : 'no multi-caller function'}${value.index.callInsights.hubsTruncated ? ' (more)' : ''}; ${value.index.callInsights.cycleTotal} call cycle(s)${value.index.callInsights.cyclesTruncated ? ' (more)' : ''}${value.index.callInsights.cycleTotal > 0 && value.index.callInsights.cycles.length > 0 ? ` — e.g. ${routeOfCycle(value.index.callInsights.cycles[0])}` : ''}; ${value.index.callInsights.recursiveTotal} recursive${value.index.callInsights.recursiveTruncated ? ' (more)' : ''}`]
-            : []),
+          ...renderIndexCallLines(value),
           `Cards: ${value.cards.count} (stale ${value.cards.stale}, orphaned ${value.cards.orphaned})`,
           `Wiki: ${value.wiki.count} page(s), manifest ${value.wiki.manifest ? 'present' : 'missing'}, stale ${value.wiki.stale}${value.wiki.staleReasons ? ` (${value.wiki.staleReasons.join(', ')})` : ''}, failed ${value.wiki.failed}, missing ${value.wiki.missing}, invalid ${value.wiki.invalid}, duplicate ${value.wiki.duplicate}, orphaned ${value.wiki.orphaned}`,
           ...(value.brokenCitations
@@ -1433,10 +1628,7 @@ export function repowikiStatusTool(ctx) {
           ...(value.citationDrift
             ? [`Citation drift: ${formatCitationDrift(value.citationDrift)}`]
             : []),
-          ...(value.citationCoverage && value.citationCoverage.total > 0
-            && (!value.citationCoverage.hasDigests || value.citationCoverage.untracked > 0)
-            ? [`Citation digests: ${formatCitationCoverage(value)}`]
-            : []),
+          ...renderCitationDigestsLine(value),
           ...(value.index.exists
             ? [`Docs coverage: ${value.coverage.documented}/${value.coverage.eligible} eligible file(s) (${value.coverage.percent}%)${value.coverage.stale ? `, ${value.coverage.stale} stale` : ''}${value.coverage.gaps.length > 0 ? `; largest gap: ${value.coverage.gaps[0].module} (${value.coverage.gaps[0].eligible - value.coverage.gaps[0].documented})` : ''}`]
             : []),
@@ -1445,7 +1637,7 @@ export function repowikiStatusTool(ctx) {
             : []),
           `Memory: ${value.memory.total} (pending ${value.memory.pending}, accepted ${value.memory.accepted}, rejected ${value.memory.rejected})`,
           `Plan: ${value.plan.source}${value.plan.error ? ` (${value.plan.error})` : ''}`,
-          `Git: ${value.git ? `${value.git.branch || '(detached)'}@${value.git.shortCommit}` : '(not a repository)'}`,
+          renderGitLine(value),
           `Module dependencies: ${value.moduleDependencies.length > 0
             ? value.moduleDependencies.map(d => `${d.from} → ${d.to} (${d.count})`).join('; ')
             : '(none)'}`,
@@ -1501,9 +1693,8 @@ export function repowikiStatusTool(ctx) {
       const fs = ctx.fs
       if (!fs) throw new Error('repowiki-status requires the ctx.fs capability')
       const startedAt = Date.now()
-      const explicitLocale = typeof args.locale === 'string' && SUPPORTED_LOCALES.includes(args.locale)
-      const requestedLocale = explicitLocale ? args.locale : getLocale(ctx)
-      const startDir = typeof args.root === 'string' && args.root.trim() ? args.root : cwdOf(ctx)
+      const { requested: requestedLocale, explicit: explicitLocale } = statusLocaleRequest(ctx, args)
+      const startDir = statusStartDir(ctx, args)
       const { root, assetDir } = await resolveAssetRoot(fs, startDir)
       const localeInfo = await resolveContentLocale(fs, root, requestedLocale, explicitLocale)
       const locale = localeInfo.locale
@@ -1549,10 +1740,7 @@ export function repowikiStatusTool(ctx) {
       // 与 verify:wiki 的 staleReasons 同值域/同顺序：页面输入指纹（卡片）、
       // 依赖图、已采信记忆。页面级 stale 计数为 0 时也可能因图/记忆陈旧，
       // 因此单独输出原因而不是只给计数。
-      const wikiStaleReasons = []
-      if (wikiStale > 0) wikiStaleReasons.push('cards')
-      if (wiki.graphStale) wikiStaleReasons.push('graph')
-      if (wiki.memoryStale) wikiStaleReasons.push('memory')
+      const wikiStaleReasons = wikiStaleReasonsList(wikiStale, wiki)
 
       // Wiki 引用完整性（缺失路径/越界行号/内容漂移/指纹覆盖率）：
       // 引用告警已由健康分的 Wiki 分量按缺陷类型扣分；从卫生分量的
@@ -1568,17 +1756,9 @@ export function repowikiStatusTool(ctx) {
       const memoryCounts = countMemoryStatus(memories)
 
       const { plan, source: planSource, error: planError } = await readPlan(fs, root)
-      if (planError) warnings.push(`repowiki-plan.json: ${planError}`)
       // 架构分层：plan 声明层且索引存在时按 import 边检查跨层依赖
-      const layerReport = plan.layers.length > 0 && index
-        ? evaluateLayers(plan.layers, index.edges ?? [], index.files ?? [])
-        : null
-      if (layerReport?.unknownRefs.length) {
-        warnings.push(`repowiki-plan.json layers: unknown layer reference(s): ${layerReport.unknownRefs.join(', ')}.`)
-      }
-      if (layerReport && layerReport.total > 0) {
-        warnings.push(`${layerReport.total} cross-layer import edge(s) violate the declared layers; see status.layers.`)
-      }
+      const layerReport = statusLayerReport(plan, index)
+      warnings.push(...layerReportWarnings(planError, layerReport))
       // 未解析相对导入：坏路径/被排除目标的直接信号（不读源码）。基线对照
       // 需要与 verify:arch 相同的明细上限，输出仍按展示上限截断。
       const unresolvedRaw = index
@@ -1587,9 +1767,7 @@ export function repowikiStatusTool(ctx) {
       const unresolved = unresolvedRaw
         ? { ...unresolvedRaw, details: unresolvedRaw.details.slice(0, MAX_UNRESOLVED_DETAILS) }
         : null
-      if (unresolved && unresolved.total > 0) {
-        warnings.push(`${unresolved.total} relative import(s) could not be resolved; see status.unresolved.`)
-      }
+      warnings.push(...unresolvedImportWarning(unresolved))
       // 重复代码与复杂度：共用一次有界源码读取（数量上限内）
       const statusFacts = await readStatusFacts({ fs, root, index, plan })
       warnings.push(...statusFacts.warnings)
