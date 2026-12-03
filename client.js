@@ -4284,7 +4284,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 引用完整性摘要（越界/未检查）与指纹覆盖率摘要（有缺口时各一段）。 */
-    function wikiCoverageNoteLines({ outOfRange, unchecked, coverage, t, tt }) {
+    function wikiCoverageNoteLines({ outOfRange, unchecked, coverage, tt }) {
       const notes = []
       if (outOfRange > 0 || unchecked > 0) notes.push(h('p', {
         role: 'status',
