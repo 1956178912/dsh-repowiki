@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.363.0] - 2026-12-03
+
+- **扫描器兜底尾巴批次（纯测试）**：新增
+  `test/symbols-fallback-tails.test.js`（11 个测试，产品代码零改动），
+  `symbols.js` 达到 **100% 行覆盖**（未覆盖行列表清空），分支
+  95.49% → 96.04%，函数 100%。套件触发各扫描器循环之后的兜底
+  return：Nim 最后一个成员不 dedent 的 type 块（nimBlockEnd）；Ada
+  20 行窗口内无 is/分号的声明头与无 `end record;` 的 record 类型
+  （adaHeaderEnd/adaRecordEnd）、单行 body
+  （`procedure P is begin null; end P;`）；Verilog 无终结分号的声明头
+  （verilogTerminator）与被下一个子程序声明关闭的挂起 function
+  （closeVerilogPendingSub）；ObjC 无分号的 @property 与既无分号也无
+  方法体的方法（objcDeclarationEnd/objcMethodRange）；OCaml/Haskell/
+  Nix 未闭合普通字符串；Haskell 保留字开头的值定义
+  （`type role = Int`）与无法识别的顶层行（`deriving instance Eq A`）；
+  MATLAB 引号前全是空白的缩进行（转置判定循环耗尽）后开启未闭合
+  字符串。每条都断言同一契约：不抛错、范围退回起点或文件尾、幸存
+  符号仍登记。全量测试 1185 → 1196，全仓分支覆盖率
+  89.32% → 89.37%（行 98.82% → 98.87%、函数 97.04%）；lint、双
+  typecheck、密钥扫描、`verify:arch`、`verify:wiki` 与 `verify:bench`
+  保持全绿。
+
 ## [0.362.0] - 2026-12-03
 
 - **截断源码契约批次（纯测试）**：新增

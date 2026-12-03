@@ -5,6 +5,35 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.363.0] - 2026-12-03
+
+### Changed
+
+- **Scanner fallback-tail batch (test-only)**: `symbols.js` reaches **100%
+  line coverage** and 96.04% branches (99.72% → 100% lines, 95.49% →
+  96.04% branches, 100% functions; the uncovered-line list is now empty)
+  with `test/symbols-fallback-tails.test.js` (11 tests, no product-code
+  changes). The suite triggers the post-loop `return` fallback of every
+  scanner whose search target can be exhausted: a Nim `type` block whose
+  last member never dedents (`nimBlockEnd`), Ada headers with no `is` or
+  `;` in the 20-line window and a record type without `end record;`
+  (`adaHeaderEnd` / `adaRecordEnd`), a single-line Ada body
+  (`procedure P is begin null; end P;`), a Verilog header with no
+  terminating `;` (`verilogTerminator`), a pending Verilog `function`
+  closed by the next subprogram declaration (`closeVerilogPendingSub`),
+  an ObjC `@property` with no `;` and a method with neither `;` nor `{`
+  within their windows (`objcDeclarationEnd` / `objcMethodRange`),
+  unterminated plain strings in OCaml / Haskell / Nix, a Haskell value
+  definition starting with a definition keyword (`type role = Int`) and
+  an unrecognised top-level line (`deriving instance Eq A`), and a
+  MATLAB quote preceded only by whitespace (transpose-detection loop
+  exhausted) opening an unterminated string. Each asserts the same
+  contract: no throw, range falls back to the start line or end of file,
+  surviving symbols still register. The full suite grows 1185 → 1196 and
+  repo-wide branch coverage 89.32% → 89.37% (lines 98.82% → 98.87%,
+  functions 97.04%); lint, both typecheck configs, the secret scan,
+  `verify:arch`, `verify:wiki` and `verify:bench` stay green.
+
 ## [0.362.0] - 2026-12-03
 
 ### Changed
