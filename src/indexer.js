@@ -636,6 +636,19 @@ function resolveAliasConfig(raw, byPath, visiting, depth, memo) {
  * @returns {JsAliasConfig[]} 别名配置（按目录深度降序，就近优先）。
  */
 function buildJsAliasConfigs(manifestTexts) {
+  const rawConfigs = jsAliasRawConfigs(manifestTexts)
+  const byPath = new Map(rawConfigs.map(config => [config.rel, config]))
+  const extended = extendedAliasTargets(rawConfigs, byPath)
+  const configs = resolveJsAliasConfigs(rawConfigs, byPath, extended, new Map())
+  return configs.sort((a, b) => dirDepth(b.dir) - dirDepth(a.dir) || a.dir.localeCompare(b.dir))
+}
+
+/**
+ * 解析全部清单文本中的 tsconfig/jsconfig 原始配置。
+ * @param {Record<string,string>} manifestTexts - 清单路径 → 文本。
+ * @returns {Array<{rel:string, dir:string, baseUrl?:string, paths?:Record<string, unknown>, extends:string[]}>} 原始配置。
+ */
+function jsAliasRawConfigs(manifestTexts) {
   /** @type {Array<{rel:string, dir:string, baseUrl?:string, paths?:Record<string, unknown>, extends:string[]}>} */
   const rawConfigs = []
   for (const [rel, text] of Object.entries(manifestTexts)) {
@@ -643,7 +656,16 @@ function buildJsAliasConfigs(manifestTexts) {
     const parsed = parseAliasConfig(rel, text)
     if (parsed) rawConfigs.push(parsed)
   }
-  const byPath = new Map(rawConfigs.map(config => [config.rel, config]))
+  return rawConfigs
+}
+
+/**
+ * 收集被其他配置 extends 的相对目标配置（补 `.json` 后缀后命中）。
+ * @param {Array<{rel:string, dir:string, extends:string[]}>} rawConfigs - 原始配置。
+ * @param {Map<string, {rel:string}>} byPath - 路径 → 原始配置。
+ * @returns {Set<string>} 被 extends 的目标配置路径。
+ */
+function extendedAliasTargets(rawConfigs, byPath) {
   /** @type {Set<string>} */
   const extended = new Set()
   for (const config of rawConfigs) {
@@ -654,12 +676,32 @@ function buildJsAliasConfigs(manifestTexts) {
       if (byPath.has(target)) extended.add(target)
     }
   }
-  const memo = new Map()
+  return extended
+}
+
+/**
+ * 判断配置是否为 tsconfig.json/jsconfig.json 入口（被 extends 时仍单独生效）。
+ * @param {string} rel - 配置路径。
+ * @returns {boolean} 是入口为 true。
+ */
+function isRootAliasEntry(rel) {
+  const baseName = path.posix.basename(rel)
+  return baseName === 'tsconfig.json' || baseName === 'jsconfig.json'
+}
+
+/**
+ * 把原始配置解析为生效别名配置（被 extends 的非入口跳过；无 baseUrl 与
+ * 模式者跳过）。
+ * @param {Array<{rel:string, dir:string}>} rawConfigs - 原始配置。
+ * @param {Map<string, {rel:string}>} byPath - 路径 → 原始配置。
+ * @param {Set<string>} extended - 被 extends 的目标配置路径。
+ * @param {Map<string, object>} memo - extends 解析记忆表。
+ * @returns {JsAliasConfig[]} 生效的别名配置（排序前）。
+ */
+function resolveJsAliasConfigs(rawConfigs, byPath, extended, memo) {
   const configs = []
   for (const config of rawConfigs) {
-    const baseName = path.posix.basename(config.rel)
-    const entry = baseName === 'tsconfig.json' || baseName === 'jsconfig.json'
-    if (extended.has(config.rel) && !entry) continue
+    if (extended.has(config.rel) && !isRootAliasEntry(config.rel)) continue
     const effective = resolveAliasConfig(config, byPath, new Set([config.rel]), 0, memo)
     if (!effective.baseUrl && effective.patterns.length === 0) continue
     configs.push({
@@ -668,7 +710,7 @@ function buildJsAliasConfigs(manifestTexts) {
       patterns: effective.patterns,
     })
   }
-  return configs.sort((a, b) => dirDepth(b.dir) - dirDepth(a.dir) || a.dir.localeCompare(b.dir))
+  return configs
 }
 
 /**
@@ -2956,26 +2998,56 @@ function rustRootEntry(root, indexed) {
  *   已解析文件条目。
  * @returns {Map<string, {names:Set<string>, star:boolean}>} 入口 → 导出名/星号。
  */
+/**
+ * 取一个 crate 根文件（lib.rs / main.rs）的顶层导出符号名（非显式
+ * `exported === false` 的符号均计）。
+ * @param {Array<{name?:string, exported?:boolean}>} symbols - 索引符号。
+ * @returns {Set<string>} 导出符号名。
+ */
+function rustRootExportNames(symbols) {
+  const names = new Set()
+  for (const symbol of symbols ?? []) {
+    if (!symbol || typeof symbol.name !== 'string' || symbol.name === '') continue
+    if (symbol.exported === false) continue
+    names.add(symbol.name)
+  }
+  return names
+}
+
+/**
+ * 取一个 crate 根文件的再导出（reexport kind 的 import）：具名累积，
+ * 通配 `*` 置 star 标记。
+ * @param {Array<{kind?:string, imported?:Array<string>}>} imports - 索引 import 记录。
+ * @returns {{names:Set<string>, star:boolean}} 再导出名与通配标记。
+ */
+function rustRootReexports(imports) {
+  const names = new Set()
+  let star = false
+  for (const imp of imports ?? []) {
+    if (imp?.kind !== 'reexport') continue
+    for (const name of imp.imported ?? []) {
+      if (name === '*') star = true
+      else if (typeof name === 'string' && name) names.add(name)
+    }
+  }
+  return { names, star }
+}
+
+/**
+ * 从 lib.rs / main.rs 收集 crate 入口的可导入符号（供 `use crate::Foo`
+ * 的精确入口回退）。
+ * @param {Array<{path?:string, symbols?:Array, imports?:Array}>} files - 索引文件。
+ * @returns {Map<string, {names:Set<string>, star:boolean}>} 文件 → 导出信息。
+ */
 function buildRustRootExports(files) {
   const out = new Map()
   for (const file of files) {
     if (!file || typeof file.path !== 'string') continue
     if (!/(?:^|\/)(?:lib|main)\.rs$/.test(file.path)) continue
-    const names = new Set()
-    let star = false
-    for (const symbol of file.symbols ?? []) {
-      if (!symbol || typeof symbol.name !== 'string' || symbol.name === '') continue
-      if (symbol.exported === false) continue
-      names.add(symbol.name)
-    }
-    for (const imp of file.imports ?? []) {
-      if (imp?.kind !== 'reexport') continue
-      for (const name of imp.imported ?? []) {
-        if (name === '*') star = true
-        else if (typeof name === 'string' && name) names.add(name)
-      }
-    }
-    out.set(file.path, { names, star })
+    const names = rustRootExportNames(file.symbols)
+    const reexports = rustRootReexports(file.imports)
+    for (const name of reexports.names) names.add(name)
+    out.set(file.path, { names, star: reexports.star })
   }
   return out
 }
