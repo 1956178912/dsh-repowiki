@@ -5,6 +5,37 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.362.0] - 2026-12-03
+
+### Changed
+
+- **Truncated-source contract batch (test-only)**: `symbols.js` branch
+  coverage 93.95% → 95.49% (99.05% → 99.72% lines, 100% functions) with
+  `test/symbols-truncated.test.js` (20 tests, no product-code changes).
+  The suite drives every block-end / quote scanner's "open to end-of-file"
+  fallback path with truncated fixtures instead of complete sources:
+  JavaScript unclosed brace and unclosed string, a Python signature whose
+  41-line parameter list exhausts the 40-line bracket-balance window,
+  Scala 3 indented body without a closing dedent, Elixir / Lua / Zig /
+  Gleam unclosed blocks, a Clojure form with an unbalanced paren,
+  Pascal / VB.NET / Tcl unclosed declarations, an Ada package without a
+  matching `end` plus the single-line expression function
+  `is (…)`, an ObjC `@implementation` without `@end`, a MATLAB function
+  without `end` (leading apostrophe not treated as transpose),
+  unterminated strings in Julia / Nim / Solidity / HCL / Nix / GDScript /
+  PowerShell / Perl / Erlang, a Nix unterminated block comment and
+  indented `'''` string, and Solidity top-level free functions, Fortran
+  bare `type Point`, Haskell class-internal associated type synonyms,
+  the Erlang `$0` char literal, a C++ `typedef struct` closed without an
+  alias, and a bodyless Verilog `function f;` — all asserting the
+  extractors keep registering the surviving symbols without throwing or
+  producing out-of-range spans. A `no-regex-spaces` regex in
+  `test/symbols-mask-edges.test.js` is rewritten with an explicit `{2}`
+  count. The full suite grows 1165 → 1185 and repo-wide branch coverage
+  88.95% → 89.32% (lines 98.69% → 98.82%, functions 97.04%); lint, both
+  typecheck configs, the secret scan, `verify:arch`, `verify:wiki` and
+  `verify:bench` stay green.
+
 ## [0.361.0] - 2026-12-03
 
 ### Changed

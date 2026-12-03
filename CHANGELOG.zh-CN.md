@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.362.0] - 2026-12-03
+
+- **截断源码契约批次（纯测试）**：新增
+  `test/symbols-truncated.test.js`（20 个测试，产品代码零改动），
+  `symbols.js` 分支覆盖率 93.95% → 95.49%（行 99.05% → 99.72%、函数
+  100%）。该套件用截断夹具驱动各语言 block-end/quote 扫描器的"延伸到
+  文件尾"兜底分支：JS 未闭合花括号与字符串、Python 41 行参数列表耗尽
+  40 行配平窗口、Scala 3 无 dedent 缩进体、Elixir/Lua/Zig/Gleam 未闭合
+  块、Clojure 括号不平的 form、Pascal/VB.NET/Tcl 未闭合声明、Ada 无
+  匹配 end 的 package 与单行表达式函数 `is (…)`、ObjC 无 @end 的
+  @implementation、MATLAB 无 end 的函数（行首单引号不按转置）、
+  Julia/Nim/Solidity/HCL/Nix/GDScript/PowerShell/Perl/Erlang 未闭合
+  字符串、Nix 未闭合块注释与 `'''` 缩进字符串，以及 Solidity 合约外
+  顶层函数、Fortran 裸 `type Point`、Haskell 类内关联类型同义词、
+  Erlang `$0` 字符字面量、C++ typedef struct 闭合后无别名、Verilog
+  无函数体 `function f;`——断言提取器不抛错、范围不越界且幸存符号仍
+  正常登记。另将 mask-edges 测试中触发 no-regex-spaces 的正则改写为
+  显式 `{2}` 计数。全量测试 1165 → 1185，全仓分支覆盖率
+  88.95% → 89.32%（行 98.69% → 98.82%、函数 97.04%）；lint、双
+  typecheck、密钥扫描、`verify:arch`、`verify:wiki` 与 `verify:bench`
+  保持全绿。
+
 ## [0.361.0] - 2026-12-03
 
 - **语言解析器边界批次三：Solidity/Groovy/HCL/Haskell/Shell/Kotlin/Julia/Nim（纯测试）**：

@@ -77,7 +77,7 @@ test('haskellScan：字符字面量的转义与未闭合跨行', () => {
   ])
   // 字符字面量的单引号保留在掩码里，内容替换为空白
   assert.match(masked[0], /^tag = ' '$/, "闭合字符字面量 'a' 掩码")
-  assert.match(masked[1], /^esc = '  '$/, '转义字符 \\n 成对跳过并掩码')
+  assert.match(masked[1], /^esc = ' {2}'$/, '转义字符 \\n 成对跳过并掩码')
   // 未闭合字符延续到下一行，闭引号后代码保留
   assert.match(masked[2], /^weird = '  +$/)
   assert.match(masked[3], /^ +' rest$/)
