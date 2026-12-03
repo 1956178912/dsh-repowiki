@@ -252,6 +252,41 @@ function extractPythonImports(lines) {
 }
 
 /**
+ * 登记一条 Go import：别名/点/空白导入按 Go 语义映射
+ * （`_` 无符号引用、`.` 记 `*` 潜在引用、普通别名进 aliases），
+ * 不匹配 import 行语法时返回 null。
+ * @param {string} text - 去掉首尾空白的 import 行内容。
+ * @param {number} line - 行号（1-based）。
+ * @returns {ImportInfo|null} 引用记录；不匹配时 null。
+ */
+function goImportRecord(text, line) {
+  const m = /^(?:(?<alias>[\w.]+)\s+)?["`](?<mod>[^"`]+)["`]/.exec(text)
+  if (!m) return null
+  const mod = m.groups.mod
+  const segments = mod.split('/')
+  const localName = segments[segments.length - 1] || ''
+  const alias = m.groups.alias
+  // Go 导入语义：`_` 仅触发包初始化（无符号引用）；`.` 把包内导出符号
+  // 带入当前作用域（按 `*` 潜在引用处理）；普通别名记录包名近似原名 →
+  // 本地名，供词法使用点扫描。
+  let imported = localName ? [localName] : []
+  if (alias === '_') imported = []
+  else if (alias === '.') imported = ['*']
+  const aliases = alias && alias !== '_' && alias !== '.' && localName && alias !== localName
+    ? [{ from: localName, to: alias }]
+    : []
+  return {
+    specifier: mod,
+    line,
+    kind: 'import',
+    // 候选本地包；indexer 按 go.mod module 前缀过滤
+    relative: true,
+    imported,
+    ...(aliases.length > 0 ? { aliases } : {}),
+  }
+}
+
+/**
  * 提取 Go 的 import（单条与括号分组，支持别名/点/空白导入）。
  * Go 的 import 路径是包路径而非文件路径；是否本地由 indexer 按 go.mod
  * 的 module 前缀判定（此处 relative 标记为"候选"）。
@@ -261,38 +296,6 @@ function extractPythonImports(lines) {
 function extractGoImports(lines) {
   const result = []
   let inBlock = false
-  /**
-   * 登记一条 import 行。
-   * @param {string} text - 去掉首尾空白的行。
-   * @param {number} line - 行号（1-based）。
-   * @returns {void}
-   */
-  const push = (text, line) => {
-    const m = /^(?:(?<alias>[\w.]+)\s+)?["`](?<mod>[^"`]+)["`]/.exec(text)
-    if (!m) return
-    const mod = m.groups.mod
-    const segments = mod.split('/')
-    const localName = segments[segments.length - 1] || ''
-    const alias = m.groups.alias
-    // Go 导入语义：`_` 仅触发包初始化（无符号引用）；`.` 把包内导出符号
-    // 带入当前作用域（按 `*` 潜在引用处理）；普通别名记录包名近似原名 →
-    // 本地名，供词法使用点扫描。
-    let imported = localName ? [localName] : []
-    if (alias === '_') imported = []
-    else if (alias === '.') imported = ['*']
-    const aliases = alias && alias !== '_' && alias !== '.' && localName && alias !== localName
-      ? [{ from: localName, to: alias }]
-      : []
-    result.push({
-      specifier: mod,
-      line,
-      kind: 'import',
-      // 候选本地包；indexer 按 go.mod module 前缀过滤
-      relative: true,
-      imported,
-      ...(aliases.length > 0 ? { aliases } : {}),
-    })
-  }
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim()
     if (trimmed === '' || trimmed.startsWith('//')) continue
@@ -302,10 +305,14 @@ function extractGoImports(lines) {
     }
     if (inBlock) {
       if (trimmed === ')') { inBlock = false; continue }
-      push(trimmed, i + 1)
+      const record = goImportRecord(trimmed, i + 1)
+      if (record) result.push(record)
       continue
     }
-    if (/^import\s/.test(trimmed)) push(trimmed.replace(/^import\s+/, ''), i + 1)
+    if (/^import\s/.test(trimmed)) {
+      const record = goImportRecord(trimmed.replace(/^import\s+/, ''), i + 1)
+      if (record) result.push(record)
+    }
   }
   return result
 }
@@ -386,6 +393,161 @@ function expandRustUse(prefix, body) {
  * @param {string[]} lines - 代码行。
  * @returns {ImportInfo[]} 引用记录。
  */
+/**
+ * 取行内 `#[path = "…"]` 属性声明的路径（无则 null）。
+ * @param {string} trimmed - 去空白的代码行。
+ * @returns {string|null} 显式模块路径。
+ */
+function rustPathAttrOf(trimmed) {
+  return /#\[\s*path\s*=\s*"(?<path>[^"]+)"\s*\]/.exec(trimmed)?.groups?.path ?? null
+}
+
+/**
+ * 判定该行是否仅由属性前缀组成（`#[path = "x.rs"]` 单独成行）。
+ * @param {string} trimmed - 去空白的代码行。
+ * @returns {boolean} 纯属性行为 true。
+ */
+function isStandaloneAttrLine(trimmed) {
+  return /^(?:#\[[^\]]*\]\s*)+$/.test(trimmed)
+}
+
+/**
+ * Rust `mod` 声明记录：有 `#[path]` 显式路径（同行属性或待用上一行属性）
+ * 记 mod-path，否则按模块名记 mod；不匹配返回 null。
+ * @param {string} code - 去除属性前缀的代码行。
+ * @param {number} line - 行号（1-based）。
+ * @param {string} pendingModPath - 上一行待用的 #[path] 路径。
+ * @param {string|null} pathAttr - 同行属性中的 #[path] 路径。
+ * @returns {ImportInfo|null} 引用记录；非 mod 声明时 null。
+ */
+function rustModRecord(code, line, pendingModPath, pathAttr) {
+  const mm = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(?<name>[A-Za-z_]\w*)\s*;/.exec(code)
+  if (!mm) return null
+  const declaredPath = pathAttr ?? pendingModPath
+  return declaredPath
+    ? {
+        specifier: declaredPath,
+        line,
+        kind: 'mod-path',
+        relative: true,
+        imported: [],
+      }
+    : {
+        specifier: mm.groups.name,
+        line,
+        kind: 'mod',
+        relative: true,
+        imported: [],
+      }
+}
+
+/**
+ * `include!("path.rs")` 记录：文本包含本地文件；concat!/env! 等动态
+ * 路径不建边（不匹配时返回 null）。
+ * @param {string} code - 去除属性前缀的代码行。
+ * @param {number} line - 行号（1-based）。
+ * @returns {ImportInfo|null} 引用记录；不匹配时 null。
+ */
+function rustIncludeRecord(code, line) {
+  const im = /^include!\s*\(\s*"(?<path>[^"]+)"\s*\)/.exec(code)
+  if (!im) return null
+  return {
+    specifier: im.groups.path,
+    line,
+    kind: 'require',
+    relative: true,
+    imported: [],
+  }
+}
+
+/**
+ * 无分组的花括号 `use` 单条记录：`as` 别名与通配符按原名记录、本地名
+ * 进 aliases（引用归到原名，使用点按本地名扫描）。
+ * @param {string} raw - use 路径原文（去尾分号）。
+ * @param {number} line - 行号（1-based）。
+ * @param {'import'|'reexport'} kind - `pub use` 记 reexport。
+ * @returns {ImportInfo[]} 记录列表（空表示不可解析）。
+ */
+function rustUseSingleRecord(raw, line, kind) {
+  const [rawPath, alias] = raw.split(/\s+as\s+/)
+  let specifier = rawPath.trim()
+  if (!specifier) return []
+  // `pub use crate::core::*;`：通配符不进入路径，符号记为 `*`
+  const star = specifier.endsWith('::*')
+  if (star) specifier = specifier.slice(0, -3)
+  const local = (specifier.split('::').pop() ?? '').trim()
+  const leaf = (alias ?? local).trim()
+  const valid = /^[A-Za-z_]\w*$/.test(leaf) && leaf !== 'self' && leaf !== 'super'
+  const validLocal = /^[A-Za-z_]\w*$/.test(local) && local !== 'self' && local !== 'super'
+  // 统一记录目标原名；`as` 本地名进入 aliases（引用归到原图名，使用点按本地名扫描）
+  const imported = star ? ['*'] : (validLocal ? [local] : [])
+  const aliases = valid && validLocal && local !== leaf ? [{ from: local, to: leaf }] : []
+  return [{
+    specifier,
+    line,
+    kind,
+    relative: true,
+    imported,
+    ...(aliases.length > 0 ? { aliases } : {}),
+  }]
+}
+
+/**
+ * 分组 `use` 记录（`use a::{b, c}`）：逐叶子展开登记，通配符去掉尾部
+ * `::*` 但符号记 `*`。
+ * @param {string} prefix - 分组路径前缀（已去尾 `::`）。
+ * @param {string} body - 花括号内的分组体。
+ * @param {number} line - 行号（1-based）。
+ * @param {'import'|'reexport'} kind - `pub use` 记 reexport。
+ * @returns {ImportInfo[]} 记录列表。
+ */
+function rustUseGroupRecords(prefix, body, line, kind) {
+  const records = []
+  for (const leaf of expandRustUse(prefix, body)) {
+    const star = leaf.name === '*'
+    const valid = /^[A-Za-z_]\w*$/.test(leaf.name)
+    const validLocal = /^[A-Za-z_]\w*$/.test(leaf.local)
+    const imported = star ? ['*'] : (validLocal ? [leaf.local] : [])
+    const aliases = valid && validLocal && leaf.local !== leaf.name
+      ? [{ from: leaf.local, to: leaf.name }]
+      : []
+    records.push({
+      specifier: star ? leaf.path.replace(/::\*$/, '') : leaf.path,
+      line,
+      kind,
+      relative: true,
+      imported,
+      ...(aliases.length > 0 ? { aliases } : {}),
+    })
+  }
+  return records
+}
+
+/**
+ * `use` 声明记录：`pub use` 是显式再导出记 reexport；单条与花括号分组
+ * 分别走 rustUseSingleRecord / rustUseGroupRecords。
+ * @param {string} code - 去除属性前缀的代码行。
+ * @param {number} line - 行号（1-based）。
+ * @returns {ImportInfo[]} 记录列表（非 use 声明时为空）。
+ */
+function rustUseRecords(code, line) {
+  const um = /^(?<pub>pub(?:\([^)]*\))?\s+)?use\s+(?<path>[^;]+);/.exec(code)
+  if (!um) return []
+  // `pub use` 是显式再导出（引用/使用点/影响面可沿链归到定义文件）
+  const kind = um.groups.pub ? 'reexport' : 'import'
+  const raw = um.groups.path.trim()
+  const braceAt = raw.indexOf('{')
+  if (braceAt === -1) return rustUseSingleRecord(raw, line, kind)
+  const prefix = raw.slice(0, braceAt).replace(/::$/, '').trim()
+  const body = raw.slice(braceAt + 1, raw.lastIndexOf('}'))
+  return rustUseGroupRecords(prefix, body, line, kind)
+}
+
+/**
+ * 提取 Rust 的 use/mod/include 依赖（含 `#[path]` 属性与 `pub use` 再导出）。
+ * @param {string[]} lines - 代码行。
+ * @returns {ImportInfo[]} 引用记录。
+ */
 function extractRustImports(lines) {
   const result = []
   // `#[path = "…"]` 只作用于紧随其后的 `mod`；其他代码行出现即过期
@@ -394,98 +556,30 @@ function extractRustImports(lines) {
     const trimmed = lines[i].trim()
     if (trimmed === '' || trimmed.startsWith('//')) continue
     // 属性前缀：`#[path = "x.rs"]` 可单独成行，也可与 `mod` 同行
-    const pathAttr = /#\[\s*path\s*=\s*"(?<path>[^"]+)"\s*\]/.exec(trimmed)
-    if (pathAttr && /^(?:#\[[^\]]*\]\s*)+$/.test(trimmed)) {
-      pendingModPath = pathAttr.groups.path
+    const pathAttr = rustPathAttrOf(trimmed)
+    if (pathAttr && isStandaloneAttrLine(trimmed)) {
+      pendingModPath = pathAttr
       continue
     }
     const code = trimmed.replace(/#\[[^\]]*\]\s*/g, '')
     if (code === '') continue // 其他纯属性行（cfg/allow/…）
+    const lineNo = i + 1
     // mod foo; / pub mod foo;（含 `#[path]` 显式路径形态）
-    const mm = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(?<name>[A-Za-z_]\w*)\s*;/.exec(code)
-    if (mm) {
-      const declaredPath = pathAttr?.groups.path ?? pendingModPath
+    const modRecord = rustModRecord(code, lineNo, pendingModPath, pathAttr)
+    if (modRecord) {
+      result.push(modRecord)
       pendingModPath = ''
-      result.push(declaredPath
-        ? {
-            specifier: declaredPath,
-            line: i + 1,
-            kind: 'mod-path',
-            relative: true,
-            imported: [],
-          }
-        : {
-            specifier: mm.groups.name,
-            line: i + 1,
-            kind: 'mod',
-            relative: true,
-            imported: [],
-          })
       continue
     }
     pendingModPath = ''
     // include!("path.rs")：文本包含本地文件；concat!/env! 等动态路径不建边
-    const im = /^include!\s*\(\s*"(?<path>[^"]+)"\s*\)/.exec(code)
-    if (im) {
-      result.push({
-        specifier: im.groups.path,
-        line: i + 1,
-        kind: 'require',
-        relative: true,
-        imported: [],
-      })
+    const includeRecord = rustIncludeRecord(code, lineNo)
+    if (includeRecord) {
+      result.push(includeRecord)
       continue
     }
     // use path::to::Item; / pub use path::{A, B};
-    const um = /^(?<pub>pub(?:\([^)]*\))?\s+)?use\s+(?<path>[^;]+);/.exec(code)
-    if (!um) continue
-    // `pub use` 是显式再导出（引用/使用点/影响面可沿链归到定义文件）
-    const kind = um.groups.pub ? 'reexport' : 'import'
-    const raw = um.groups.path.trim()
-    const braceAt = raw.indexOf('{')
-    if (braceAt === -1) {
-      const [rawPath, alias] = raw.split(/\s+as\s+/)
-      let specifier = rawPath.trim()
-      if (!specifier) continue
-      // `pub use crate::core::*;`：通配符不进入路径，符号记为 `*`
-      const star = specifier.endsWith('::*')
-      if (star) specifier = specifier.slice(0, -3)
-      const local = (specifier.split('::').pop() ?? '').trim()
-      const leaf = (alias ?? local).trim()
-      const valid = /^[A-Za-z_]\w*$/.test(leaf) && leaf !== 'self' && leaf !== 'super'
-      const validLocal = /^[A-Za-z_]\w*$/.test(local) && local !== 'self' && local !== 'super'
-      // 统一记录目标原名；`as` 本地名进入 aliases（引用归到原名，使用点按本地名扫描）
-      const imported = star ? ['*'] : (validLocal ? [local] : [])
-      const aliases = valid && validLocal && local !== leaf ? [{ from: local, to: leaf }] : []
-      result.push({
-        specifier,
-        line: i + 1,
-        kind,
-        relative: true,
-        imported,
-        ...(aliases.length > 0 ? { aliases } : {}),
-      })
-      continue
-    }
-    const prefix = raw.slice(0, braceAt).replace(/::$/, '').trim()
-    const body = raw.slice(braceAt + 1, raw.lastIndexOf('}'))
-    for (const leaf of expandRustUse(prefix, body)) {
-      const star = leaf.name === '*'
-      const valid = /^[A-Za-z_]\w*$/.test(leaf.name)
-      const validLocal = /^[A-Za-z_]\w*$/.test(leaf.local)
-      const imported = star ? ['*'] : (validLocal ? [leaf.local] : [])
-      const aliases = valid && validLocal && leaf.local !== leaf.name
-        ? [{ from: leaf.local, to: leaf.name }]
-        : []
-      result.push({
-        specifier: star ? leaf.path.replace(/::\*$/, '') : leaf.path,
-        line: i + 1,
-        kind,
-        relative: true,
-        imported,
-        ...(aliases.length > 0 ? { aliases } : {}),
-      })
-    }
+    result.push(...rustUseRecords(code, lineNo))
   }
   return result
 }
