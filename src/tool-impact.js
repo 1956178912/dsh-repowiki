@@ -400,6 +400,156 @@ function renderArchitectureLines(arch, lines) {
 }
 
 /**
+ * 影响面早期降级渲染：无索引或无匹配变更文件时返回单条文本；正常流程返回 undefined。
+ * @param {object} value - execute 返回的结果对象。
+ * @returns {Array<{type:string, text:string}>|undefined} 降级结果；undefined 表示继续正常渲染。
+ */
+function impactEarlyResult(value) {
+  if (!value.indexed) return [{ type: 'text', text: value.hint ?? 'No usable index; run repowiki-index first.' }]
+  if (value.changed.length === 0) {
+    return [{ type: 'text', text: [value.hint ?? 'No changed file matched the index.', ...(value.ambiguous ?? []).map(a => `Ambiguous: ${a.query} → ${a.candidates.join(' | ')}`)].join('\n') }]
+  }
+  return undefined
+}
+
+/**
+ * 影响面头部两行：变更文件数与变更清单（含符号作用域与 docs locale 回退标注）。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactHeaderLines(value, lines) {
+  lines.push(
+    `Impact for ${value.changed.length} changed file(s) in ${value.root}${value.scope === 'symbol' ? ' [symbol scope]' : ''}${value.localeSource === 'fallback' ? ` (docs locale ${value.locale}, fallback from ${value.localeRequested})` : ''}`,
+    `Changed: ${value.changed.map(item => `${item.path} (${item.lang || 'unknown'}, ${item.symbols} symbols)`).join('; ')}`,
+  )
+}
+
+/**
+ * 未匹配与歧义输入行（仅非空时追加）。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactUnmatchedLines(value, lines) {
+  if (value.unmatched.length > 0) lines.push(`Unmatched: ${value.unmatched.join(', ')}`)
+  for (const item of value.ambiguous ?? []) lines.push(`Ambiguous: ${item.query} → ${item.candidates.join(' | ')}`)
+}
+
+/**
+ * 受影响文件汇总行、测试落点检测与最近邻列表（前 10 条，超量给省略计数）。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactImpactedLines(value, lines) {
+  const transitive = Math.max(0, value.impactedTotal - value.impactedDirect)
+  lines.push(`Impacted: ${value.impactedDirect} direct / ${transitive} transitive${value.impactedTruncated ? ` (showing ${value.impacted.length} of ${value.impactedTotal})` : ''}`)
+  if (value.confinement && value.confinement.state === 'tests') {
+    lines.push(`- impact confined to test file(s): ${value.confinement.testFiles} of ${value.confinement.total} affected path(s) are tests`)
+  }
+  if (value.scope === 'symbol') lines.push(`File-level upper bound: ${value.conservativeImpactedTotal ?? value.impactedTotal} impacted file(s); transitive symbol impact is conservative.`)
+  for (const entry of value.impacted.slice(0, 10)) {
+    const symbols = entry.symbols.length > 0 ? ` (${entry.symbols.slice(0, 6).join(', ')})` : ''
+    lines.push(`- ${entry.depth === 1 ? '←' : '⇠'} ${entry.path}${entry.depth > 1 ? ` (${entry.depth} hops)` : ''}${symbols}`)
+  }
+  if (value.impacted.length > 10) lines.push(`… ${value.impacted.length - 10} more impacted file(s) omitted`)
+}
+
+/**
+ * 受影响测试文件行（前 8 条，含跳数与截断标注）。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactAffectedTestsLine(value, lines) {
+  const affectedTests = value.affectedTests ?? []
+  if (affectedTests.length > 0) {
+    lines.push(`Affected tests: ${affectedTests.slice(0, 8).map(item => `${item.path}${item.depth > 1 ? ` (${item.depth} hops)` : ''}`).join('; ')}${affectedTests.length > 8 ? ` … +${affectedTests.length - 8}` : ''}${value.affectedTestsTruncated ? ' (truncated)' : ''}`)
+  }
+}
+
+/**
+ * 导入环行（每组前 3 个成员，代表路径仅在 3~4 段可读时展示）。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactCyclesLine(value, lines) {
+  if (value.cycles.length > 0) {
+    lines.push(`Cycles: ${value.cycles.map(cycle => {
+      const shown = cycle.files.slice(0, 3).join(' ↔ ')
+      const hidden = cycle.size - Math.min(cycle.files.length, 3)
+      const route = cycle.sample.length > 2 && cycle.sample.length <= 4 ? ` (${cycle.sample.join(' → ')})` : ''
+      return `${hidden > 0 ? `${shown} (+${hidden})` : shown}${route}`
+    }).join('; ')}${value.cyclesTruncated ? ' … more' : ''}`)
+  }
+}
+
+/**
+ * 直接扇入（hub）行：按依赖方数降序的前若干 hub。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactHubsLine(value, lines) {
+  if (value.hubs.length > 0) {
+    lines.push(`Fan-in: ${value.hubs.map(hub => `${hub.path} (${hub.dependents})`).join('; ')}`)
+  }
+}
+
+/**
+ * 文档影响面行：知识卡片数（含过期数）与 Wiki 引用数。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactDocsLine(value, lines) {
+  const cardPart = value.cards.length > 0
+    ? `${value.cards.length} card(s)${value.cards.some(card => card.stale) ? `, ${value.cards.filter(card => card.stale).length} stale` : ''}`
+    : 'no cards'
+  lines.push(`Docs: ${cardPart}; ${value.wiki.length} wiki citation(s)${value.wikiTruncated ? ' (truncated)' : ''}`)
+}
+
+/**
+ * 风险评分、建议与降级提示尾部行。
+ * @param {object} value - 结果对象。
+ * @param {string[]} lines - 就地追加的行数组。
+ * @returns {void}
+ */
+function impactTailLines(value, lines) {
+  lines.push(`Risk: ${value.risk.level} (${value.risk.score}/100)${value.risk.factors.length > 0 ? ` — ${value.risk.factors.join('; ')}` : ''}`)
+  if (value.recommendations.length > 0) lines.push(`Next: ${value.recommendations.join(' ')}`)
+  if (value.hint) lines.push(value.hint)
+}
+
+/**
+ * 归一化 depth/limit 两个数值入参（缺省/非法回退默认值，并钳到上下限）。
+ * @param {object} args - 工具入参。
+ * @returns {{depth:number, limit:number}} 生效的 depth 与 limit。
+ */
+function impactDepthLimit(args) {
+  const depth = typeof args.depth === 'number' && Number.isFinite(args.depth)
+    ? Math.min(MAX_IMPACT_DEPTH, Math.max(1, Math.floor(args.depth)))
+    : 2
+  const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
+    ? Math.min(MAX_IMPACT_ENTRIES, Math.max(1, Math.floor(args.limit)))
+    : DEFAULT_RESULT_LIMIT
+  return { depth, limit }
+}
+
+/**
+ * 解析 docs locale 请求：显式合法 locale 优先，否则沿用会话语言。
+ * @param {PluginContext} ctx - 插件上下文（提供会话 locale）。
+ * @param {object} args - 工具入参。
+ * @returns {{requested:string, explicit:boolean}} 请求的 locale 与是否来自显式入参。
+ */
+function impactLocaleRequest(ctx, args) {
+  const explicit = typeof args.locale === 'string' && SUPPORTED_LOCALES.includes(args.locale)
+  return { requested: explicit ? args.locale : getLocale(ctx), explicit }
+}
+
+/**
  * 构造 repowiki-impact 工具定义。
  * @param {PluginContext} ctx - 插件上下文（提供 ctx.fs）。
  * @returns {object} ToolDefinition。
@@ -788,51 +938,19 @@ export function repowikiImpactTool(ctx) {
         required: ['indexed', 'durationMs'],
       },
       render: (_args, value) => {
-        if (!value.indexed) return [{ type: 'text', text: value.hint ?? 'No usable index; run repowiki-index first.' }]
-        if (value.changed.length === 0) {
-          return [{ type: 'text', text: [value.hint ?? 'No changed file matched the index.', ...(value.ambiguous ?? []).map(a => `Ambiguous: ${a.query} → ${a.candidates.join(' | ')}`)].join('\n') }]
-        }
-        const lines = [
-          `Impact for ${value.changed.length} changed file(s) in ${value.root}${value.scope === 'symbol' ? ' [symbol scope]' : ''}${value.localeSource === 'fallback' ? ` (docs locale ${value.locale}, fallback from ${value.localeRequested})` : ''}`,
-          `Changed: ${value.changed.map(item => `${item.path} (${item.lang || 'unknown'}, ${item.symbols} symbols)`).join('; ')}`,
-        ]
+        const early = impactEarlyResult(value)
+        if (early) return early
+        const lines = []
+        impactHeaderLines(value, lines)
         renderSymbolScopeLines(value, lines)
-        if (value.unmatched.length > 0) lines.push(`Unmatched: ${value.unmatched.join(', ')}`)
-        for (const item of value.ambiguous ?? []) lines.push(`Ambiguous: ${item.query} → ${item.candidates.join(' | ')}`)
-        const transitive = Math.max(0, value.impactedTotal - value.impactedDirect)
-        lines.push(`Impacted: ${value.impactedDirect} direct / ${transitive} transitive${value.impactedTruncated ? ` (showing ${value.impacted.length} of ${value.impactedTotal})` : ''}`)
-        if (value.confinement && value.confinement.state === 'tests') {
-          lines.push(`- impact confined to test file(s): ${value.confinement.testFiles} of ${value.confinement.total} affected path(s) are tests`)
-        }
-        if (value.scope === 'symbol') lines.push(`File-level upper bound: ${value.conservativeImpactedTotal ?? value.impactedTotal} impacted file(s); transitive symbol impact is conservative.`)
-        for (const entry of value.impacted.slice(0, 10)) {
-          const symbols = entry.symbols.length > 0 ? ` (${entry.symbols.slice(0, 6).join(', ')})` : ''
-          lines.push(`- ${entry.depth === 1 ? '←' : '⇠'} ${entry.path}${entry.depth > 1 ? ` (${entry.depth} hops)` : ''}${symbols}`)
-        }
-        if (value.impacted.length > 10) lines.push(`… ${value.impacted.length - 10} more impacted file(s) omitted`)
-        const affectedTests = value.affectedTests ?? []
-        if (affectedTests.length > 0) {
-          lines.push(`Affected tests: ${affectedTests.slice(0, 8).map(item => `${item.path}${item.depth > 1 ? ` (${item.depth} hops)` : ''}`).join('; ')}${affectedTests.length > 8 ? ` … +${affectedTests.length - 8}` : ''}${value.affectedTestsTruncated ? ' (truncated)' : ''}`)
-        }
-        if (value.cycles.length > 0) {
-          lines.push(`Cycles: ${value.cycles.map(cycle => {
-            const shown = cycle.files.slice(0, 3).join(' ↔ ')
-            const hidden = cycle.size - Math.min(cycle.files.length, 3)
-            const route = cycle.sample.length > 2 && cycle.sample.length <= 4 ? ` (${cycle.sample.join(' → ')})` : ''
-            return `${hidden > 0 ? `${shown} (+${hidden})` : shown}${route}`
-          }).join('; ')}${value.cyclesTruncated ? ' … more' : ''}`)
-        }
-        if (value.hubs.length > 0) {
-          lines.push(`Fan-in: ${value.hubs.map(hub => `${hub.path} (${hub.dependents})`).join('; ')}`)
-        }
+        impactUnmatchedLines(value, lines)
+        impactImpactedLines(value, lines)
+        impactAffectedTestsLine(value, lines)
+        impactCyclesLine(value, lines)
+        impactHubsLine(value, lines)
         if (value.architecture) renderArchitectureLines(value.architecture, lines)
-        const cardPart = value.cards.length > 0
-          ? `${value.cards.length} card(s)${value.cards.some(card => card.stale) ? `, ${value.cards.filter(card => card.stale).length} stale` : ''}`
-          : 'no cards'
-        lines.push(`Docs: ${cardPart}; ${value.wiki.length} wiki citation(s)${value.wikiTruncated ? ' (truncated)' : ''}`)
-        lines.push(`Risk: ${value.risk.level} (${value.risk.score}/100)${value.risk.factors.length > 0 ? ` — ${value.risk.factors.join('; ')}` : ''}`)
-        if (value.recommendations.length > 0) lines.push(`Next: ${value.recommendations.join(' ')}`)
-        if (value.hint) lines.push(value.hint)
+        impactDocsLine(value, lines)
+        impactTailLines(value, lines)
         return [{ type: 'text', text: lines.join('\n') }]
       },
     },
@@ -917,12 +1035,7 @@ export function repowikiImpactTool(ctx) {
         }
       })
 
-      const depth = typeof args.depth === 'number' && Number.isFinite(args.depth)
-        ? Math.min(MAX_IMPACT_DEPTH, Math.max(1, Math.floor(args.depth)))
-        : 2
-      const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
-        ? Math.min(MAX_IMPACT_ENTRIES, Math.max(1, Math.floor(args.limit)))
-        : DEFAULT_RESULT_LIMIT
+      const { depth, limit } = impactDepthLimit(args)
       const symbolInputs = normalizeInputs(args.symbols)
       const scope = symbolInputs.length > 0 ? 'symbol' : 'file'
       const fileImpact = computeImpact(index.edges ?? [], match.matched, depth, limit)
@@ -982,8 +1095,7 @@ export function repowikiImpactTool(ctx) {
       })
 
       // 文档影响面：卡片/Wiki 的 locale 沿用与 cards 相同的"有资产优先"策略
-      const explicitLocale = typeof args.locale === 'string' && SUPPORTED_LOCALES.includes(args.locale)
-      const requestedLocale = explicitLocale ? args.locale : getLocale(ctx)
+      const { requested: requestedLocale, explicit: explicitLocale } = impactLocaleRequest(ctx, args)
       const localeInfo = await resolveContentLocale(fs, root, requestedLocale, explicitLocale)
       const includeDocs = args.includeDocs !== false
       const cardsMap = includeDocs ? await readExistingCards(fs, root, localeInfo.locale) : new Map()
