@@ -2215,3 +2215,169 @@ test('buildCallEdges：字符串模板常量的 format 计 external（v77）', (
   assert.equal(external, 1)
   assert.equal(unresolved, 0, 'str.format 不计召回缺口')
 })
+
+test('extractReceiverOrigins：纯引用绑定带 ref 标记（v78）', () => {
+  // `orig = Class.method`（无调用括号）是纯引用：orig(...) 直接调用该
+  // 方法；`result = Class.method()`（调用结果）与字面量/self 根都不是
+  const code = [
+    'class Base:',
+    '    def run(self):',
+    '        pass',
+    '',
+    'def patch():',
+    '    orig = Base.run',
+    '    result = Base.run()',
+    '    other = 42',
+    '    inner = self.helper',
+    '    return orig()',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['orig', 'result', 'other', 'inner']))
+  const byName = new Map(origins.map(o => [o.name, o]))
+  assert.equal(byName.get('orig')?.ref, true, '纯成员引用带 ref')
+  assert.equal(byName.get('orig')?.producer, 'Base.run')
+  assert.equal(byName.get('result')?.ref, undefined, '调用结果不带 ref')
+  assert.equal(byName.get('result')?.producer, 'Base.run')
+  assert.equal(byName.get('other'), undefined, '字面量绑定不产生来源')
+  assert.equal(byName.get('inner')?.producer, 'self.helper', 'self 根引用仍记来源')
+  assert.equal(byName.get('inner')?.ref, undefined, 'self 根引用不是纯引用（实例属性语义不同）')
+})
+
+test('buildCallEdges：纯类方法引用的 bare 调用归因到该方法（v78）', () => {
+  // `orig_init = Base.__init__` 后 orig_init(...) 直接调用 Base.__init__：
+  // 建真边到该方法符号，同名仓库候选（巧合的自由函数）不掺入
+  const files = [
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [
+        { name: 'patch', kind: 'function', line: 1, endLine: 4 },
+        { name: 'Base', kind: 'class', line: 6, endLine: 9 },
+        { name: '__init__', kind: 'method', parent: 'Base', line: 7, endLine: 8 },
+      ],
+      receiverOrigins: [{ name: 'orig_init', producer: 'Base.__init__', line: 2, owner: 'patch', ref: true }],
+      callSites: [{ name: 'orig_init', line: 3, owner: 'patch', ownerParent: '', receiver: '' }],
+    },
+    { path: 'b.py', lang: 'python', symbols: [{ name: 'orig_init', kind: 'function', line: 1, endLine: 2 }] },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [{ from: 'a.py', fromSymbol: 'patch', line: 3, to: 'a.py', toSymbol: '__init__' }],
+    '归因到 Base.__init__ 而非同名的自由函数')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：模块函数引用与裸标识符引用的归因（v78）', () => {
+  // `real = cbd._h2_structure_drift`（cbd 经导入绑定唯一解析到仓库模块）
+  // 与 `cb = handler`（裸标识符引用仓库函数）两种形态
+  const files = [
+    { path: 'impl.py', lang: 'python', symbols: [
+      { name: '_h2', kind: 'function', line: 1, endLine: 2, exported: true },
+      { name: 'handler', kind: 'function', line: 4, endLine: 5, exported: true },
+    ], callSites: [] },
+    {
+      path: 'app.py',
+      lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 6 }],
+      receiverOrigins: [
+        { name: 'real', producer: 'mod._h2', line: 2, owner: 'run', ref: true },
+        { name: 'cb', producer: 'handler', line: 3, owner: 'run', ref: true },
+      ],
+      callSites: [
+        { name: 'real', line: 4, owner: 'run', ownerParent: '', receiver: '' },
+        { name: 'cb', line: 5, owner: 'run', ownerParent: '', receiver: '' },
+      ],
+    },
+  ]
+  const edges = [
+    { from: 'app.py', to: 'impl.py', kind: 'import', symbols: ['_h2', 'handler'] },
+    // 导入绑定按本地名登记（mod 为模块绑定）
+    { from: 'app.py', to: 'impl.py', kind: 'mod', symbols: ['mod'] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls.map(c => [c.toSymbol, c.to]), [
+    ['_h2', 'impl.py'],
+    ['handler', 'impl.py'],
+  ])
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：调用结果引用不归因、引用证据替换同名巧合（v78）', () => {
+  // `result = Base.run()` 的 result(...) 调的是返回值，不带 ref 标记，
+  // 不归因到 Base.run；`real = mod.target` 找到目标时替换同名仓库候选
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'target', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'a.py', lang: 'python',
+      symbols: [
+        { name: 'run', kind: 'function', line: 1, endLine: 10 },
+        { name: 'Base', kind: 'class', line: 12, endLine: 17 },
+        { name: 'produce', kind: 'method', parent: 'Base', line: 13, endLine: 14 },
+      ],
+      receiverOrigins: [
+        { name: 'result', producer: 'Base.run', line: 2, owner: 'run' },
+        { name: 'real', producer: 'mod.target', line: 4, owner: 'run', ref: true },
+      ],
+      callSites: [
+        { name: 'result', line: 3, owner: 'run', ownerParent: '', receiver: '' },
+        { name: 'real', line: 5, owner: 'run', ownerParent: '', receiver: '' },
+      ],
+    },
+    { path: 'b.py', lang: 'python', symbols: [{ name: 'real', kind: 'function', line: 1, endLine: 2 }] },
+  ]
+  const edges = [
+    { from: 'a.py', to: 'impl.py', kind: 'import', symbols: ['target'] },
+    { from: 'a.py', to: 'impl.py', kind: 'mod', symbols: ['mod'] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  // result 无 ref 标记：不按引用来源归因，也没有同名定义 → 未解析
+  assert.ok(!calls.some(c => c.toSymbol === 'run'), '调用结果不归因到被调用方法')
+  assert.equal(unresolved, 1, '调用结果保持原口径（无候选即未解析）')
+  // real 的引用目标替换同名巧合：归因到 impl.target 而非 b.py:real
+  assert.ok(calls.some(c => c.toSymbol === 'target' && c.to === 'impl.py'), '引用证据优先于同名巧合')
+  assert.ok(!calls.some(c => c.to === 'b.py'), '同名巧合候选被替换')
+})
+
+test('buildCallEdges：分支绑定的纯引用目标不同时判歧义（v78）', () => {
+  // if/else 两个分支各绑定 A.m / B.m：任一条都可能被执行，且两条都
+  // 解析到仓库方法 → 歧义（不能只取第一条生产者建假边）
+  const files = [
+    {
+      path: 'a.py', lang: 'python',
+      symbols: [
+        { name: 'patch', kind: 'function', line: 1, endLine: 10 },
+        { name: 'A', kind: 'class', line: 12, endLine: 15 },
+        { name: 'm', kind: 'method', parent: 'A', line: 13, endLine: 14 },
+        { name: 'B', kind: 'class', line: 17, endLine: 20 },
+        { name: 'm', kind: 'method', parent: 'B', line: 18, endLine: 19 },
+      ],
+      receiverOrigins: [
+        { name: 'orig', producer: 'A.m', producers: ['A.m', 'B.m'], line: 2, owner: 'patch', ref: true },
+      ],
+      callSites: [{ name: 'orig', line: 5, owner: 'patch', ownerParent: '', receiver: '' }],
+    },
+  ]
+  const { calls, ambiguous, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '多分支不同目标不建边')
+  assert.equal(ambiguous, 1)
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：裸标识符引用只在作用域可见时归因（v78）', () => {
+  // `cb = handler` 的 handler 若只是形参/局部变量，跨文件同名函数不可见：
+  // 无本文件定义、无导入绑定时不猜（宁未解析，不建假边）
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'handler', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'app.py', lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 6 }],
+      receiverOrigins: [{ name: 'cb', producer: 'handler', line: 2, owner: 'run', ref: true }],
+      callSites: [{ name: 'cb', line: 3, owner: 'run', ownerParent: '', receiver: '' }],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '不可见的同名定义不建边')
+  assert.equal(unresolved, 1)
+})

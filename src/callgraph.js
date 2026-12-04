@@ -965,6 +965,26 @@ function producerOf(rhs, lang) {
 }
 
 /**
+ * 判定右侧表达式是否为**纯引用**（标识符或成员链，无调用括号、无 `new`、
+ * 非字面量）——`orig = Class.method` 的 orig(...) 直接调用该方法，与
+ * `orig = Class.method()`（调用结果，orig 调的是返回值）语义不同。
+ * Python 的 self./cls. 根不算（实例属性引用），JS 的 this. 同理排除。
+ * @param {string} rhs - 右侧表达式。
+ * @param {string} lang - 语言 id。
+ * @returns {boolean} 纯引用为 true。
+ */
+function isPureReferenceRhs(rhs, lang) {
+  const value = typeof rhs === 'string' ? rhs.replace(/^await\s+/, '').trim() : ''
+  if (!value || value.includes('(') || value.startsWith('new ')) return false
+  if (lang === 'python') {
+    if (/^(?:self|cls)\./.test(value)) return false
+    return /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(value)
+  }
+  if (/^this\./.test(value)) return false
+  return /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(value)
+}
+
+/**
  * 找到包含指定行的最内层作用域符号（函数/方法/类）。
  * @param {object[]} scopes - 作用域符号（kind ∈ SCOPE_KINDS）。
  * @param {number} line - 1-based 行号。
@@ -1029,6 +1049,8 @@ function collectScopeBindings(lines, scopes, lang, wanted) {
         byScope.set(key, record)
       }
       record.producers.push(producerOf(binding.rhs, lang))
+      // 记录右侧是否全部为纯引用（多绑定的合取）
+      record.refRhs = (record.refRhs ?? true) && isPureReferenceRhs(binding.rhs, lang)
     }
   }
   return { byScope, bindingCount }
@@ -1055,6 +1077,9 @@ function pushOriginEntry(origins, record, owner) {
   const producers = [...new Set(record.producers)]
   const entry = { name: record.name, producer: producers[0], line: record.line, owner }
   if (producers.length > 1) entry.producers = producers
+  // 全部右侧均为纯引用（`orig = Class.method`）时标记：bare 调用 orig(...)
+  // 可据此归因到被引用的方法/函数本体
+  if (record.refRhs && producers.length > 0) entry.ref = true
   origins.push(entry)
 }
 
@@ -1372,8 +1397,9 @@ function receiversFromSites(sites) {
  * @param {string} [lang] - 语言 id；python 时额外排除关键字伪调用点。
  * @returns {{sites: Array<{name:string, line:number, owner:string|null,
  *   ownerParent:string, receiver:string, receiverType?:string}>,
- *   receiverOrigins: Array<{name:string, producer:string, line:number, owner:string}>}}
- *   有界调用点与接收者赋值来源。
+ *   receiverOrigins: Array<{name:string, producer:string, line:number, owner:string,
+ *   producers?:string[], ref?:boolean}>}}
+ *   有界调用点与接收者赋值来源（ref 标记"全部绑定都是纯引用"）。
  */
 export function extractCalls(text, symbols, lang = '') {
   if (typeof text !== 'string' || text.length === 0) return { sites: [], receiverOrigins: [] }
@@ -2058,7 +2084,11 @@ function buildReceiverOriginsTable(entries) {
         ? origin.producers.filter(item => typeof item === 'string' && item)
         : [origin.producer]
       if (producers.length === 0) continue
-      map.set(`${owner}\u0000${origin.name}`, { name: origin.name, producer: origin.producer, producers })
+      map.set(`${owner}\u0000${origin.name}`, {
+        name: origin.name, producer: origin.producer, producers,
+        // 纯引用标记（`orig = Class.method`）随记录透传，供引用归因使用
+        ...(origin.ref === true ? { ref: true } : {}),
+      })
     }
     if (map.size > 0) receiverOrigins.set(file.path, map)
   }
@@ -2138,6 +2168,124 @@ function widenCandidatesByBinding(candidates, binding, site, definitions) {
     if (original === site.name) continue
     candidates.push(...(definitions.get(original) ?? []))
   }
+}
+
+/**
+ * 类方法引用候选：`Class.method` 的链根是仓库类时，取该类**声明文件**中的
+ * 同名方法（同名类在多个文件各自声明时全部保留，交由上层判歧义）。
+ * @param {string} root - 链根类名。
+ * @param {string} member - 方法名。
+ * @param {object} ctx - 解析上下文（classPaths/definitions）。
+ * @returns {Array<{path:string, name:string, parent?:string}>} 方法候选。
+ */
+function classMethodCandidates(root, member, ctx) {
+  const classFiles = ctx.classPaths?.get(root)
+  if (!classFiles || classFiles.size === 0) return []
+  return (ctx.definitions.get(member) ?? []).filter(candidate =>
+    candidate.parent === root && classFiles.has(candidate.path))
+}
+
+/**
+ * 模块成员引用候选：`mod.fn` 的链根经导入绑定唯一解析到仓库文件时，取该
+ * 文件的模块级同名定义（成员名不受 `import x as mod` 别名影响）。
+ * @param {string} root - 链根（模块的本地绑定名）。
+ * @param {string} member - 被引用的成员名。
+ * @param {object} ctx - 解析上下文（fileBindings/definitions）。
+ * @returns {Array<{path:string, name:string}>} 模块级函数候选。
+ */
+function moduleMemberCandidates(root, member, ctx) {
+  const binding = ctx.fileBindings?.get(root)
+  if (!binding || binding.paths.size !== 1) return []
+  const target = [...binding.paths][0]
+  return (ctx.definitions.get(member) ?? []).filter(candidate =>
+    candidate.path === target && !candidate.parent)
+}
+
+/**
+ * 裸标识符引用候选：本文件定义优先，其次导入绑定（按原名）指向的定义文件。
+ * 两者都无命中时不猜——同名的跨文件定义可能只是作用域外的巧合（形参/局部
+ * 变量与仓库函数重名），宁可保持原口径。
+ * @param {string} name - 被引用的标识符。
+ * @param {{path:string}} file - 引用所在文件。
+ * @param {object} ctx - 解析上下文（definitions/fileBindings）。
+ * @returns {Array<{path:string, name:string, parent?:string}>} 符号候选。
+ */
+function bareReferenceCandidates(name, file, ctx) {
+  const local = (ctx.definitions.get(name) ?? []).filter(candidate => candidate.path === file.path)
+  if (local.length > 0) return local
+  const binding = ctx.fileBindings?.get(name)
+  if (!binding || binding.paths.size === 0) return []
+  const names = binding.names && binding.names.size > 0 ? [...binding.names] : [name]
+  const found = []
+  for (const original of names) {
+    for (const candidate of ctx.definitions.get(original) ?? []) {
+      if (binding.paths.has(candidate.path)) found.push(candidate)
+    }
+  }
+  return found
+}
+
+/**
+ * 单个纯引用生产者 → 被引用的仓库符号候选。只处理裸标识符与两段链
+ * （`Class.method` / `mod.fn`）：更长的链没有逐段证据，按末段猜会在
+ * 同名文件里建假边。
+ * @param {string} producer - 纯引用生产者链。
+ * @param {{path:string}} file - 引用所在文件。
+ * @param {object} ctx - 解析上下文（classPaths/fileBindings/definitions）。
+ * @returns {Array<{path:string, name:string, parent?:string}>} 候选（空=解析不到）。
+ */
+function referenceTargetCandidates(producer, file, ctx) {
+  const parsed = parseProducerChain(producer)
+  if (!parsed || parsed.ctor) return []
+  const segments = parsed.chain.split('.')
+  if (segments.length === 1) return bareReferenceCandidates(segments[0], file, ctx)
+  if (segments.length > 2) return []
+  const methods = classMethodCandidates(parsed.root, segments[1], ctx)
+  return methods.length > 0 ? methods : moduleMemberCandidates(parsed.root, segments[1], ctx)
+}
+
+/**
+ * bare 调用的**纯引用来源**归因：`orig = Class.method`（无调用括号的
+ * 纯引用）后 `orig(...)` 直接调用该方法/函数本体——
+ * ① 链根是仓库类（`LLMAnalyzerBase.__init__` → 该类声明文件里的
+ * __init__ 方法）；② 链根经唯一导入绑定解析到仓库模块
+ * （`cli_app._doctor_run_probe_matrix` → 该文件的模块级函数）；③ 裸标识符
+ * 引用（`cb = handler` → 本文件定义或导入绑定指向的符号）。
+ * `orig = Class.method()`（调用结果）不带 ref 标记，仍走原口径（orig 调的
+ * 是返回值，语义不同）。多绑定时**每条**生产者都必须解析出目标，全部目标
+ * 的并集替换候选池——同名仓库候选是变量名巧合，引用来源的证据更强；
+ * 解析不全则放弃归因，不拿半条证据猜。
+ * @param {Array<{path:string, parent?:string, name:string}>} candidates
+ *   候选数组（引用传递：找到引用目标时整体替换）。
+ * @param {{name:string, receiver?:string, owner?:string, ownerParent?:string}} site
+ *   调用点（bare 调用才参与）。
+ * @param {{path:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（receiverOrigins/classPaths/fileBindings/definitions）。
+ * @returns {void}
+ */
+function applyReferenceOriginCandidates(candidates, site, file, ctx) {
+  if (site.receiver) return
+  const fileOrigins = ctx.receiverOrigins?.get(file.path)
+  if (!fileOrigins) return
+  // 按调用名 + 所属作用域查来源（与 bareCallOriginIsExternal 同口径）
+  const owner = typeof site.owner === 'string' ? site.owner : ''
+  const parent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
+  const origin = lookupOrigin(fileOrigins, site.name, owner, parent)
+  if (!origin?.ref || typeof origin.producer !== 'string') return
+  const producers = Array.isArray(origin.producers) && origin.producers.length > 0
+    ? origin.producers : [origin.producer]
+  const found = []
+  for (const producer of producers) {
+    const targets = referenceTargetCandidates(producer, file, ctx)
+    // 任一绑定解析不到：引用证据链不完整，保持同名候选原口径
+    if (targets.length === 0) return
+    found.push(...targets)
+  }
+  const unique = [...new Map(found.map(item =>
+    [`${item.path}\u0000${item.parent ?? ''}\u0000${item.name}`, item])).values()]
+  if (unique.length === 0) return
+  candidates.length = 0
+  candidates.push(...unique)
 }
 
 /**
@@ -2340,6 +2488,8 @@ function resolveCallSite(site, file, ctx) {
     : (receiverBinding && receiverBinding.paths.size === 1
       ? { paths: /** @type {Set<string>} */ (receiverBinding.paths) } : null)
   widenCandidatesByBinding(candidates, binding, site, ctx.definitions)
+  // bare 调用的纯引用来源归因（`orig = Class.method` 后的 orig(...)）
+  applyReferenceOriginCandidates(candidates, site, file, ctx)
   const local = candidates.filter(candidate => candidate.path === file.path)
   // 本地定义优先；但 super.method() 必须跳过本类的同名定义，
   // 从父类链解析，因此该情形直接用全局候选交给 narrowByParent

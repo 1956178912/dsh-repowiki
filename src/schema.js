@@ -76,7 +76,13 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      定），bare Python specifier 按模块链（仓库 .py 路径的全部点链后
  *      缀）保守判定——整链命中才不判外部（sys.path 式单段导入命中仓库
  *      文件），`str.format` 入内置方法表；同为导入/归因口径、索引字
- *      段不变、重建索引后生效。 */
+ *      段不变、重建索引后生效。解析器 v78 起 files[].receiverOrigins 的
+ *      记录新增可选 ref 标记（全部绑定右侧都是无调用括号的纯引用——
+ *      `orig = Class.method`、`cb = handler`；`Class.method()` 的调用
+ *      结果与 self/this 根引用不带标记），bare 调用据此归因到被引用的
+ *      方法/模块级函数本体（类方法限定该类的声明文件、模块成员限定
+ *      唯一导入绑定文件；多绑定须全部解析且目标并集唯一）；读取侧缺该
+ *      字段按原口径运行，重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -216,7 +222,7 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       `run(` 成为模块级假调用点（别处唯一同名定义时出假跨文件
  *       边）；登记后与 TS/Kotlin/Scala/PHP 的 interface 方法对齐，
  *       无方法体的签名 endLine 止于本行。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 77
+export const INDEX_PARSER_VERSION = 78
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

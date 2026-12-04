@@ -5,6 +5,51 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.404.0] - 2026-12-04
+
+### Added
+
+- **Call-graph recall: bare calls through pure reference bindings attribute to
+  the referenced callee (parser v78)**: `orig_init = LLMAnalyzerBase.__init__`
+  followed by `orig_init(...)`, or `strip = static_runner._strip_markdown_structure`
+  followed by `strip(...)`, calls the referenced function/method itself — yet
+  the call site was only matched by its variable name, so it stayed unresolved
+  (or, worse, was claimed by an unrelated same-named function, or counted as a
+  Python builtin because the *variable* was named `strip`). `receiverOrigins`
+  now records an optional `ref` flag when every binding of the name is a pure
+  reference — no call parentheses, no `new`, not a `self.`/`this.` root. Bare
+  calls then resolve against the reference target instead of the variable name:
+  ① a repository class root (`Class.method`) limits candidates to that method
+  **in the class's declaring files**; ② a module root with a unique import
+  binding (`mod.fn`) limits to module-level definitions in the bound file;
+  ③ a bare identifier (`cb = handler`) uses same-file definitions first, then
+  import bindings by original export name — a bare name that is only a
+  parameter/local has no visible same-named definition and stays unresolved
+  rather than guessing across files. Call results (`x = Class.method()`) carry
+  no flag: `x(...)` invokes the *return value*, which is different semantics.
+  Multi-branch bindings require **every** producer to resolve and the union of
+  targets to be the only pool (two different targets ⇒ ambiguous), so a partial
+  evidence chain never produces an edge. Quantified (diag:calls, v77 → v78):
+  AITester 30,243/453/3,854/58,189 → **30,268**/**428**/3,854/58,189 and
+  skillspector 4,929/142/483/8,272 → **4,954**/**137**/**470**/**8,265** —
+  net **+50 true edges, −30 unresolved, −13 ambiguous**; normalized per-edge
+  A/B diff: AITester +26/−1, skillspector +25/−0. The single dropped edge was a
+  same-name coincidence (`real = cbd._h2_structure_drift` in
+  `test_bilingual_skeleton_es.py` previously pointed at an unrelated `real`
+  function in another test file); every sampled new edge is a genuine
+  `alias = target` reference (doctor probe matrix, first-valid-model-name,
+  `_h2_structure_drift`, `LLMAnalyzerBase.__init__`/`parse_response`/
+  `build_prompt`, `node`, `strip`, …). Index change: optional
+  `files[].receiverOrigins[].ref` (schema v10 unchanged); parser v78, rebuild
+  required for effect.
+- `test/callgraph.test.js` (+6, v78): `ref` flag only for pure references
+  (call results, literals and `self.` roots excluded); class-method reference
+  attribution replacing a same-named free function; module-function and bare
+  identifier reference attribution; call-result bindings staying on the
+  original (name-based) path; multi-branch producers with different targets
+  yielding ambiguity instead of an edge; invisible cross-file same-name
+  identifiers not guessed.
+
 ## [0.403.0] - 2026-12-04
 
 ### Fixed
