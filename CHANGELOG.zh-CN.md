@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.399.0] - 2026-12-04
+
+- **调用图覆盖：单文件 500 调用点上限静默截断大文件调用图；提至 4000 并
+  增加诚实披露（解析器 v73）**：调查 client.js 的 useState 类 hook 调用
+  为何从不出现在任何统计时发现——client.js 在 5,425 行的第 2,009 行就触
+  及单文件上限，后三分之二的调用被无声丢弃。问题系统性存在：本仓库 229
+  个文件中 13 个命中上限（含 src/symbols.js、src/indexer.js、src/deps.js
+  三个核心源文件），AITester 16/1000（实验脚本），skillspector 2/181。
+  修复：`MAX_CALL_SITES_PER_FILE` 500→4000（三语料最大单文件远不及此），
+  `extractCalls` 命中上限时返回 `callSitesTruncated`，索引记可选
+  `files[].callSitesTruncated` 并由 `stats.callSitesTruncatedFiles` 汇总，
+  status 的 `Call graph:` 行与面板概览统计独立于全库边预算披露
+ （`(N file(s) call-site capped)`）。量化：可见调用点自仓库 24,843→32,775
+ （+7,932）、AITester 88,666→92,739、skillspector 13,412→13,826；归因
+  调用边自仓库 5,879→**7,626（+1,747，按目标聚合的 A/B 边 diff 验证零
+  丢失）**、skillspector 4,594→4,845（+251）；AITester 仍受 20,000 全库
+  边上限约束。新增的 unresolved/ambiguous 是此前不可见站点的诚实披露
+ （自仓库 unresolved 238→910，其中 client.js 占 633：`h` 别名 273、
+  React 解构 hook 84、已记录的 act 再导出 64 等）——这两个外部绑定缺口
+  已量化为下一轮诊断目标。
+- 新增 5 个上限披露测试 + status 行渲染测试（内联索引构造截断场景）。
+
 ## [0.398.0] - 2026-12-04
 
 - **调用图准确性：字面量 receiver 的方法调用不再建假边（解析器 v72）**：

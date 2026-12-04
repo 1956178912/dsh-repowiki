@@ -3653,6 +3653,7 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
       callSites: cached.callSites,
       classInheritance: cached.classInheritance,
       receiverOrigins: cached.receiverOrigins,
+      ...(cached.callSitesTruncated ? { callSitesTruncated: true } : {}),
     }
     kind = 'reused'
   } else {
@@ -3733,6 +3734,7 @@ function extractFileParts(text, lang) {
     callSites: extracted.sites,
     receiverOrigins: extracted.receiverOrigins,
     classInheritance: extractClassInheritance(text, lang),
+    ...(extracted.callSitesTruncated ? { callSitesTruncated: true } : {}),
   }
 }
 
@@ -3759,6 +3761,7 @@ function indexFileEntry(rel, lang, text, digest, parts) {
     symbols: parts.symbols,
     imports: parts.imports,
     callSites: parts.callSites,
+    ...(parts.callSitesTruncated ? { callSitesTruncated: true } : {}),
     classInheritance: parts.classInheritance,
     receiverOrigins: parts.receiverOrigins,
   }
@@ -4163,6 +4166,9 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
       // 因歧义/未找到而未建边的调用点（诚实披露，不假装全覆盖）
       calls: calls.length,
       callsTruncated,
+      // 命中单文件调用点上限的文件数（files[].callSitesTruncated 的汇总；
+      // 这些文件尾部调用点未提取，与全库边截断分开披露）
+      callSitesTruncatedFiles: files.reduce((n, f) => n + (f.callSitesTruncated ? 1 : 0), 0),
       callsAmbiguous,
       callsUnresolved,
       // 已知外部 API 调用：正确不建边，与真正的召回缺口分开披露

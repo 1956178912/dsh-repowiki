@@ -47,8 +47,15 @@ import { buildExternalImports } from './import-provenance.js'
 import { buildReexportMaps, exportedNamesByFile, resolveReexportOrigins } from './reexports.js'
 import { shellScan } from './symbols.js'
 
-/** 单文件最多记录的调用点（超限截断，防止异常文件膨胀索引）。 */
-export const MAX_CALL_SITES_PER_FILE = 500
+/**
+ * 单文件最多记录的调用点（超限截断，extractCalls 返回 callSitesTruncated
+ * 标记、索引记 files[].callSitesTruncated 披露）。500 会静默吞掉真实大
+ * 文件的调用图（本仓库 src/symbols.js 8750 行、AITester 3477 行的实验
+ * 脚本都在 500 处被截），4000 覆盖已观察的全部真实仓库文件（三语料最
+ * 大单文件站点数远低于此）；词法扫描成本与站点数线性，全库另有
+ * MAX_CALL_EDGES_TOTAL 兜底层。
+ */
+export const MAX_CALL_SITES_PER_FILE = 4000
 
 /** 全库最多保留的调用边（超限截断，stats.callsTruncated 报告）。 */
 export const MAX_CALL_EDGES_TOTAL = 20000
@@ -1340,7 +1347,9 @@ export function extractCalls(text, symbols, lang = '') {
   const sites = collectCallSites(masked, keywords, callableSymbols(symbols), receiverTypes)
   const { receivers, receiversByOwner } = receiversFromSites(sites)
   const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receivers, receiversByOwner)
-  return { sites, receiverOrigins }
+  // 单文件截断披露：达到上限时停止收集（collectCallSites 的循环条件与
+  // matchSitesForLine 的上限判断都以此为界），索引据此标记该文件
+  return { sites, receiverOrigins, ...(sites.length >= MAX_CALL_SITES_PER_FILE ? { callSitesTruncated: true } : {}) }
 }
 
 /**

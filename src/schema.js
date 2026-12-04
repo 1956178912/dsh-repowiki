@@ -51,7 +51,11 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      `'a'.repeat(`、`/re/.test(`、`40..toFixed(`——此类调用永远不是仓库
  *      符号绑定，内置实例方法或通用原型方法表命中计 external、表外名称计
  *      unresolved）。读取侧兼容 v2–v9（旧 callSites 无这些字段，按既有
- *      语义运行）。 */
+ *      语义运行）。解析器 v73 起单文件调用点上限由 500 提到 4000（500 会
+ *      静默截掉真实大文件大部的调用图），并新增可选 files[].
+ *      callSitesTruncated 与 stats.callSitesTruncatedFiles 披露命中上限
+ *      的文件（这些文件尾部调用点未提取）；读取侧兼容旧索引（缺字段视为
+ *      未知/0）。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -191,7 +195,7 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       `run(` 成为模块级假调用点（别处唯一同名定义时出假跨文件
  *       边）；登记后与 TS/Kotlin/Scala/PHP 的 interface 方法对齐，
  *       无方法体的签名 endLine 止于本行。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 72
+export const INDEX_PARSER_VERSION = 73
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

@@ -5,6 +5,46 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.399.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph coverage: the per-file 500 call-site cap silently truncated the
+  largest files' call graphs; raised to 4,000 with honest disclosure
+  (parser v73)**: found while diagnosing why `useState`-style hook calls in
+  `client.js` never appeared anywhere — `client.js` reaches the per-file cap
+  at line 2,009 of 5,425, so two thirds of the file's calls were dropped
+  without a trace. The problem is systemic: 13 of this repository's 229 files
+  hit the cap (including `src/symbols.js`, `src/indexer.js`, `src/deps.js` —
+  the plugin's own core), 16 of AITester's 1,000 files (the big experiment
+  scripts) and 2 of skillspector's 181. Fix in `src/callgraph.js`:
+  `MAX_CALL_SITES_PER_FILE` 500 → 4,000 (no corpus file comes close: the
+  largest single file needs far fewer), `extractCalls` returns
+  `callSitesTruncated` when the cap is reached, the indexer records the
+  additive `files[].callSitesTruncated` and rolls it into
+  `stats.callSitesTruncatedFiles`, and `repowiki-status` plus the Repo Wiki
+  overview stat disclose it (`Call graph: … (N file(s) call-site capped)`)
+  separately from the global edge budget. Quantified on the three corpora:
+  visible call sites 24,843 → 32,775 (self, +7,932), 88,666 → 92,739
+  (AITester) and 13,412 → 13,826 (skillspector); attributed call edges
+  self-repo 5,879 → **7,626 (+1,747, zero edges lost — verified by an
+  A/B edge diff aggregated per target)** and skillspector 4,594 → 4,845
+  (+251); AITester keeps its 20,000-edge global cap. The newly reported
+  unresolved/ambiguous increases are previously invisible sites now honestly
+  disclosed (self-repo unresolved 238 → 910, dominated by client.js: 273 `h`
+  — `const h = React.createElement` module-level external aliases, 84 React
+  hooks destructured from the external `React` module, plus the documented
+  `act` re-export debt). Those two external-binding gaps are the quantified
+  next diagnostics targets.
+
+### Added
+
+- `test/callsites-cap.test.js` (5 tests): the 4,000 constant, truncation flag
+  on overflow with bounded excess, absence of the flag below the cap,
+  `receiverOrigins` co-existence, and the Python path. `test/status.test.js`
+  gains an inline-index test asserting the `Call graph:` line renders the
+  per-file cap count.
+
 ## [0.398.0] - 2026-12-04
 
 ### Fixed
