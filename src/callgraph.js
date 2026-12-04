@@ -338,15 +338,67 @@ const HASH_COMMENT_LANGS = new Set([
   'powershell', 'hcl', 'perl', 'tcl',
 ])
 
-/** 遮蔽状态机的共享状态（模式块注释深度/三引号字符）。 */
+/** 支持正则字面量（`/…/`）的语言；其余语言的 `/` 一律按除法处理。 */
+const REGEX_LITERAL_LANGS = new Set(['javascript', 'typescript', 'jsx', 'tsx', 'mjs', 'cjs'])
+
+/**
+ * 判定 `/` 是否开启正则字面量而非除法：前一个有效字符处于表达式
+ * 起点位置（行首，或 `= ( [ { , ; ! & | ? < > + - * % ^ ~ :` 之一，
+ * 或 `return` 等关键字尾部）。除号的两端 always 是操作数（标识符/
+ * 字面量/`)`/`]`），不会命中这些位置。保守只认最常见的正则位置；
+ * 误判的最坏后果是多遮一段到下一个 `/`，把除法两侧当代码漏掉，
+ * 远好过把正则里的 `\b(?:` 当成 `b()` 调用点。
+ * @param {string} line - 当前行已输出的遮蔽串（判其末尾形态）。
+ * @returns {boolean} 判为正则字面量起点为 true。
+ */
+function isRegexLiteralStart(line) {
+  const trimmed = line.trim()
+  if (trimmed === '') return true
+  const last = trimmed[trimmed.length - 1]
+  if (/[=([{,;!&|?<>+\-*%^~:]/.test(last)) return true
+  return /\breturn\s*$/.test(trimmed)
+}
+
+/**
+ * 遮蔽状态机的共享状态（模式块注释深度/三引号字符/正则字符类）。 */
 class MaskState {
   /** @param {string} mode - 初始模式（code）。 */
   constructor(mode) {
-    /** code | line | block | single | double | backtick | triple */
+    /** code | line | block | single | double | backtick | triple | regex */
     this.mode = mode
     this.blockDepth = 0
     this.tripleQuote = ''
+    /** 正则字面量内是否处于字符类 `[...]`（字符类内的 `/` 不闭合正则） */
+    this.regexClass = false
   }
+}
+
+/**
+ * 正则字面量内字符遮蔽：消费到配对的 `/`（字符类内的 `/` 不闭合），
+ * 转义序列连遮两字符。遮蔽正则体避免 `\b(?:` 被调用点提取当作
+ * `b()` 调用（本仓库 symbols.js 自身即有 12+ 处此类噪声）。
+ * @param {string} ch - 当前字符。
+ * @param {string} next - 下一字符。
+ * @param {string} line - 当前行（遮蔽侧）。
+ * @param {MaskState} st - 状态（写入侧）。
+ * @returns {{line:string, skip:number}} 新行与额外消耗的字符数。
+ */
+function maskRegexChar(ch, next, line, st) {
+  if (ch === '\\') return { line: line + '  ', skip: 1 }
+  if (st.regexClass) {
+    if (ch === ']') st.regexClass = false
+    return { line: line + ' ', skip: 0 }
+  }
+  if (ch === '[') {
+    st.regexClass = true
+    return { line: line + ' ', skip: 0 }
+  }
+  if (ch === '/') {
+    st.mode = 'code'
+    st.regexClass = false
+    return { line: line + ' ', skip: 0 }
+  }
+  return { line: line + ' ', skip: 0 }
 }
 
 /**
@@ -458,15 +510,35 @@ function maskCodeChar(ch, next, line, st, lang, text, i) {
     st.mode = 'line'
     return { line: line + ' ', skip: 0 }
   }
-  if ((ch === '"' || ch === '\'') && next === ch && text[i + 2] === ch) {
+  const triple = tripleQuoteStart(ch, next, text, i)
+  if (triple) {
     st.mode = 'triple'
-    st.tripleQuote = ch
+    st.tripleQuote = triple
     return { line: line + '   ', skip: 2 }
   }
   if (ch === '\'' || ch === '"' || ch === '`') {
     st.mode = ch === '\'' ? 'single' : ch === '"' ? 'double' : 'backtick'
     return { line: line + ' ', skip: 0 }
   }
+  // 正则字面量：`/` 前处于表达式起点（且不是 // 或 /* 注释）
+  if (ch === '/' && REGEX_LITERAL_LANGS.has(lang) && isRegexLiteralStart(line)) {
+    st.mode = 'regex'
+    st.regexClass = false
+    return { line: line + ' ', skip: 0 }
+  }
+  return null
+}
+
+/**
+ * 判定三引号字符串起点（Python `"""`/`'''`）：连续三个相同引号。
+ * @param {string} ch - 当前字符。
+ * @param {string} next - 下一字符。
+ * @param {string} text - 源码全文。
+ * @param {number} i - 当前下标。
+ * @returns {string|null} 引号字符；非三引号起点返回 null。
+ */
+function tripleQuoteStart(ch, next, text, i) {
+  if ((ch === '"' || ch === '\'') && next === ch && text[i + 2] === ch) return ch
   return null
 }
 
@@ -481,11 +553,17 @@ function maskCodeChar(ch, next, line, st, lang, text, i) {
  * `pool.acquire()` 当成真实调用点，既虚增调用数，也会在示例名与仓库符号
  * 同名时造出假边。三引号字符串从开头直到配对的三个引号都按内容遮掉。
  * 模式分发（v0.342）拆为 maskBlockChar / maskTripleChar /
- * maskQuotedChar / maskCodeChar，状态经 MaskState 传递。
+ * maskQuotedChar / maskRegexChar / maskCodeChar，状态经 MaskState 传递。
+ * 正则字面量（v68 起）在 JS/TS 按表达式起点位置识别，遮蔽正则体。
  * @param {string} text - 源码全文。
  * @param {string} [lang] - 语言 id（用于注释语义分流；shell 不走本函数）。
  * @returns {string[]} 与源码行等长的遮蔽后行数组（遮蔽字符替换为空格）。
  */
+/** 行尾重置的模式：单行注释、普通引号与未闭合正则在行尾结束；块注释、模板字符串与三引号可跨行 */
+const LINE_TERMINATING_MASK_MODES = new Set(['line', 'single', 'double', 'regex'])
+/** 引号承载的模式（分发共用同一个遮蔽函数） */
+const QUOTED_MASK_MODES = new Set(['single', 'double', 'backtick'])
+
 function maskSources(text, lang = '') {
   const lines = []
   let line = ''
@@ -497,8 +575,10 @@ function maskSources(text, lang = '') {
     if (ch === '\n') {
       lines.push(line)
       line = ''
-      // 单行注释与普通引号在行尾结束；块注释、模板字符串与三引号可跨行
-      if (st.mode === 'line' || st.mode === 'single' || st.mode === 'double') st.mode = 'code'
+      if (LINE_TERMINATING_MASK_MODES.has(st.mode)) {
+        if (st.mode === 'regex') st.regexClass = false
+        st.mode = 'code'
+      }
       continue
     }
     if (st.mode === 'line') { line += ' '; continue }
@@ -514,7 +594,13 @@ function maskSources(text, lang = '') {
       i += r.skip
       continue
     }
-    if (st.mode === 'single' || st.mode === 'double' || st.mode === 'backtick') {
+    if (st.mode === 'regex') {
+      const r = maskRegexChar(ch, next, line, st)
+      line = r.line
+      i += r.skip
+      continue
+    }
+    if (QUOTED_MASK_MODES.has(st.mode)) {
       const r = maskQuotedChar(ch, next, line, st)
       line = r.line
       i += r.skip

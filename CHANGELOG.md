@@ -5,6 +5,41 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.394.0] - 2026-12-04
+
+### Changed
+
+- **Call-graph accuracy: regex literals no longer produce phantom call
+  sites (parser v68)**: surfaced by `npm run diagnose:calls` on this
+  repository itself — the top unresolved name was `b(20)` with no real
+  `b()` code anywhere. Root cause: `maskSources` masked comments and
+  strings but not regex literals, so `/\b(?:enum)\b/.test(...)` had its
+  `b(` matched as a call site. Fix in `src/callgraph.js`:
+  `isRegexLiteralStart` treats a `/` as a regex opening when the
+  previous significant character sits at an expression start (line
+  start, `=([{,;!&|?<>+\-*%^~:`, or a trailing `return`); division
+  never qualifies because both operands are identifiers/literals/`)`/`]`.
+  `maskRegexChar` consumes to the matching `/` with character-class
+  and `\/` escape handling, and `regexClass` state rides on `MaskState`.
+  Only javascript/typescript/jsx/tsx/mjs/cjs activate the detection;
+  other languages keep `/` as pure division. Complexity kept under the
+  arch-baseline threshold by extracting `tripleQuoteStart` and switching
+  the quote/line-terminating mode dispatch to two small `Set`s
+  (maskCodeChar and maskSources both 16 → ≤15).
+  Measured impact: `diagnose:calls -- src` unresolved 85 → 49 (−42%),
+  calls 1556 → 1542. A/B: AITester unchanged field-for-field;
+  skillspector improves attribution in the one file containing regex
+  literals (phantom `isLikelyUrl` site replaced by the real `.test()`,
+  symbols/edges/totals unchanged, `callsExternal` +2).
+  New test file (9 tests): phantom `\b(?:` removal, class/escape/flag
+  handling, division safety, `return`/ternary/object-value regex
+  positions, real `.test` calls preserved, non-JS division untouched,
+  regex text inside strings still covered by quote masking.
+  Also rolls `docs/benchmarks.md` forward with a v0.393.0 measurement
+  under the current bench output format (1000 files 64/22 ms cold/warm
+  85 MiB; 5000 files 238/104 ms 170 MiB; ~21× headroom under the 5 s
+  target). All nine gates green; `npm audit` stays at 0 vulnerabilities.
+
 ## [0.393.0] - 2026-12-04
 
 ### Changed

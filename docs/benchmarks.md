@@ -6,9 +6,10 @@
 
 ## 方法
 
-`scripts/bench.mjs` 生成合成 TypeScript 仓库（每文件 4 个符号 + 1 条 import），
+`scripts/bench.mjs` 生成合成 TypeScript 仓库（每文件 4 个符号 + 1 条 import + 函数级调用点），
 在真实临时目录上用 `test/fake-fs.mjs`（node fs 适配器）运行 `buildIndex`，
-记录耗时与进程 RSS。不含卡片提取/Wiki 生成（那部分由 LLM 主导，不应作为
+记录冷/热索引耗时与进程 RSS（calls/external/unresolved/ambiguous 是函数级
+调用图归因覆盖的披露列）。不含卡片提取/Wiki 生成（那部分由 LLM 主导，不应作为
 确定性基准）。
 
 ```sh
@@ -48,6 +49,21 @@ fs 适配器断言实际并发数 > 1 且 ≤ 上限，并逐字段比对并行/
 - 卡片列表默认渲染 120 张，加载更多 +120；搜索使用 `useDeferredValue` 与
   本地打分，避免每次按键全量重排。
 - Wiki 页面按清单顺序/模块分组，递归枚举深度上限 3。
+
+## v0.393.0 复测（本机 Apple Silicon macOS，Node 24，解析器 v67）
+
+`npm run bench -- 1000|5000`（默认 `readConcurrency: 8`，合成语料；当前
+脚本口径：cold/warm 两次构建 + calls 归因列）：
+
+| files | symbols | edges | calls | external | unresolved | ambiguous | cold | warm | RSS |
+|---|---|---|---|---|---|---|---|---|---|
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 64 ms | 22 ms | 85 MiB |
+| 5000 | 30000 | 5000 | 10000 | 0 | 0 | 0 | 238 ms | 104 ms | 170 MiB |
+
+5000 文件 cold 238 ms 仍远低于 5s 目标（约 21× 余量），warm 104 ms。
+与 v0.117 基线（122 ms / 88 MiB，旧 duration 口径、每文件 3 符号）相比，
+符号密度增至每文件 6 个、calls 列随解析器升级新增，耗时仍在线性区。
+`verify:bench` 门禁（1000 文件 cold ≤ 预算）在每次发布流水线强制执行。
 
 ## 已知非目标
 

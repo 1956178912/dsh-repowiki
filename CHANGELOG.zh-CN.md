@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.394.0] - 2026-12-04
+
+- **调用图准确性：正则字面量不再产生假调用点（解析器 v68）**：
+  由对本仓库自身跑 diagnose:calls 发现——未解析调用榜首 `b(20)` 在
+  代码里根本不存在，真身是 `/\b(?:enum)\b/.test(...)` 的正则体被
+  当代码扫描（maskSources 原先只遮蔽注释与字符串）。修复：`/` 处于
+  表达式起点（行首 / `=([{,;!&|?<>+\-*%^~:` / return 尾部）判为正则
+  开启，maskRegexChar 消费到配对 `/`（字符类内 `/` 不闭合、转义处理），
+  仅 JS 家族启用，除法永不误判（两端必是操作数）。同时用 tripleQuoteStart
+  提取与两个 Set 分发把 maskCodeChar/maskSources 复杂度压回 15 以下
+  （arch 基线 0 high 约束）。量化：diagnose:calls 的 unresolved
+  85→49（−42%）。新测试 9 个（假调用点消除/字符类/转义/除法安全/
+  真实调用保留/非 JS 语言）。A/B：AITester 逐字段无变化；skillspector
+  仅一个含正则文件的调用点归因修正（假 isLikelyUrl → 真实 .test，
+  符号/边/统计不变）。另滚动 docs/benchmarks.md（v0.393.0 新口径
+  数字：1000→64/22ms、5000→238/104ms，21× 余量）。九项门禁全绿；
+  npm audit 0 漏洞。
+
 ## [0.393.0] - 2026-12-04
 
 - **符号提取：JS/TS class 表达式与 Java/C# 单行 class/interface 成员
