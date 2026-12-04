@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.391.0] - 2026-12-04
+
+- **分支覆盖率批次九：生态解析器守卫与 V8 计数口径新证据（纯测试）**：
+  两个新测试文件（10 个测试，无产品代码变更）。
+  test/stack-edges.test.js（9）覆盖技术栈生态解析器的守卫语义：
+  `*.podspec.json` 四态（完整规格/坏 JSON/数组/null——此前完全无测试，
+  既有测试只走 Ruby 语法 .podspec）、collect 闭包四守卫（依赖去重、
+  非字符串约束不附版本、非对象 dependencies 不产出、subspec 仍收集）、
+  Ruby podspec 缺 name/version 只产依赖、composer 坏 JSON 与 null 直接
+  return 不计数而空数组计 0、非字符串 name/version 守卫、opam 缺字段
+  （项目名回退文件名）、project.godot 缺 features、mix/pub 未映射依赖
+  只计依赖。test/hybrid-search-edges3.test.js（1）覆盖正整数 offset 跨页。
+  新度量发现：加 9 个守卫测试后 stack.js 未覆盖 range 反增（56→83）而
+  分支率不动——守卫三元不进 V8 分支分母，再次印证台账结论（stack.js
+  91.49 与 graph-rank 91.07 同为计数口径伪缺口，真实行为覆盖远高）。
+  全仓 branches 92.11 → 92.28，九项门禁全绿；无解析器或 schema 变更。
+
 ## [0.390.0] - 2026-12-04
 
 - **真实语料 A/B 零回归验证 + 台账滚动（纯文档）**：

@@ -5,6 +5,36 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.391.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch nine: ecosystem-parser guards plus a V8
+  counting-quirk finding (test-only)**: two new test files (10 tests, no
+  product-code changes).
+  `test/stack-edges.test.js` (9) covers the stack ecosystem parsers'
+  guard semantics: `*.podspec.json` in four shapes (valid spec, broken
+  JSON, array, null — previously entirely untested since existing tests
+  only exercised the Ruby-syntax `.podspec`), the collect closure's four
+  guards (duplicate dependencies, non-string constraint omits version,
+  non-object dependencies yield nothing, subspecs still gathered),
+  Ruby podspecs without name/version, `composer.json` where broken JSON
+  and null return without counting while an empty array counts 0, a
+  non-string composer name/version, an opam file without name/version
+  (project name falls back to the file name), a `project.godot` without
+  `config/features`, and unmapped mix/pub dependencies counting only
+  toward dependency totals.
+  `test/hybrid-search-edges3.test.js` (1) covers the positive-integer
+  `offset` cross-page slice (total invariant under offset, truncation
+  per `total > offset + limit`).
+  New measurement finding: after adding the nine stack guard tests the
+  reported uncovered ranges *grew* (56 → 83) while the module branch
+  figure stayed 91.47–91.49 — these guard ternaries simply do not enter
+  the V8 branch denominator, reinforcing the ledger conclusion that
+  `stack.js` at 91.49 is a counting-method artefact (real behavior
+  coverage is far higher). Whole-suite branches 92.11 → 92.28 with all
+  nine gates green; no parser or schema change.
+
 ## [0.390.0] - 2026-12-04
 
 ### Changed
