@@ -5,6 +5,37 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.395.0] - 2026-12-04
+
+### Changed
+
+- **Call-graph accuracy: `import a.b.c as alias` module aliases now resolve
+  constructor calls (parser v69)**: continuing the diagnostics-driven method
+  from R40. Running `diagnose:calls` on all corpora first separated
+  signal from noise: AITester's top unresolved names (`_suite_has_effective_pass`
+  etc.) turned out to be the target repository's own broken imports (no `def`
+  anywhere — the extractor correctly reports them), and module-level variable
+  aliases require value-flow analysis, correctly left unresolved. The real gap
+  surfaced through a minimal two-file repro plus a temporary instrument around
+  `resolveCallSite`: `import pkg.mod as pm` edges carry no `symbols`, so
+  `collectEdgeSymbols` never built a binding for `pm`, leaving `pm.Foo()`
+  without the `receiverScope` that the `from pkg import mod as alias` path
+  already had. Fix in `src/callgraph.js`: `collectModuleAliasBindings` builds
+  local bindings for dotted-import aliases (symbols empty and `alias.from`
+  contains `.` to distinguish named-symbol aliases), so `alias.Foo()` narrows
+  constructor attribution to the uniquely bound file — symmetric with the
+  existing from-import mechanism. The instrument also corrected an initial
+  misdiagnosis (the from-import form was fine; the dotted form was not).
+  New test file (6 tests): binding construction, constructor narrowing across
+  duplicate class candidates, from-import regression guard, end-to-end edge
+  creation, honest ambiguity for method calls on module objects (`ambiguous`
+  rather than guessing), and no binding for alias-less dotted imports.
+  Measured impact: AITester unresolved 387 → 377 (−10); skillspector and the
+  self-repo are field-for-field unchanged. Complexity kept under the arch
+  baseline (helper extraction, 16 → ≤15) and one new duplicate block from the
+  test helper avoided (inline directory setup + import-order shuffle);
+  `docs/compatibility.md` version chain updated for v69. All nine gates green.
+
 ## [0.394.0] - 2026-12-04
 
 ### Changed

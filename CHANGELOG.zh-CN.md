@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.395.0] - 2026-12-04
+
+- **调用图准确性：`import a.b.c as alias` 模块别名参与构造归因（解析器
+  v69）**：延续 R40 的诊断驱动方法。先对全部语料跑 diagnose:calls 分离
+  信号与噪声——AITester 榜首 `_suite_has_effective_pass` 等经 grep 证实
+  是**目标仓库自身的坏导入**（无 def，提取器如实正确报告）；模块级变量
+  别名需值流分析，不解析为正确保守。真实缺口由最小双文件复现 + 临时
+  instrument 定位：dotted import 边（symbols 为空）不建立本地绑定，
+  `pm.Foo()` 缺 receiverScope（from-import 模块别名本有该机制）——
+  instrument 还纠正了最初的方向误判。修复：collectModuleAliasBindings
+  对 alias.from 含点的边建立绑定，构造调用收窄到唯一绑定文件（与
+  from-import 对称）。量化：AITester unresolved 387→377（−10）；
+  skillspector 与本仓库逐字段无变化。新测试 6 个（含方法调用的诚实
+  歧义与无 alias 不建绑定）。复杂度经 helper 提取压回 15 以下、测试
+  helper 重复块经内联去重，verify:arch PASS（0 high / 17 duplicate /
+  score 65）。compatibility.md 版本链已更新。九项门禁全绿。
+
 ## [0.394.0] - 2026-12-04
 
 - **调用图准确性：正则字面量不再产生假调用点（解析器 v68）**：

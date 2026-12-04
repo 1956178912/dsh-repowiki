@@ -1709,6 +1709,27 @@ function collectEdgeSymbols(edge, bindings, originsFor) {
 }
 
 /**
+ * 模块对象别名：`import a.b.c as alias`（Python/JS 的 dotted import as
+ * 形态，边 symbols 为空）。alias 的本地名可与 from-import 模块别名一样
+ * 经 receiverScope 参与构造归因（`alias.Foo()` 限定到 alias 绑定的文件）；
+ * alias.from 含 '.' 区分具名符号别名（`import { foo as bar }`）。
+ * @param {{from?:string, to?:string, symbols?:string[],
+ *   aliases?:Array<{from?:string, to?:string}>}} edge - 导入边。
+ * @param {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} bindings
+ * @param {(barrel:string, name:string)=>Array<{path:string, name:string}>} originsFor
+ * @returns {void}
+ */
+function collectModuleAliasBindings(edge, bindings, originsFor) {
+  if (!Array.isArray(edge.aliases) || (Array.isArray(edge.symbols) && edge.symbols.length > 0)) return
+  for (const alias of edge.aliases) {
+    if (alias && typeof alias.to === 'string' && alias.to
+      && typeof alias.from === 'string' && alias.from.includes('.')) {
+      addImportBinding(bindings, edge, alias.to, alias.from, originsFor)
+    }
+  }
+}
+
+/**
  * 用文件级依赖边建立「调用方文件 → 本地绑定名 → 可能的目标文件」映射。
  *
  * 只取显式的具名导入与别名（`import { foo as bar }`、`use Foo as Bar`、
@@ -1734,6 +1755,7 @@ export function buildImportBindings(edges, files = []) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     // 再导出边的 aliases 描述 barrel 的导出名，不是本文件的调用绑定
     if (edge.kind === 'export-from' || edge.kind === 'reexport') continue
+    collectModuleAliasBindings(edge, bindings, originsFor)
     collectEdgeSymbols(edge, bindings, originsFor)
   }
   return bindings
