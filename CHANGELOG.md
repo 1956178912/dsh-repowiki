@@ -29,8 +29,9 @@ follow the phase plan in the README roadmap.
   no flag: `x(...)` invokes the *return value*, which is different semantics.
   Multi-branch bindings require **every** producer to resolve and the union of
   targets to be the only pool (two different targets ⇒ ambiguous), so a partial
-  evidence chain never produces an edge. Quantified (diag:calls, v77 → v78):
-  AITester 30,243/453/3,854/58,189 → **30,268**/**428**/3,854/58,189 and
+  evidence chain never produces an edge. Quantified (diag:calls, v77 → v78;
+  calls/unresolved/ambiguous/external): AITester
+  30,243/453/3,854/58,189 → **30,268**/**428**/3,854/58,189 and
   skillspector 4,929/142/483/8,272 → **4,954**/**137**/**470**/**8,265** —
   net **+50 true edges, −30 unresolved, −13 ambiguous**; normalized per-edge
   A/B diff: AITester +26/−1, skillspector +25/−0. The single dropped edge was a

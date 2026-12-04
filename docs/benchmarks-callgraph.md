@@ -1,7 +1,7 @@
 # 调用图基准报告
 
-- 版本：v0.403.0（索引 schema v10，解析器 v77）
-- 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
+- 版本：v0.404.0（索引 schema v10，解析器 v78）
+- 生成命令：`node scripts/bench-report.mjs /Users/wangchenyu/Workspace/AITester /Users/wangchenyu/Workspace/skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
 ## 历史里程碑（趋势参考）
@@ -44,6 +44,7 @@
 | v0.401.0 | 全库边上限 2 万→5 万、触顶计数模式与弃边披露（解析器 v75；AITester 从此完整计数） | 493 | 4,458 | 145 | 567 |
 | v0.402.0 | 跨文件再导出外部证明、DOM 全局 receiver 方法表（解析器 v76） | 493 | 4,458 | 145 | 567 |
 | v0.403.0 | 多行圆括号 from-import 具名捕获、bare specifier 模块链守卫、str.format 入表（解析器 v77） | 453 | 3,854 | 142 | 483 |
+| v0.404.0 | 纯引用来源的 bare 调用归因（解析器 v78） | 428 | 3,854 | 137 | 470 |
 
 ## 当前合成基准
 
@@ -54,7 +55,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 66 | 22 | 86 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 332 | 255 | 81 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -99,20 +100,20 @@
 
 ## 当前真实仓库基准
 
-索引目录：`../AITester`、`../skillspector`。
+索引目录：`/Users/wangchenyu/Workspace/AITester`、`/Users/wangchenyu/Workspace/skillspector`。
 三组对照分别为完整归因、清空继承声明与不提供导入绑定；
 触顶语料的 calls 受全库边上限约束（解析器 v75 起 50,000，旧 20,000 曾静默丢弃最大语料约三分之一真边且诊断计数不完整——计数模式后另弃
 边数随 stats.callsEdgesDropped 披露），不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 30243 | 58189 | 3854 | 453 | 140 | 1606 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4929 | 8272 | 483 | 142 | 129 | 226 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 30268 | 58189 | 3854 | 428 | 140 | 2003 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4954 | 8265 | 470 | 137 | 129 | 287 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 30243 | 30232 | 453 | 453 |
-| skillspector | 4929 | 4929 | 142 | 158 |
+| AITester | 30268 | 30257 | 428 | 428 |
+| skillspector | 4954 | 4954 | 137 | 153 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
@@ -121,8 +122,8 @@
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 30243 | 29189 | 3854 | 4662 | 453 | 686 |
-| skillspector | 4929 | 4803 | 483 | 605 | 142 | 162 |
+| AITester | 30268 | 29190 | 3854 | 4662 | 428 | 685 |
+| skillspector | 4954 | 4808 | 470 | 605 | 137 | 157 |
 
 ## 语义边界
 

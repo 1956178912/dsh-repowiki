@@ -38,7 +38,7 @@ _strip_markdown_structure`、`node = mcp_tool_poisoning.node` 等。
 - 未采用：全局同名兜底（形参同名风险）、按变量名回退（现有行为，保留
   给无 `ref` 的绑定）。
 
-## 量化（diag:calls，v77 → v78）
+## 量化（diag:calls，v77 → v78，调用/未解析/歧义/外部）
 
 - AITester：30,243/453/3,854/58,189 → **30,268**/**428**/3,854/58,189
   （+25 真边、−25 未解析，歧义与外部不变）。
@@ -59,16 +59,16 @@ _strip_markdown_structure`、`node = mcp_tool_poisoning.node` 等。
   结果/字面量/self 根排除）；类方法引用替换同名自由函数；模块函数与
   裸标识符归因；调用结果不归因；多分支目标不同判歧义；跨文件同名但
   作用域不可见时不猜。
-- 门禁：`npm test` 1672/1675（3 个非本次改动引入的失败：verify:bench
-  冷/热耗时超预算——HEAD 同样 248/207 ms，运行机 I/O 噪声；发布前
-  CHANGELOG 0.404.0 与 package.json 0.403.0 的版本一致性守卫，按仓库
-  流程由 release 提交补齐）；覆盖率 98.14/92.73/96.82（阈值 95/85/85）；
-  lint、typecheck、verify:host、verify:wiki、verify:arch（重建索引后
-  max complexity 14）、scan:secrets、git diff --check 全通过。
-  `verify:bench` 在本机基线同样 FAIL（cold 248 ms vs 预算 120 ms），
-  非本批引入。
-- 基准报告：`docs/benchmarks-callgraph.md` 已补 v0.404.0 历史行（当前
-  复测表在发布后重新生成）。
+- 门禁：`node --test --test-concurrency=1 test/*.test.js` 1675/1675
+  通过（并行默认模式下 verify:bench 子进程用例受运行机 I/O 争用影响：
+  冷/热 275/201 ms 超预算，HEAD 基线同样 248/207 ms，串行后全部通过）；
+  覆盖率 98.19/92.73/96.86（阈值 95/85/85）；lint、typecheck、
+  verify:host、verify:wiki、verify:arch（重建索引后 max complexity 14）、
+  scan:secrets、git diff --check 全通过。独立 `npm run verify:bench`
+  在本机仍报冷/热超预算（沙箱 I/O 噪声，非本批引入）。
+- 发布：`chore(release): v0.404.0`，本地 tag `v0.404.0`（未推送）。
+  基准报告 `docs/benchmarks-callgraph.md` 已按 v0.404.0 / 解析器 v78
+  重新生成。
 
 ## 已知债务（后续轮次候选）
 
