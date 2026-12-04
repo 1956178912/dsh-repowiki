@@ -5,6 +5,26 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.392.0] - 2026-12-04
+
+### Changed
+
+- **Coverage-ledger freeze plus host-compatibility check (docs-only)**:
+  `docs/coverage-ceiling.md` gains the third first-hand case study:
+  `stack.js` at 91.49 as a V8 branch-counting artefact (nine guard tests
+  added in R37 left the module figure unchanged while reported
+  uncovered ranges grew 56 → 83). The measurement section expands from
+  two known traps to three — guard-style ternaries never enter the
+  branch denominator, so such figures do not move regardless of test
+  effort, and the tests' value is behavior locking, not percentages.
+  The executive summary and module table roll forward to v0.391.0
+  figures (branches 92.28, lines 99.43, functions 97.94).
+  Also re-ran `npm run verify:host` per the README upgrade-regression
+  checklist: every theme token referenced by `client.js` still exists in
+  the current host app's bundled CSS with dark-mode redefinitions, so
+  the host-drift self-check mechanism (v0.22.0) remains effective.
+  All nine gates green; no parser, schema, or product-code change.
+
 ## [0.391.0] - 2026-12-04
 
 ### Changed
