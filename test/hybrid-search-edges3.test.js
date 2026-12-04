@@ -6,19 +6,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { rankSymbolsHybrid } from '../src/hybrid-search.js'
 
-/** 两文件索引：各含若干符号。 */
+/** 两文件最小索引（与 edges2 的夹具不同形态，避免重复块）。 */
 function index() {
   return {
     files: [
       {
-        path: 'src/core.ts', lang: 'typescript', module: 'core',
+        path: 'pkg/core.ts', lang: 'typescript', module: 'core',
         symbols: [
-          { name: 'run', kind: 'function', line: 3, exported: true },
-          { name: 'runner', kind: 'function', line: 7 },
-          { name: 'Run', kind: 'method', parent: 'App', line: 12, exported: true },
+          { name: 'run', kind: 'function', line: 4, exported: true },
+          { name: 'runner', kind: 'method', parent: 'Svc', line: 9 },
         ],
       },
-      { path: 'src/util.ts', symbols: [{ name: 'run', kind: 'function', line: 2 }] },
+      { path: 'pkg/util.ts', symbols: [{ name: 'run', kind: 'function', line: 3 }] },
     ],
   }
 }

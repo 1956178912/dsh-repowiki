@@ -3,6 +3,25 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.393.0] - 2026-12-04
+
+- **符号提取：JS/TS class 表达式与 Java/C# 单行 class/interface 成员
+  （解析器 v67）**：补齐两个经 probe 确认的真实提取缺口。pushJsClassDecl
+  新增 class 表达式分支——`const A = class {…}`、`const B = class Inner {…}`
+  、`const C = class extends Base {…}`（具名取 class 后名字、匿名取绑定名，
+  与 Function.prototype.name 语义一致；classify 等误匹配由前瞻挡住）；
+  新增 pushJvmLikeOpenerMethods（Java/C# 共用）登记单行 class/interface
+  开启行 `{` 之后的成员序列（方法体同行闭合按括号配平取 endLine、签名按
+  分号切分、跨行方法体保持逐行主循环），与 JS 单行 class 扫描同构。
+  两处修复同时消除假模块级调用点（已登记的方法头即定义行）。
+  新增 15 个测试（class 表达式 8 + Java/C# 单行 7，含反例与假调用点
+  消除断言）。A/B：AITester 与 skillspector 逐字段无变化（语料无新形态），
+  本仓库 diff 全是新代码自身被索引。另修复 R37 引入的一个 18 行测试
+  helper 重复块；parser bump 后必须先重建本仓库资产索引再比对基线
+  （旧 v66 索引的符号行号漂移曾造成复杂度假回归 0→6 high，重建后恢复
+  0 high / max 14 / 17 duplicate / score 65）。compatibility.md 版本链
+  与 JS/Java/C# 符号列已更新。九项门禁全绿。
+
 ## [0.392.0] - 2026-12-04
 
 - **覆盖率台账冻结 + 宿主兼容核对（纯文档）**：

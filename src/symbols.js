@@ -636,9 +636,15 @@ function pushJsClassMethodsOnOpener(symbols, lines, i, rest, className, classEnd
  */
 function pushJsClassDecl(symbols, lines, i, rest, exported, isDefault) {
   const cm = /^(?:abstract\s+)?class\s+(?<name>[A-Za-z_$][\w$]*)/.exec(rest)
-  if (!cm) return false
+  // class 表达式：`(const|let|var )NAME = class [Inner] [{]`（具名优先，
+  // 匿名用绑定名——与 JS 的 Function.prototype.name 语义一致）。
+  // `class extends Base` 的匿名继承同样支持；`classify(` 等非 class
+  // 标识符由 `class` 后必须接 `{` 或具名/extends 的前瞻挡住。
+  const expr = /^(?:(?:const|let|var)\s+)?(?<binding>[A-Za-z_$][\w$]*)\s*=\s*class(?:\s+(?<named>(?!extends\b|implements\b)[A-Za-z_$][\w$]*))?(?:\s+extends\s+[A-Za-z_$][\w$.]*)?(?=\s*\{)/.exec(rest)
+  if (!cm && !expr) return false
+  const name = cm ? cm.groups.name : (expr.groups.named ?? expr.groups.binding)
   const sym = {
-    name: cm.groups.name,
+    name,
     kind: 'class',
     line: i + 1,
     endLine: findBlockEnd(lines, i),
@@ -1357,6 +1363,58 @@ function javaMemberName(line, className) {
 }
 
 /**
+ * 单行类/接口：开启行 `{` 之后的成员序列登记（与 JS 单行 class 的
+ * opener 扫描同构）。方法体在开启行内闭合才登记（跨行方法体仍由
+ * 逐行主循环处理，保持既有行为）；签名（无方法体）按分号切分。
+ * @param {object[]} symbols - 符号数组（引用传递）。
+ * @param {string[]} lines - 源码行。
+ * @param {number} lineIdx - 类型声明行下标（0-based）。
+ * @param {(line:string, className:string) => (string|{name:string}|null)} memberFn
+ *   - 成员识别函数（javaMemberName / csharpMemberName）。
+ * @param {string} ownerName - 所属类型名（parent）。
+ * @param {number} classEnd - 所属类型体的结束行（1-based，方法体上限）。
+ * @returns {void}
+ */
+function pushJvmLikeOpenerMethods(symbols, lines, lineIdx, memberFn, ownerName, classEnd) {
+  const braceAt = lines[lineIdx].indexOf('{')
+  if (braceAt < 0) return
+  let tail = lines[lineIdx].slice(braceAt + 1).trim()
+  for (let guard = 0; guard < 20 && tail; guard += 1) {
+    const member = memberFn(tail, ownerName)
+    if (!member) return
+    const name = typeof member === 'string' ? member : member.name
+    symbols.push({
+      name,
+      kind: 'method',
+      line: lineIdx + 1,
+      // 有方法体时按括号配平取尾（跨行方法体受限类体内）；签名止本行
+      endLine: tail.includes('{')
+        ? Math.min(findBlockEnd(lines, lineIdx), classEnd)
+        : lineIdx + 1,
+      exported: /(?:^|\s)public\s/.test(tail),
+      parent: ownerName,
+    })
+    // 跳过方法体（括号配平，未闭合则交给逐行主循环）或签名（到分号）
+    const open = tail.indexOf('{')
+    let cursor
+    if (open < 0) {
+      const semi = tail.indexOf(';')
+      if (semi < 0) return
+      cursor = semi + 1
+    } else {
+      let depth = 1
+      cursor = open + 1
+      for (; cursor < tail.length && depth > 0; cursor += 1) {
+        if (tail[cursor] === '{') depth += 1
+        else if (tail[cursor] === '}') depth -= 1
+      }
+      if (depth > 0) return
+    }
+    tail = tail.slice(cursor).replace(/^[;,]\s*/, '')
+  }
+}
+
+/**
  * 提取 Java 符号：class / interface / enum / record 与方法（含构造器）。
  * 仅扫描类体第一层成员（嵌套类型的成员由其自身声明行独立扫描），
  * 避免把内部类方法错挂到外层类。
@@ -1402,6 +1460,8 @@ function extractJava(lines) {
       }
       depth += braceDelta(lines[j])
     }
+    // 单行类/接口：开启行 `{` 之后的成员序列（含 interface 方法签名）
+    pushJvmLikeOpenerMethods(symbols, lines, i, javaMemberName, name, end)
   }
   return symbols
 }
@@ -1456,6 +1516,8 @@ function extractCSharp(lines) {
       }
       depth += braceDelta(lines[j])
     }
+    // 单行类/接口：开启行 `{` 之后的成员序列（含 interface 方法签名）
+    pushJvmLikeOpenerMethods(symbols, lines, i, csharpMemberName, name, end)
   }
   return symbols
 }

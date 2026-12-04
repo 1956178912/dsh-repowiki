@@ -5,6 +5,43 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.393.0] - 2026-12-04
+
+### Changed
+
+- **Symbol extraction: JS/TS class expressions and Java/C# single-line
+  class/interface members (parser v67)**: two long-standing extraction
+  gaps surfaced by probe, now closed with two focused edits in
+  `src/symbols.js` plus 15 tests.
+  `pushJsClassDecl` learns class expressions: `const A = class {…}`,
+  `const B = class Inner {…}`, `const C = class extends Base {…}` —
+  named expression classes take the name after `class`, anonymous ones
+  take the binding name (matching `Function.prototype.name` semantics),
+  and `classify(`/`classical(` style false positives are blocked because
+  `class` must be followed by `{`, a name, or `extends`. Method
+  extraction reuses the existing multi-line and opener scanners.
+  New `pushJvmLikeOpenerMethods` (shared by Java and C#) registers
+  members after the opening `{` on a single-line class or interface —
+  `class D { void run() { … } }`, `interface Opts { void run(); }` —
+  mirroring the JS single-line class scanner: a method whose body
+  closes on the opener line is registered with its body-tail `endLine`
+  (clamped to the type body), signature sequences split on `;`, and
+  cross-line method bodies stay with the existing per-line loop.
+  Both fixes also remove false module-level call sites (registered
+  method heads are definition lines), the same motivation as the v64–v66
+  single-line/signature fixes.
+  Verified by A/B on three corpora: AITester and skillspector indexes
+  are field-for-field unchanged (neither contains the new shapes); the
+  self-repo diff is entirely the new code being indexed. Also fixed an
+  accidental 18-line helper duplication introduced in the R37
+  hybrid-search-edges3 test (rebuilt the self index first, which is
+  required after any parser bump — a stale v66 index had shifted symbol
+  lines and produced phantom complexity regressions: 0→6 high, max
+  14→26; after rebuild the architecture facts returned to 0 high / max
+  14 / 17 duplicate blocks / score 65, matching the baseline).
+  `docs/compatibility.md` version chain and the JS/Java/C# symbol rows
+  updated for v67. All nine gates green.
+
 ## [0.392.0] - 2026-12-04
 
 ### Changed
