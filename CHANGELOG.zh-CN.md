@@ -3,6 +3,26 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.403.0] - 2026-12-04
+
+- **调用图召回：Python 圆括号多行 from-import 的具名列表整体丢失（解析器
+  v77）**：`from x import (\n a,\n b,\n)` 这一极常见的真实写法此前
+  `imported` 为空——依赖边没有 symbols、导入绑定缺失，bare 调用全部落成
+  多候选歧义。修复：deps.js 的 `joinParenImportNames` 拼接到闭括号行并
+  剥圆括号（单行圆括号形态、括号内尾随注释均生效，循环跳过已消费续行）；
+  import-provenance 对 bare Python specifier 按仓库**模块链**（每个 .py
+  路径的全部点链后缀，__init__.py 映射到目录）保守判定——整链命中
+  （sys.path 式 `from emse_dsl_diag3 import x` 命中仓库
+  experiments/emse_dsl_diag3.py）才不判外部，末段同名巧合
+  （`langgraph.graph` 对仓库 graph.py）不算（该潜在误判正由具名捕获
+  修复暴露、会丢真边）；`str.format` 入 Python 内置方法表。量化
+  （v76→v77）：AITester 29554/493/4458/58234→**30243**/453/**3854**/
+  58189（+689 真边、−604 歧义、−40 未解析），skillspector
+  4845/145/567/8269→4929/142/483/8272（+84 真边、−84 歧义）；归一化逐边
+  A/B diff 验证两语料**零边丢失**，新增边恰为导入目标家族（e2e_probe
+  fail×204/ok×70、workflow _should_debug×49、分析器 node×83 等）。同为
+  导入/归因口径、索引字段不变、重建索引后生效。
+
 ## [0.402.0] - 2026-12-04
 
 - **调用图精度：跨文件再导出的外部证明与 DOM 全局 receiver（解析器

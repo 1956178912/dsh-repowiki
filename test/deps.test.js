@@ -1289,3 +1289,33 @@ test('JS：const NAME = require(...) 记默认导入绑定（v74）', () => {
   const side = refs.find(r => r.specifier === 'side-effect')
   assert.deepEqual(side.imported, [], '非 LHS 赋值目标的 require 不记默认导入')
 })
+
+test('Python：from-import 圆括号多行形态的具名列表不丢失（v77）', () => {
+  // `from x import (` 跨行到闭括号是真实代码常见形态；此前具名列表整体
+  // 丢失（imported 为空），导入边没有 symbols、调用归因失去绑定
+  const code = [
+    'from scripts.tools.e2e_probe import (',
+    '    Probe,',
+    '    error,',
+    '    fail as f,',
+    '    invoke_workflow,',
+    ')',
+    '',
+    'from pkg import (single)',
+    '',
+    'from x import (',
+    '    mul,',
+    '    multi,  # 尾随注释',
+    ')',
+  ].join('\n')
+  const refs = extractImports(code, 'python')
+  const multi = refs.find(r => r.specifier === 'scripts.tools.e2e_probe')
+  assert.deepEqual(multi.imported, ['Probe', 'error', 'fail', 'invoke_workflow'])
+  assert.deepEqual(multi.aliases, [{ from: 'fail', to: 'f' }])
+  const singleParen = refs.find(r => r.specifier === 'pkg')
+  assert.deepEqual(singleParen.imported, ['single'], '单行圆括号形态同样生效')
+  const trailing = refs.find(r => r.specifier === 'x')
+  assert.deepEqual(trailing.imported, ['mul', 'multi'], '括号内尾随注释不吞名')
+  // 圆括号后续行已被消费，不重复登记
+  assert.equal(refs.filter(r => r.specifier === 'scripts.tools.e2e_probe').length, 1)
+})

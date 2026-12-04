@@ -185,6 +185,7 @@ const PYTHON_BUILTIN_METHODS = new Set([
   'title', 'capitalize', 'encode', 'decode', 'isdigit', 'isalpha',
   'isalnum', 'isspace', 'zfill', 'center', 'ljust', 'rjust', 'partition',
   'rpartition', 'translate', 'removeprefix', 'removesuffix', 'isupper',
+  'format',
   'islower', 'istitle', 'isnumeric', 'isdecimal', 'isidentifier', 'isprintable',
   // pathlib / 文件与哈希
   'write_text', 'read_text', 'write_bytes', 'read_bytes', 'exists',

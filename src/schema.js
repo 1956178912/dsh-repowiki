@@ -70,7 +70,13 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      来源与外部绑定裁决：`import { act } from './harness'` 而 harness
  *      内 `act = React.act` 判 external）与 DOM 全局 receiver 方法表
  *      （`document.createElement` 等，receiver 无类型证据时计 external）
- *      ——同为归因口径、索引字段不变、重建索引后生效。 */
+ *      ——同为归因口径、索引字段不变、重建索引后生效。解析器 v77 起 Python
+ *      的圆括号多行 from-import 具名列表不再整体丢失（`from x import (`
+ *      跨行书写时此前 imported 为空，导入边无 symbols、调用归因失去绑
+ *      定），bare Python specifier 按模块链（仓库 .py 路径的全部点链后
+ *      缀）保守判定——整链命中才不判外部（sys.path 式单段导入命中仓库
+ *      文件），`str.format` 入内置方法表；同为导入/归因口径、索引字
+ *      段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -210,7 +216,7 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       `run(` 成为模块级假调用点（别处唯一同名定义时出假跨文件
  *       边）；登记后与 TS/Kotlin/Scala/PHP 的 interface 方法对齐，
  *       无方法体的签名 endLine 止于本行。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 76
+export const INDEX_PARSER_VERSION = 77
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

@@ -311,6 +311,29 @@ function extractJsImports(lines) {
 }
 
 /**
+ * from-import 的圆括号形态（单行或多行）：拼接到闭括号行、剥圆括号。
+ * @param {string} names - 头行 import 后的名称段。
+ * @param {string[]} lines - 源码行。
+ * @param {number} headLine - 头行索引（0-based）。
+ * @returns {[string, number]|null} [拼接并剥括号后的名称串, 最后一行索引]；
+ *   非圆括号形态返回 null。
+ */
+function joinParenImportNames(names, lines, headLine) {
+  if (!names.trim().startsWith('(')) return null
+  let lastLine = headLine
+  if (!names.includes(')')) {
+    const parts = [names]
+    while (lastLine + 1 < lines.length) {
+      lastLine++
+      parts.push(lines[lastLine].trim())
+      if (lines[lastLine].includes(')')) break
+    }
+    return [parts.join(' ').replace(/[()]/g, ' '), lastLine]
+  }
+  return [names.replace(/[()]/g, ' '), headLine]
+}
+
+/**
  * 提取 Python 的 import / from-import 引用。
  * @param {string[]} lines - 代码行。
  * @returns {ImportInfo[]} 引用记录。
@@ -319,13 +342,17 @@ function extractPythonImports(lines) {
   const result = []
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim()
-    // from .pkg.mod import a, b as c
+    // from .pkg.mod import a, b as c（含圆括号多行形态 from x import (\n  a,\n  b,\n)）
     const fm = /^from\s+(?<mod>[.\w]+)\s+import\s+(?<names>.+)$/.exec(trimmed)
     if (fm) {
       const mod = fm.groups.mod
+      // 圆括号形态：name 列表跨多行书写是真实代码的常见形态，此前整个列表丢失
+      const paren = joinParenImportNames(fm.groups.names, lines, i)
+      const names = paren ? paren[0] : fm.groups.names
+      const lastLine = paren ? paren[1] : i
       const imported = []
       const aliases = []
-      for (const raw of fm.groups.names.split(',')) {
+      for (const raw of names.split(',')) {
         const part = raw.trim().replace(/\s+#.*$/, '')
         if (!part || part.startsWith('#')) continue
         if (part === '*') {
@@ -346,6 +373,8 @@ function extractPythonImports(lines) {
         imported,
         ...(aliases.length > 0 ? { aliases } : {}),
       })
+      // 跳过圆括号多行形态已消费的续行
+      i = lastLine
       continue
     }
     // import a.b.c / import a.b as d：模块对象绑定到本地名，别名写入 aliases

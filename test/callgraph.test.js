@@ -2153,3 +2153,65 @@ test('buildCallEdges：DOM 全局 receiver 方法不建假边（v76）', () => {
   assert.equal(guarded.external, 0, 'receiver 是仓库类名时证据门优先生效')
   assert.equal(guarded.calls.length, 1, '照常归因到仓库类方法')
 })
+
+test('端到端：多行圆括号 from-import 的具名导入建立调用归因（v77）', async () => {
+  // 真实代码里 `from x import (a, b)` 跨多行书写极常见；具名列表此前
+  // 整体丢失，bare 调用失去导入绑定而变歧义/未解析
+  const dir = makeProject({
+    'probe.py': 'def fail(msg):\n    raise AssertionError(msg)\n\n\ndef ok(msg):\n    return msg\n',
+    'use.py': [
+      'from probe import (',
+      '    fail,',
+      '    ok,',
+      ')',
+      '',
+      'def run():',
+      '    fail("boom")',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  const edge = doc.edges.find(e => e.from === 'use.py' && e.to === 'probe.py')
+  assert.deepEqual(edge?.symbols ?? [], ['fail', 'ok'], '多行圆括号的具名列表完整进入导入边')
+  assert.ok(doc.calls.some(e => e.from === 'use.js' ? false : e.from === 'use.py'
+    && e.to === 'probe.py' && e.toSymbol === 'fail'), 'bare 调用经绑定归因到 probe.fail')
+})
+
+test('端到端：sys.path 式 bare import 命中仓库模块链时不误标外部（v77）', async () => {
+  // `sys.path.insert(0, 'pkgs')` 后 `from mod import load`：specifier 是单段
+  // 名而仓库有 pkgs/mod.py——按模块链（路径后缀）命中即不判外部，bare
+  // 调用回到候选枚举归因到仓库定义
+  const dir = makeProject({
+    'pkgs/mod.py': 'def load():\n    return 1\n',
+    'use.py': 'from mod import load\n\n\ndef run():\n    return load()\n',
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.map(c => [c.to, c.toSymbol]), [['pkgs/mod.py', 'load']],
+    '未误标外部，归因到仓库模块')
+  assert.equal(doc.stats.callsUnresolved, 0)
+})
+
+test('端到端：未命中仓库模块链的外部包导入仍计 external（v77）', async () => {
+  // `langgraph.graph` 的末段虽与仓库文件 graph.py 同名，但整条点链不映射
+  // 仓库路径后缀——保持外部判定（守卫只认整链命中）
+  const dir = makeProject({
+    'graph.py': 'def build():\n    return 1\n',
+    'use.py': 'from langgraph.graph import StateGraph\n\n\ndef run():\n    return StateGraph(dict)\n',
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.equal(doc.calls.length, 0, '不建边')
+  assert.equal(doc.stats.callsExternal, 1, 'StateGraph 经外部包导入证为外部')
+})
+
+test('buildCallEdges：字符串模板常量的 format 计 external（v77）', () => {
+  // str.format 是高频内置字符串方法（模板常量的占位填充），此前缺在
+  // Python 内置方法表里，无候选 receiver 站点误计召回缺口
+  const files = [{
+    path: 'a.py',
+    lang: 'python',
+    symbols: [{ name: 'build', kind: 'function', line: 3, endLine: 5 }],
+    callSites: [{ name: 'format', line: 4, owner: 'build', ownerParent: '', receiver: 'TEMPLATE' }],
+  }]
+  const { external, unresolved } = buildCallEdges(files)
+  assert.equal(external, 1)
+  assert.equal(unresolved, 0, 'str.format 不计召回缺口')
+})

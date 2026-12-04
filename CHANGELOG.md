@@ -5,6 +5,49 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.403.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph recall: multi-line parenthesized Python from-imports lost their
+  whole imported-name list (parser v77)**: `from x import (\n  A,\n  B,\n)`
+  — an extremely common real-world style — produced `imported: []`, so the
+  dependency edge carried no symbols, no import binding was established, and
+  every bare call to the imported names (`fail`, `ok`, `skip`, …) fell to
+  multi-candidate ambiguity. Fix in `src/deps.js`: `joinParenImportNames`
+  splices lines up to the closing paren and strips the parentheses (handling
+  single-line `from x import (a)` and in-paren trailing comments; the loop
+  then skips the consumed continuation lines). Fix in
+  `src/import-provenance.js`: bare Python specifiers are now checked against
+  repository module chains (every dotted suffix of each .py path, with
+  `__init__.py` mapping to its directory) — an exact full-chain match (the
+  sys.path idiom: `from emse_dsl_diag3 import x` with
+  `experiments/emse_dsl_diag3.py` in the repo) is no longer mis-classified
+  external, while a mere last-segment coincidence (`langgraph.graph` vs the
+  repo's `graph.py`) does not count — **this latent mis-externalization was
+  exposed by the name-capture fix and would have dropped true edges**.
+  Also `src/callgraph.js`: `str.format` enters `PYTHON_BUILTIN_METHODS`
+  (string-template constants' `TEMPLATE.format(...)` was counted as a recall
+  gap). Quantified (diag:calls, v76 → v77): AITester
+  29,554/493/4,458/58,234 → **30,243**/453/**3,854**/58,189 (+689 true
+  edges, −604 ambiguous, −40 unresolved) and skillspector
+  4,845/145/567/8,269 → 4,929/142/483/8,272 (+84 edges, −84 ambiguous);
+  verified by normalized per-target A/B edge diff: **zero call edges lost** on
+  both corpora, new edges are exactly the import-target families
+  (e2e_probe `fail`×204/`ok`×70, workflow `_should_debug`×49, analyzer
+  `node`×83 …). Attribution/import-extraction change; index fields
+  unchanged, rebuild required for effect.
+
+### Added
+
+- `test/deps.test.js` (+1): the multi-line paren from-import (names,
+  aliases, single-line paren form, in-paren trailing comment, no
+  re-registration of consumed lines). `test/callgraph.test.js` (+4, v77):
+  end-to-end binding-driven attribution through a multi-line import, the
+  sys.path module-chain guard (repo resolution, not external), the
+  non-matching external package staying external (`langgraph.graph` vs
+  `graph.py`), and `str.format` on a template constant counting external.
+
 ## [0.402.0] - 2026-12-04
 
 ### Fixed

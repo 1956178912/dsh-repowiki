@@ -32,6 +32,25 @@ export function repoTopModuleNames(files) {
   return names
 }
 
+/** Python 模块链：每个 .py 路径的全部后缀链（`src/skillspector/graph.py`
+ * → graph / skillspector.graph / src.skillspector.graph；`a/b/__init__.py`
+ * → b / a.b）——sys.path 式 bare specifier 的保守证据：整条点链能映射到
+ * 仓库路径后缀时，该 specifier 可能指向仓库文件。 */
+function repoPythonModuleChains(files) {
+  const chains = new Set()
+  for (const file of Array.isArray(files) ? files : []) {
+    if (typeof file?.path !== 'string' || !file.path) continue
+    if (!/\.p(y|yi)$/.test(file.path)) continue
+    const segments = file.path.replace(/\.p(y|yi)$/, '').split('/')
+    if (segments[segments.length - 1] === '__init__') segments.pop()
+    for (let i = 0; i < segments.length; i++) {
+      const chain = segments.slice(i).join('.')
+      if (chain) chains.add(chain)
+    }
+  }
+  return chains
+}
+
 /** 已解析依赖边的行索引（from + 行号），用于排除指向仓库内的导入。 */
 function externalImportEdgeLines(edges) {
   /** @type {Set<string>} */
@@ -50,10 +69,10 @@ function externalImportEdgeLines(edges) {
  * 出依赖边（指向仓库内文件）的行不算外部；顶层名命中仓库模块的跳过。
  * @param {{relative?:boolean, specifier?:string, line?:number}} imp - 导入记录。
  * @param {{isJs:boolean, topNames:Set<string>, edgeLines:Set<string>, filePath:string,
- *   declaredNpm:Set<string>}} ctx - 判定上下文。
+ *   declaredNpm:Set<string>, repoPyModuleChains:Set<string>}} ctx - 判定上下文。
  * @returns {string|null} 外部 specifier；非外部返回 null。
  */
-function externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath, declaredNpm }) {
+function externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath, declaredNpm, repoPyModuleChains }) {
   if (imp?.relative) return null
   const specifier = typeof imp?.specifier === 'string' ? imp.specifier.trim() : ''
   if (!specifier || specifier.startsWith('.') || specifier.startsWith('*')) return null
@@ -65,6 +84,12 @@ function externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath, dec
   if (edgeLines.has(`${filePath}\u0000${Number.isInteger(imp.line) ? imp.line : 0}`)) return null
   const top = specifier.split('.')[0]
   if (!top || topNames.has(top)) return null
+  // Python 的 bare specifier 末段命中仓库 .py 文件基名：sys.path 式导入
+  // Python 的 bare specifier 整条点链命中仓库模块链（sys.path 式导入：
+  // `from emse_dsl_diag3 import x` 而仓库有 experiments/emse_dsl_diag3.py；
+  // 多段链需整体映射路径后缀，`langgraph.graph` 的末段巧合不算证据）
+  // 可能指向仓库文件——调用归因宁走候选枚举，不误标外部
+  if (!isJs && repoPyModuleChains.has(specifier)) return null
   return specifier
 }
 
@@ -116,6 +141,8 @@ export function buildExternalImports(files, edges = [], externalNpmSpecifiers = 
   const list = Array.isArray(files) ? files : []
   const topNames = repoTopModuleNames(list)
   const edgeLines = externalImportEdgeLines(edges)
+  // Python 文件基名：sys.path 式 bare specifier 的保守证据
+  const repoPyModuleChains = repoPythonModuleChains(list)
   // package.json 声明的 npm 包（workspace/file/link 本地映射已在 stack 侧排除）
   const declaredNpm = new Set(Array.isArray(externalNpmSpecifiers) ? externalNpmSpecifiers : [])
   /** @type {Map<string, ExternalImportInfo>} */
@@ -126,7 +153,7 @@ export function buildExternalImports(files, edges = [], externalNpmSpecifiers = 
     /** @type {ExternalImportInfo} */
     const info = { names: new Set(), modules: new Set(), boundModules: new Set() }
     for (const imp of Array.isArray(file.imports) ? file.imports : []) {
-      const specifier = externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath: file.path, declaredNpm })
+      const specifier = externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath: file.path, declaredNpm, repoPyModuleChains })
       if (!specifier) continue
       const top = specifier.split('.')[0]
       info.modules.add(specifier)
