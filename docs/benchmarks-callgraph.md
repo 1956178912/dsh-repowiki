@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.401.0（索引 schema v10，解析器 v75）
+- 版本：v0.402.0（索引 schema v10，解析器 v76）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -42,6 +42,7 @@
 | v0.399.0 | 单文件调用点上限 500→4000 并披露截断（解析器 v73） | 393 | 3,837 | 169 | 567 |
 | v0.400.0 | JS/TS 模块对象与解构绑定的外部证明、仓库根来源门控（解析器 v74） | 388 | 3,595 | 145 | 567 |
 | v0.401.0 | 全库边上限 2 万→5 万、触顶计数模式与弃边披露（解析器 v75；AITester 从此完整计数） | 493 | 4,458 | 145 | 567 |
+| v0.402.0 | 跨文件再导出外部证明、DOM 全局 receiver 方法表（解析器 v76） | 493 | 4,458 | 145 | 567 |
 
 ## 当前合成基准
 
@@ -104,8 +105,8 @@
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 29554 | 58234 | 4458 | 493 | 140 | 1645 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4845 | 8269 | 567 | 145 | 129 | 228 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 29554 | 58234 | 4458 | 493 | 140 | 1781 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4845 | 8269 | 567 | 145 | 129 | 252 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
