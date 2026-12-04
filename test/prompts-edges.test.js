@@ -36,7 +36,7 @@ test('generatePrompt：cycle 缺 files 键时只给剩余计数', () => {
   ])
   assert.match(p, /Import cycles detected in the index \(1\):/)
   // files 缺省 → shown 为空、hidden = size
-  assert.match(p, /^-  \(\+3 more\)$/m)
+  assert.match(p, /^- {2}\(\+3 more\)$/m)
 })
 
 test('generatePrompt：sample 非数组或长度不足 2 时不附 cycle 路径', () => {
