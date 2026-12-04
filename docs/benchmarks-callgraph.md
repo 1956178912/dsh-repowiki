@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.397.0（索引 schema v10，解析器 v71）
+- 版本：v0.397.0（索引 schema v10，解析器 v72）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -100,8 +100,8 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 20000 | 45814 | 3097 | 379 | 140 | 1719 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4594 | 8095 | 556 | 167 | 129 | 235 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 20000 | 45815 | 3097 | 379 | 140 | 1719 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4594 | 8095 | 556 | 167 | 129 | 269 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
