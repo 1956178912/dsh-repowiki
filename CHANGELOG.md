@@ -5,6 +5,38 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.388.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch seven: C-class items from the unreachability
+  ledger (test-only)**: three new test files (21 tests, no product-code
+  changes).
+  `test/call-insights-edges2.test.js` (4) lifts `call-insights.js`
+  branches 85.83 → 86.82 — `callCyclesContaining` skipping single-node
+  self-loop SCCs, the BFS already-visited branch inside a strongly
+  connected diamond, the representative path when the lexicographically
+  smallest member's back edge is a self loop, and the locked behavior
+  that calls without `fromSymbol` never build adjacency out-edges (so no
+  recursive entry arises).
+  `test/references-edges.test.js` (12) lifts `references.js` branches
+  91.33 → 95.03 — edges without a `symbols` key, reference sites without
+  a line sorting as 0, Dart `hide` narrowing with its two-level fallback
+  (star definitions, then empty set discarding the edge), wildcard edges
+  with an empty `hidden` array still expanding, barrel attribution with
+  same-barrel duplicate edges / bad edges / symbol-less edges / line-less
+  edges, the `importDepthMax` clamping matrix ('x'/0/2.5/99/NaN), BFS
+  edges without symbols counted with empty symbols, `referencesFor` with
+  symbol-less matches / stopping after truncation / wildcard+direct
+  merge de-duplication, and `topDependents` non-integer or negative
+  limits.
+  `test/tool-export-edges.test.js` (5) locks the export render bit
+  without moving its branch figure (91.11) — the four output condition
+  expansions (snapshot / snapshotError / aborted / failed items), another
+  confirmation that V8 branch counting does not split ternary limbs.
+  Whole-suite branches 92.07 → 92.1x with all nine gates green; no
+  parser or schema change.
+
 ## [0.387.0] - 2026-12-04
 
 ### Changed

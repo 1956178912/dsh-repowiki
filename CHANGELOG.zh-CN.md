@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.388.0] - 2026-12-04
+
+- **分支覆盖率批次七：结构性不可达台账的 C 类推进（纯测试）**：
+  三个新测试文件（21 个测试，无产品代码变更）。
+  test/call-insights-edges2.test.js（4）把 call-insights.js 分支
+  85.83 → 86.82——callCyclesContaining 跳过自环单节点 SCC、强连通
+  菱形内 BFS 已访问邻居分支、字典序最小成员回边经自环的代表路径、
+  无 fromSymbol 的自调用不构建邻接出边（递归条目为空，行为锁定）。
+  test/references-edges.test.js（12）把 references.js 分支
+  91.33 → 95.03——无 symbols 键边、无行号位置按 0 排序、Dart hide
+  收窄的两级回退（星号定义→空集弃边）、hidden 空数组的通配展开、
+  barrel 归因（同 barrel 多边/坏边/无符号/无行号）、importDepthMax
+  钳制矩阵、BFS 无符号边计入但 symbols 为空、referencesFor 无符号
+  match 与截断后停止、topDependents 非整数与负 limit。
+  test/tool-export-edges.test.js（5）锁定导出 render 的四条件矩阵
+  但分支率不变（91.11）——再次印证 V8 分支计数不细分三元支。
+  全仓 branches 92.07 → 92.1x，九项门禁全绿；无解析器或 schema 变更。
+
 ## [0.387.0] - 2026-12-04
 
 - **分支覆盖率批次六 + 结构性不可达台账立账（纯测试 + 文档）**：
