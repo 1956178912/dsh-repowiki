@@ -57,8 +57,16 @@ import { shellScan } from './symbols.js'
  */
 export const MAX_CALL_SITES_PER_FILE = 4000
 
-/** 全库最多保留的调用边（超限截断，stats.callsTruncated 报告）。 */
-export const MAX_CALL_EDGES_TOTAL = 20000
+/**
+ * 全库最多**保留**的调用边（超限后进入计数模式：继续裁决其余站点、
+ * 不再存边，edgesDropped 披露上限外另弃的边数，stats.callsTruncated
+ * 报告截断）。20000 会吞掉最大真实语料的近三分之一边——AITester
+ * （1000 文件）真实归因 29,554 条边，旧上限直接丢弃 9,554 条真边且
+ * 截断尾部的 unresolved/ambiguous/external 一并漏计；50000 覆盖三语料
+ * 并留约 70% 余量。覆盖率优先于提前退出的省时（裁决成本本就以
+ * callSites 总数为界）。
+ */
+export const MAX_CALL_EDGES_TOTAL = 50000
 
 /** 单次查询返回的最大调用边数。 */
 export const MAX_CALL_EDGES_PER_QUERY = 20
@@ -2490,13 +2498,18 @@ function sortCallEdges(calls) {
  * @param {string[]|null} [externalNpmSpecifiers] - package.json 声明的外部
  *   npm 包名（workspace/file/link 已排除），供外部导入证明把 JS/TS 的
  *   bare specifier 判为索引外；索引路径之外调用缺省为空集。
- * @returns {{calls: object[], truncated: boolean, ambiguous: number,
- *   unresolved: number, external: number}}
+ * @param {{maxEdges?:number}} [opts] - 覆盖全库边上限（诊断/测试注入用；
+ *   正整数才生效，缺省取 MAX_CALL_EDGES_TOTAL）。
+ * @returns {{calls: object[], truncated: boolean, edgesDropped: number,
+ *   ambiguous: number, unresolved: number, external: number}}
  *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
- *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
+ *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）；触顶后继续
+ *   裁决其余站点，edgesDropped 披露上限外另弃的边数（其余三类计数完整）。
  */
-export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagnostics = null, externalNpmSpecifiers = null) {
+export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagnostics = null, externalNpmSpecifiers = null, opts = {}) {
   const entries = Array.isArray(files) ? files : []
+  const maxEdges = Number.isInteger(opts?.maxEdges) && opts.maxEdges > 0
+    ? opts.maxEdges : MAX_CALL_EDGES_TOTAL
   const { definitions, knownNames } = buildCallDefinitions(entries)
   // 轻量继承图 + 类名/类路径表：继承收窄、构造归因与导入收窄共用
   const { inheritance, classNames, classPaths } = buildInheritanceTables(entries)
@@ -2510,6 +2523,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
   let unresolved = 0
   let external = 0
   let truncated = false
+  let edgesDropped = 0
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
     const ctx = {
@@ -2520,8 +2534,8 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
     for (const site of file.callSites ?? []) {
       const resolved = resolveCallSite(site, file, ctx)
       if (resolved.status === 'call') {
-        if (calls.length >= MAX_CALL_EDGES_TOTAL) { truncated = true; break }
-        calls.push(resolved.call)
+        if (calls.length < maxEdges) calls.push(resolved.call)
+        else { truncated = true; edgesDropped += 1 }
       } else if (resolved.status === 'external') external += 1
       else if (resolved.status === 'ambiguous') {
         ambiguous += 1
@@ -2532,10 +2546,9 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
         recordUnresolved(diagnostics, file, site)
       }
     }
-    if (truncated) break
   }
   sortCallEdges(calls)
-  return { calls, truncated, ambiguous, unresolved, external }
+  return { calls, truncated, edgesDropped, ambiguous, unresolved, external }
 }
 
 /**

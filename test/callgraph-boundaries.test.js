@@ -144,9 +144,11 @@ test('buildCallEdges：非数组 files 与空/坏路径文件条目被跳过', (
   assert.equal(withJunk.unresolved, 0)
 })
 
-test('buildCallEdges：调用边总数超限时截断并停止处理', () => {
-  // 不可信/陈旧索引可能携带超出单文件上限的 callSites；建边引擎必须
-  // 在全局上限处停止而不是无限吃内存。本地唯一定义让每个站点都成边。
+test('buildCallEdges：调用边总数超限时截断并计数弃边', () => {
+  // 不可信/陈旧索引可能携带超出单文件上限的 callSites；建边引擎必须在
+  // 全局上限处停止存边（不无限吃内存），但继续裁决其余站点以完整披露
+  // ambiguous/unresolved/external 与上限外另弃的边数。本地唯一定义让
+  // 每个站点都成边。
   const sites = Array.from({ length: MAX_CALL_EDGES_TOTAL + 500 }, (_, i) => ({
     name: 'local', line: i + 1, owner: 'top',
   }))
@@ -156,9 +158,36 @@ test('buildCallEdges：调用边总数超限时截断并停止处理', () => {
     callSites: sites,
   }]
   const out = buildCallEdges(files)
-  assert.equal(out.calls.length, MAX_CALL_EDGES_TOTAL, '恰在上限处停止')
+  assert.equal(out.calls.length, MAX_CALL_EDGES_TOTAL, '恰在上限处停止存边')
   assert.equal(out.truncated, true, '截断必须如实标记')
+  assert.equal(out.edgesDropped, 500, '上限外另弃的边数被披露')
   assert.ok(out.calls.every(c => c.toSymbol === 'local'))
+})
+
+test('buildCallEdges：触顶后其余站点照常裁决（小上限注入）', () => {
+  // 计数模式不是只数 call：触顶之后的 ambiguous/unresolved/external
+  // 站点也要完整计数（否则截断语料的诊断数字会系统性偏低）
+  const files = [
+    {
+      path: 'a.js',
+      symbols: [{ name: 'local', kind: 'function', line: 1, endLine: 2, exported: true }],
+      callSites: [
+        { name: 'local', line: 3, owner: 'top' },
+        { name: 'local', line: 4, owner: 'top' },
+        { name: 'local', line: 5, owner: 'top' },
+      ],
+    },
+    {
+      path: 'b.js',
+      symbols: [],
+      callSites: [{ name: 'missing', line: 2, owner: 'top' }],
+    },
+  ]
+  const out = buildCallEdges(files, [], null, null, null, { maxEdges: 2 })
+  assert.equal(out.calls.length, 2, '上限内只存 2 条')
+  assert.equal(out.edgesDropped, 1, '第三条 call 边未存但计数')
+  assert.equal(out.unresolved, 1, '触顶后 b.js 的未解析站点照常裁决')
+  assert.equal(out.truncated, true)
 })
 
 test('buildCallEdges：诊断收集器对缺省 lang 的文件条目补空串', () => {

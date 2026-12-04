@@ -5,6 +5,46 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.401.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph recall: the 20,000-edge global cap silently dropped a third of
+  the largest corpus's true edges and under-counted its diagnostics; raised to
+  50,000 with a counting-mode dropped-edge disclosure (parser v75)**: measuring
+  AITester with an unlimited budget showed **29,554 attributed call edges** —
+  the released 20,000 cap quietly discarded 9,554 true edges (32%), and because
+  the cap's early break aborted the whole adjudication loop, the tail's
+  unresolved/ambiguous/external sites were never counted either (the reported
+  388/3,595/48,378 were partial). Fix in `src/callgraph.js`:
+  `MAX_CALL_EDGES_TOTAL` 20,000 → 50,000 (covers all three corpora with ~70%
+  headroom; adjudication cost is bounded by total call sites, which the
+  per-file cap already bounds), and the loop now runs in counting mode past
+  the cap: it keeps adjudicating every remaining site and records
+  `edgesDropped` (call-resolved sites beyond the budget) instead of breaking,
+  so truncated corpora still report complete ambiguous/unresolved/external
+  counts. `buildCallEdges` accepts an optional 6th `{ maxEdges }` injection
+  (tests/diagnostics); `src/indexer.js` surfaces the additive optional
+  `stats.callsEdgesDropped`, `src/tool-status.js` exposes it in the structured
+  `callGraph` output, and both renderers disclose it — the CLI
+  `(N more edge(s) beyond the global cap)` and the panel locale string
+  （全库上限外另弃 N 条边）— alongside the existing boolean
+  `callsTruncated`. Quantified: AITester now reports complete, stable numbers
+  (29,554 calls / 493 unresolved / 4,458 ambiguous / 58,234 external, was a
+  truncated 20,000/388/3,595/48,378) and keeps all 9,554 previously dropped
+  true edges; skillspector (4,845) and self-repo (7,645) are under the cap and
+  unchanged apart from new tests' own sites. Per-file cap disclosure (v73)
+  is untouched.
+
+### Added
+
+- `test/callgraph-boundaries.test.js` (+1 test, updated 1): the global cap
+  now asserts retained-edge count **and** `edgesDropped` (500 past the cap),
+  and a small injected `{ maxEdges: 2 }` case proves ambiguous/unresolved
+  sites are still adjudicated after the budget is spent. `test/status.test.js`
+  gains a `callsEdgesDropped` fixture asserting both the structured field and
+  the CLI rendering; the missing-index shape gains `edgesDropped: 0`.
+
 ## [0.400.0] - 2026-12-04
 
 ### Fixed

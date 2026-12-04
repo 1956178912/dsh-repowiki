@@ -4141,6 +4141,7 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
   const {
     calls,
     truncated: callsTruncated,
+    edgesDropped: callsEdgesDropped,
     ambiguous: callsAmbiguous,
     unresolved: callsUnresolved,
     external: callsExternal,
@@ -4166,6 +4167,9 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
       // 因歧义/未找到而未建边的调用点（诚实披露，不假装全覆盖）
       calls: calls.length,
       callsTruncated,
+      // 全库边上限外另弃的边数（触顶后继续裁决、不再存边；与 callsTruncated
+      // 一起披露截断规模，旧索引缺省视为 0）
+      callsEdgesDropped,
       // 命中单文件调用点上限的文件数（files[].callSitesTruncated 的汇总；
       // 这些文件尾部调用点未提取，与全库边截断分开披露）
       callSitesTruncatedFiles: files.reduce((n, f) => n + (f.callSitesTruncated ? 1 : 0), 0),

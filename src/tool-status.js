@@ -753,7 +753,7 @@ function renderIndexCallLines(value) {
   return [
     ...(value.index.exists
       ? [`Call graph: ${value.index.callGraph.available
-        ? `${value.index.callGraph.calls} call(s), ${value.index.callGraph.external} external, ${value.index.callGraph.ambiguous} ambiguous, ${value.index.callGraph.unresolved} unresolved${value.index.callGraph.truncated ? ' (truncated)' : ''}${value.index.callGraph.callSitesTruncatedFiles > 0 ? ` (${value.index.callGraph.callSitesTruncatedFiles} file(s) call-site capped)` : ''}`
+        ? `${value.index.callGraph.calls} call(s), ${value.index.callGraph.external} external, ${value.index.callGraph.ambiguous} ambiguous, ${value.index.callGraph.unresolved} unresolved${value.index.callGraph.truncated ? ' (truncated)' : ''}${value.index.callGraph.edgesDropped > 0 ? ` (${value.index.callGraph.edgesDropped} more edge(s) beyond the global cap)` : ''}${value.index.callGraph.callSitesTruncatedFiles > 0 ? ` (${value.index.callGraph.callSitesTruncatedFiles} file(s) call-site capped)` : ''}`
         : 'not available in this index (rebuild to populate)'}`]
       : []),
     ...(value.index.exists && value.index.callInsights?.available
@@ -1860,6 +1860,7 @@ export function repowikiStatusTool(ctx) {
             ambiguous: index?.stats?.callsAmbiguous ?? 0,
             unresolved: index?.stats?.callsUnresolved ?? 0,
             truncated: index?.stats?.callsTruncated === true,
+            edgesDropped: index?.stats?.callsEdgesDropped ?? 0,
             callSitesTruncatedFiles: index?.stats?.callSitesTruncatedFiles ?? 0,
           },
           // 调用图洞察：从已有 calls 数组按需计算（不改索引结构），有界输出

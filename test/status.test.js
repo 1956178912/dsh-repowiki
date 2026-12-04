@@ -33,6 +33,7 @@ test('repowiki-status：空目录降级（不抛错、index missing）', async (
   assert.equal(out.index.compatible, false)
   assert.deepEqual(out.index.callGraph, {
     available: false, calls: 0, external: 0, ambiguous: 0, unresolved: 0, truncated: false,
+    edgesDropped: 0,
     callSitesTruncatedFiles: 0,
   }, '缺失索引时调用统计不可用，不能伪装成覆盖完整')
   assert.equal(out.cards.count, 0)
@@ -243,6 +244,22 @@ test('repowiki-status：单文件调用点截断进入 Call graph 行与结构�
   assert.equal(out.index.callGraph.callSitesTruncatedFiles, 1)
   const rendered = repowikiStatusTool(makeCtx(dir)).output.render({}, out)
   assert.match(rendered[0].text, /Call graph: 4000 call\(s\), 3 external, 2 ambiguous, 1 unresolved \(1 file\(s\) call-site capped\)/)
+})
+
+test('repowiki-status：全库边截断的另弃边数进入 Call graph 行与结构化输出', async () => {
+  const dir = nodefs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-status-globcap-'))
+  nodefs.mkdirSync(path.join(dir, '.dsh-repowiki'), { recursive: true })
+  nodefs.writeFileSync(path.join(dir, '.dsh-repowiki', 'index.json'), JSON.stringify({
+    schemaVersion: 10,
+    parserVersion: 75,
+    files: [{ path: 'big.js', lang: 'javascript', symbols: [], lines: 100 }],
+    edges: [],
+    stats: { files: 1, symbols: 0, edges: 0, calls: 50000, callsExternal: 3, callsAmbiguous: 2, callsUnresolved: 1, callsTruncated: true, callsEdgesDropped: 9554 },
+  }))
+  const out = await repowikiStatusTool(makeCtx(dir)).execute({ locale: 'zh' }, fakeExec)
+  assert.equal(out.index.callGraph.edgesDropped, 9554)
+  const rendered = repowikiStatusTool(makeCtx(dir)).output.render({}, out)
+  assert.match(rendered[0].text, /\(truncated\) \(9554 more edge\(s\) beyond the global cap\)/)
 })
 
 test('repowiki-status：旧解析器索引告警且版本结构化输出', async () => {

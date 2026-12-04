@@ -60,7 +60,12 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      证据；旧索引缺该字段视为未声明、回到 node: 协议-only 口径），
  *      files[].receiverOrigins 的采集范围扩大到 JS/TS 对象解构
  *      （`const { useState } = React` 按解构源记每个本地名的来源），
- *      读取侧兼容旧索引（缺字段按既有语义运行）。 */
+ *      读取侧兼容旧索引（缺字段按既有语义运行）。解析器 v75 起全库调用边
+ *      上限由 20000 提升到 50000（旧上限丢弃最大真实语料近三分之一的边，
+ *      且截断尾部站点漏计），触顶后改为计数模式：继续裁决其余站点、上限
+ *      外的边不存，stats 新增可选 callsEdgesDropped（上限外另弃的边数，
+ *      旧索引缺省视为 0），status 的 Call graph 行据此披露；读取侧兼容
+ *      旧索引。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -200,7 +205,7 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       `run(` 成为模块级假调用点（别处唯一同名定义时出假跨文件
  *       边）；登记后与 TS/Kotlin/Scala/PHP 的 interface 方法对齐，
  *       无方法体的签名 endLine 止于本行。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 74
+export const INDEX_PARSER_VERSION = 75
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
