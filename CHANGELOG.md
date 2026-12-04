@@ -5,6 +5,50 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.402.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph accuracy: cross-file re-export provenance and DOM-global
+  receivers (parser v76)**: two precision gaps surfaced by the v74/v75
+  diagnostics on this repository. (1) `import { act } from './dom-harness.mjs'`
+  left 61 `act(...)` sites unresolved even though the defining file binds
+  `act = React.act` — a member of the external React module; dually,
+  `import { React } from './dom-harness.mjs'` (which re-exports the real
+  npm `react`) let `React.createElement(...)` build **false edges** to the
+  stub React's `createElement` (2 sites: `test/client-faults.test.js:35`,
+  `test/client-fault-paths.test.js:136`). The origin-based external proof
+  only looked at the calling file's own bindings. Fix in `src/callgraph.js`:
+  `externalByCrossFileBinding` — when a bare callee or receiver chain root
+  resolves through a **unique import binding** to a repository file, the
+  defining file's module-level origin (`act = React.act` → external via its
+  npm-declared `boundModules`) and its own external bindings (the re-exported
+  `React`) now prove the call external; multi-source or non-unique bindings
+  keep the candidate-enumeration semantics, and genuine repo re-exports
+  (`import { render } from './impl.js'`) still build true edges. (2)
+  `document.createElement('div')` built false edges to the same stub
+  `createElement` (`test/lib/dom-harness.mjs:112`,
+  `test/client-fault-paths.test.js:132`): receivers/chain roots named
+  `document`/`window`/`globalThis` (and siblings) with no type evidence now
+  resolve DOM document/element methods (`DOM_METHODS`, ~30 names) as
+  external — behind the same evidence gates as the built-in instance
+  shortcut, so a repository class named `document` still wins. Quantified
+  (diag:calls, v75 → v76): self-repo unresolved 545 → **484** (61 `act`
+  sites externalized) and **4 false edges removed in total** (2
+  React.createElement + 2 document.createElement); AITester
+  (29,554/493/4,458/58,234) and skillspector (4,845/145/567/8,269)
+  completely unchanged — verified by normalized per-target A/B edge diff
+  with no new edges beyond the new code's own self-calls. Attribution-only
+  change; index fields unchanged, rebuild required for effect.
+
+### Added
+
+- `test/callgraph.test.js` (4 tests, v76): cross-file external member via
+  bare call (and the undeclared-package non-overreach), cross-file external
+  module object not claiming same-name repo candidates (and its undeclared
+  fallback), genuine repo re-export still building true edges, and the DOM
+  table with the repository-class evidence gate.
+
 ## [0.401.0] - 2026-12-04
 
 ### Fixed

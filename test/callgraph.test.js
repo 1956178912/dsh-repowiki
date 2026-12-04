@@ -2051,3 +2051,105 @@ test('producerIsExternal：外部模块绑定的成员链与裸名都判外部�
   assert.equal(producerIsExternal('React.createElement', 'javascript', new Set(['React']), new Set(), info), false,
     '仓库存在同名符号时优先按仓库可能处理')
 })
+
+test('buildCallEdges：跨文件再导出的外部成员 bare 调用判 external（v76）', () => {
+  // `import { act } from './harness'` 而 harness 内 `act = React.act`
+  // （react 是 package.json 声明的外部包）：bare 调用按定义文件的来源
+  // 证外部，不再留在 unresolved
+  const files = [
+    {
+      path: 'harness.js', lang: 'javascript',
+      imports: [{ specifier: 'react', line: 1, kind: 'import', relative: false, imported: ['default:React'] }],
+      receiverOrigins: [{ name: 'act', producer: 'React.act', line: 2, owner: '' }],
+      symbols: [], callSites: [],
+    },
+    {
+      path: 'app.js', lang: 'javascript',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'act', line: 2, owner: 'run', ownerParent: '', receiver: '' }],
+    },
+  ]
+  const edges = [{ from: 'app.js', to: 'harness.js', kind: 'import', symbols: ['act'] }]
+  const proven = buildCallEdges(files, edges, null, null, ['react'])
+  assert.deepEqual(proven.calls, [])
+  assert.equal(proven.external, 1, '定义文件侧可证外部 → external')
+  assert.equal(proven.unresolved, 0, '不再滞留未解析')
+  const undeclared = buildCallEdges(files, edges, null, null, [])
+  assert.equal(undeclared.external, 0, '包未声明时定义文件侧证不出外部')
+  assert.equal(undeclared.unresolved, 1)
+})
+
+test('buildCallEdges：跨文件再导出的外部模块对象成员调用不建假边（v76）', () => {
+  // `import { React } from './harness'` 而 harness 内 React 是 npm 声明
+  // 的外部模块（import React from 'react' 后再导出）：React.createElement(...)
+  // 判 external，不再被同名仓库候选（桩 React 的 createElement）认领
+  const files = [
+    {
+      path: 'harness.js', lang: 'javascript',
+      imports: [{ specifier: 'react', line: 1, kind: 'import', relative: false, imported: ['default:React'] }],
+      symbols: [], callSites: [],
+    },
+    { path: 'stub.js', lang: 'javascript', symbols: [{ name: 'createElement', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'app.js', lang: 'javascript',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'createElement', line: 2, owner: 'run', ownerParent: '', receiver: 'React' }],
+    },
+  ]
+  const edges = [{ from: 'app.js', to: 'harness.js', kind: 'import', symbols: ['React'] }]
+  const proven = buildCallEdges(files, edges, null, null, ['react'])
+  assert.deepEqual(proven.calls, [], '不再建边到 stub.js:createElement')
+  assert.equal(proven.external, 1)
+  // 未声明 react 时回到候选枚举口径（React 无外部证据 → 唯一同名候选建边）
+  const undeclared = buildCallEdges(files, edges, null, null, [])
+  assert.equal(undeclared.calls.length, 1)
+  assert.equal(undeclared.external, 0)
+})
+
+test('buildCallEdges：跨文件再导出的仓库定义仍是真边（v76）', () => {
+  // 定义文件里 render 是真实仓库函数（不是外部成员）时，import { render }
+  // 的调用照常归因——跨文件证明只认外部证据，不吞仓库定义
+  const files = [
+    { path: 'impl.js', lang: 'javascript', symbols: [{ name: 'render', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'app.js', lang: 'javascript',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'render', line: 2, owner: 'run', ownerParent: '', receiver: '' }],
+    },
+  ]
+  const edges = [{ from: 'app.js', to: 'impl.js', kind: 'import', symbols: ['render'] }]
+  const out = buildCallEdges(files, edges)
+  assert.deepEqual(out.calls, [{ from: 'app.js', fromSymbol: 'run', line: 2, to: 'impl.js', toSymbol: 'render' }])
+  assert.equal(out.external, 0)
+})
+
+test('buildCallEdges：DOM 全局 receiver 方法不建假边（v76）', () => {
+  // `document.createElement('div')`：document 无类型证据且为 DOM 全局
+  // 根时按 DOM API 判 external——此前同名仓库候选（桩 React 的
+  // createElement）会错误认领；仓库类名 receiver 的证据门仍优先
+  const files = [
+    { path: 'stub.js', lang: 'javascript', symbols: [{ name: 'createElement', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'app.js', lang: 'javascript',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3, exported: true }],
+      callSites: [{ name: 'createElement', line: 2, owner: 'run', ownerParent: '', receiver: 'document' }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.deepEqual(calls, [], 'document.createElement 不被同名仓库候选认领')
+  assert.equal(external, 1)
+
+  const withRepoClass = [
+    { path: 'dom.js', lang: 'javascript', symbols: [
+      { name: 'document', kind: 'class', line: 1, endLine: 3 },
+      { name: 'createElement', kind: 'method', parent: 'document', line: 2, endLine: 3 },
+    ], callSites: [] },
+    {
+      path: 'app2.js', lang: 'javascript', symbols: [],
+      callSites: [{ name: 'createElement', line: 1, owner: '', ownerParent: '', receiver: 'document' }],
+    },
+  ]
+  const guarded = buildCallEdges(withRepoClass)
+  assert.equal(guarded.external, 0, 'receiver 是仓库类名时证据门优先生效')
+  assert.equal(guarded.calls.length, 1, '照常归因到仓库类方法')
+})

@@ -3,6 +3,26 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.402.0] - 2026-12-04
+
+- **调用图精度：跨文件再导出的外部证明与 DOM 全局 receiver（解析器
+  v76）**：v74/v75 诊断暴露两个精度缺口。① `import { act } from
+  './dom-harness.mjs'` 留下 61 个 `act(...)` 未解析——定义文件里
+  `act = React.act` 是外部 React 模块的成员；对偶地 `import { React }
+  from './dom-harness.mjs'`（再导出真实 npm react）让
+  `React.createElement(...)` **建了两条假边**到桩 React 的
+  createElement。修复：调用名/receiver 链根经**唯一导入绑定**解析到仓库
+  定义文件时，按定义文件的模块级来源与外部绑定裁决 external
+  （`externalByCrossFileBinding`）——多来源/非唯一绑定不猜、仓库真定义
+  的再导出仍是真边。② `document.createElement('div')` 也建假边到同名
+  桩函数：receiver/链根为 `document`/`window`/`globalThis` 且无类型证据
+  时，约 30 个 DOM 文档/元素方法按外部处理（`DOM_METHODS`），与内置
+  实例方法快捷判定同证据门（仓库类名 receiver 仍优先生效）。量化
+  （v75→v76）：自仓库未解析 545→**484**（61 个 act 站点翻转外部）、
+  **共消除 4 条假边**；AITester 与 skillspector 逐边 diff **完全不变**，
+  除新代码自身自调用外无新增边。同为归因口径、索引字段不变、重建索引
+  后生效。新增 4 个 v76 测试。
+
 ## [0.401.0] - 2026-12-04
 
 - **调用图召回：2 万全库边上限静默丢弃最大语料近三分之一的真边、并使

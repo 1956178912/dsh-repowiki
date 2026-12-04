@@ -2218,7 +2218,49 @@ function bareCallOriginIsExternal(site, file, ctx) {
  */
 function externalByImportOrOriginEvidence(site, receiver, chainRoot, file, ctx) {
   if (!receiver && bareCallOriginIsExternal(site, file, ctx)) return true
-  return isExternalReceiverBinding(ctx.externalInfo, site, receiver, chainRoot)
+  if (isExternalReceiverBinding(ctx.externalInfo, site, receiver, chainRoot)) return true
+  // 跨文件再导出证明：bare 调用名/链根经导入绑定唯一解析到定义文件时，
+  // 按定义文件的来源与外部绑定裁决
+  return externalByCrossFileBinding(!receiver ? site.name : (chainRoot || receiver), ctx)
+}
+
+/**
+ * 跨文件再导出的外部证明：名字经本文件的导入绑定唯一解析到仓库定义文件
+ * F 时，按 F 的口径裁决——① F 该名字的模块级来源生产者链可证索引外
+ * （`import { act } from './harness'` 而 harness 内 `act = React.act`）；
+ * ② 该名字在 F 本身就是外部导入绑定（`import { React } from './harness'`
+ * 而 harness 内 `import React from 'react'` 即外部模块对象）。多来源/
+ * 非唯一绑定的名字不猜，保持候选枚举口径。
+ * @param {string} name - bare 调用名或 receiver 链根（空串直接返回 false）。
+ * @param {object} ctx - 解析上下文（fileBindings/externalImports/
+ *   receiverOrigins/fileLangByPath/knownNames/classNames）。
+ * @returns {boolean} 定义文件侧可证外部为 true。
+ */
+function externalByCrossFileBinding(name, ctx) {
+  if (!name) return false
+  const binding = ctx.fileBindings?.get(name)
+  if (!binding || binding.paths?.size !== 1) return false
+  const target = [...binding.paths][0]
+  const info = ctx.externalImports?.get(target) ?? null
+  const names = (binding.names && binding.names.size > 0) ? [...binding.names] : [name]
+  const origins = ctx.receiverOrigins?.get(target)
+  const lang = ctx.fileLangByPath?.get(target) ?? ''
+  for (const original of names) {
+    if (info && (info.names.has(original) || info.modules.has(original)
+        || info.boundModules?.has(original))) {
+      return true
+    }
+    if (origins) {
+      const origin = lookupOrigin(origins, original, '')
+      if (origin && originIsExternal(origin, {
+        lang, knownNames: ctx.knownNames, classNames: ctx.classNames,
+        info, origins, owner: origin.owner,
+      })) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /**
@@ -2393,6 +2435,39 @@ const BUILTIN_INSTANCE_TABLES = new Map([
   ['cjs', JS_BUILTIN_INSTANCE_METHODS],
 ])
 
+/** DOM 全局根 receiver：无导入绑定/赋值来源/类证据时按 DOM API 处理
+ *  （`document.createElement`、`window.addEventListener`、
+ *  `globalThis.document.body.appendChild` 的链根）。 */
+const DOM_GLOBAL_RECEIVERS = new Set([
+  'document', 'window', 'globalThis', 'self', 'top', 'parent', 'frames',
+])
+
+/** DOM 文档/元素方法：receiver 为 DOM 全局根且无类型证据时计 external
+ *  （DOM API 不可能指向本仓库）。 */
+const DOM_METHODS = new Set([
+  'createElement', 'createTextNode', 'createComment', 'createDocumentFragment',
+  'getElementById', 'getElementsByClassName', 'getElementsByTagName',
+  'getElementsByName', 'querySelector', 'querySelectorAll', 'appendChild',
+  'removeChild', 'insertBefore', 'replaceChild', 'setAttribute',
+  'removeAttribute', 'getAttribute', 'hasAttribute', 'addEventListener',
+  'removeEventListener', 'dispatchEvent', 'cloneNode', 'contains', 'matches',
+  'closest', 'focus', 'blur', 'scrollIntoView', 'getBoundingClientRect',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'postMessage', 'alert',
+  'confirm', 'prompt', 'open', 'close',
+])
+
+/**
+ * 调用点的 receiver（或其链根）是 DOM 全局对象。
+ * @param {{receiver?:string, receiverChain?:string}} site - 调用点。
+ * @param {string} receiver - 调用点的末段 receiver。
+ * @returns {boolean} DOM 全局根为 true。
+ */
+function domGlobalReceiverRoot(site, receiver) {
+  if (DOM_GLOBAL_RECEIVERS.has(receiver)) return true
+  const chainRoot = receiverChainRoot(site)
+  return chainRoot ? DOM_GLOBAL_RECEIVERS.has(chainRoot) : false
+}
+
 /**
  * 隐式实例 receiver：类内方法调用的自引用，由 owner 归属与继承链收窄处理，
  * 绝不走内置实例方法快捷判定（`this.push()`/`self.get()` 调本类同名方法时
@@ -2448,6 +2523,10 @@ function originPotentiallyRepo(origin, ctx, depth = 0) {
  * 算证据：`seen = new Map()` 推断出的 `Map` 是内置类型，局部 Map 的
  * `.set()` 仍走快捷判定，否则唯一同名候选会建假边；来源绑定同理——只有
  * 生产者链根（含沿文件来源表回溯）可能指向仓库符号/类时才构成证据。
+ * JS 家族另加一支同口径判定：receiver（或链根）是 DOM 全局对象
+ * （`document`/`window`/`globalThis`…）且方法名在 DOM_METHODS 表中——
+ * DOM API 不可能指向本仓库，此前 `document.createElement(...)` 会被
+ * 同名仓库候选（如桩 React 的 createElement）错误认领成假边。
  * @param {{name:string, owner?:string, receiver?:string, receiverType?:string,
  *   receiverChain?:string}} site - 调用点。
  * @param {string} receiver - 调用点的 receiver（非空）。
@@ -2458,7 +2537,9 @@ function originPotentiallyRepo(origin, ctx, depth = 0) {
 function isUntypedReceiverBuiltinCall(site, receiver, file, ctx) {
   const lang = file.lang ?? ''
   const table = BUILTIN_INSTANCE_TABLES.get(lang)
-  if (!table || !table.has(site.name)) return false
+  const domHit = lang === 'javascript' && DOM_METHODS.has(site.name)
+    && domGlobalReceiverRoot(site, receiver)
+  if (!(table?.has(site.name) || domHit)) return false
   if (isImplicitInstanceReceiver(receiver, lang)) return false
   if (typeof site.receiverType === 'string' && site.receiverType
       && ctx.classPaths.has(site.receiverType)) return false
@@ -2518,6 +2599,8 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
   const externalImports = buildExternalImports(entries, edges, externalNpmSpecifiers)
   // 赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询
   const receiverOrigins = buildReceiverOriginsTable(entries)
+  // 文件路径 → 语言（跨文件再导出外部证明按定义文件的语言取外部表）
+  const fileLangByPath = new Map(entries.map(f => [f?.path, f?.lang ?? '']))
   const calls = []
   let ambiguous = 0
   let unresolved = 0
@@ -2530,6 +2613,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
       definitions, knownNames, classNames, classPaths, inheritance,
       importBindings, fileBindings: importBindings.get(file.path),
       externalInfo: externalImports.get(file.path), receiverOrigins,
+      externalImports, fileLangByPath,
     }
     for (const site of file.callSites ?? []) {
       const resolved = resolveCallSite(site, file, ctx)
