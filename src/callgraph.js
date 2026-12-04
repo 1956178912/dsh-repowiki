@@ -2090,8 +2090,9 @@ function resolveCtorTarget(candidates, receiverScope, site, binding, classPaths,
  * receiver 形态的两种外部证明合并判定（从 resolveCallSite 裁剪）：
  * ① 赋值来源是索引外生产者（`_TOKEN_RE = re.compile(...)`、
  * `loader = SourceFileLoader(...)`），其方法调用不可能指向本仓库；
- * ② 无类型证据（无导入绑定/赋值来源/本地类）的局部变量调用 JS 内置
- * 实例方法（`lines.push()`），局部集合的操作不是仓库间调用关系。
+ * ② 无类型证据（无导入绑定/赋值来源/本地类/类型标注）的局部变量调用
+ * JS 或 Python 内置实例方法（`lines.push()`、`row.get()`），局部容器
+ * 的操作不是仓库间调用关系。
  * @param {{name:string, owner?:string, receiver?:string, receiverType?:string,
  *   receiverChain?:string}} site - 调用点。
  * @param {string} receiver - 调用点的 receiver（非空）。
@@ -2182,7 +2183,7 @@ function resolveCallSite(site, file, ctx) {
 
 /** 无类型证据 receiver 上的 JS 内置实例方法（Array/Map/Set/String/Object/Promise
  *  的高频成员）：局部集合的操作不是仓库间调用关系，无证据时计 external；
- *  有导入绑定/赋值来源/本地类证据的 receiver 不走本表（怕漏真边）。 */
+ *  有导入绑定/赋值来源/本地类/类型标注证据的 receiver 不走本表（怕漏真边）。 */
 const JS_BUILTIN_INSTANCE_METHODS = new Set([
   // Array
   'push', 'pop', 'shift', 'unshift', 'map', 'filter', 'forEach', 'reduce', 'reduceRight',
@@ -2200,14 +2201,72 @@ const JS_BUILTIN_INSTANCE_METHODS = new Set([
   'then', 'catch', 'finally', 'hasOwnProperty', 'isPrototypeOf',
   'propertyIsEnumerable',
 ])
-/** 支持内置实例方法判定的 JS 家族语言。 */
-const JS_BUILTIN_INSTANCE_LANGS = new Set(['javascript', 'typescript', 'jsx', 'tsx', 'mjs', 'cjs'])
+
+/** 无类型证据 receiver 上的 Python 内置实例方法（dict/list/set/str/bytes/
+ *  datetime/re.Match/re.Pattern/pathlib/hashlib 对象的高频成员）：
+ *  与 JS 表同口径——局部容器/字符串/路径对象的操作不是仓库间调用关系，
+ *  无证据时计 external；self/cls receiver（类内方法调用，由 owner 与继承
+ *  链收窄）和有任何类型证据的 receiver 不走本表。 */
+const PY_BUILTIN_INSTANCE_METHODS = new Set([
+  // dict / list / set
+  'get', 'setdefault', 'pop', 'popitem', 'items', 'keys', 'values', 'update',
+  'clear', 'copy', 'append', 'extend', 'insert', 'remove', 'count', 'index',
+  'reverse', 'sort', 'add', 'discard', 'union', 'intersection', 'difference',
+  'issubset', 'issuperset',
+  // str / bytes
+  'strip', 'lstrip', 'rstrip', 'split', 'rsplit', 'splitlines', 'join', 'find',
+  'rfind', 'replace', 'lower', 'upper', 'casefold', 'title', 'capitalize',
+  'encode', 'decode', 'startswith', 'endswith', 'isdigit', 'isalpha', 'isalnum',
+  'isspace', 'zfill', 'center', 'ljust', 'rjust', 'partition', 'rpartition',
+  'removeprefix', 'removesuffix', 'translate',
+  // datetime / re.Match / re.Pattern / hashlib
+  'strftime', 'strptime', 'timestamp', 'fromisoformat', 'isoformat', 'utcoffset',
+  'group', 'groups', 'groupdict', 'span', 'start', 'end', 'expand', 'finditer',
+  'findall', 'fullmatch', 'hexdigest', 'digest',
+  // pathlib
+  'exists', 'is_file', 'is_dir', 'resolve', 'rglob', 'glob', 'iterdir', 'mkdir',
+  'rmdir', 'unlink', 'rename', 'as_posix', 'relative_to', 'with_suffix',
+  'with_name', 'expanduser', 'is_absolute', 'stat', 'touch', 'stem', 'suffix',
+  'parts', 'parents',
+])
 
 /**
- * 判定"无类型证据 receiver + JS 内置实例方法名"的调用：receiver 没有导入
- * 绑定、赋值来源（生产者）或本地类声明证据时，方法名在 JS 内置实例方法
- * 表中即视为内置方法调用（external）。任一类型证据存在则返回 false，
- * 保持原裁决口径（生产者可能指向仓库内类的构造，不猜）。
+ * 语言 → 该语言的内置实例方法表。receiver 无任何类型证据时，表内方法名
+ * 的调用计 external；不在表中的语言（Go/Rust/Java 等）没有这层快捷判定。
+ * @type {Map<string, Set<string>>}
+ */
+const BUILTIN_INSTANCE_TABLES = new Map([
+  ['python', PY_BUILTIN_INSTANCE_METHODS],
+  ['javascript', JS_BUILTIN_INSTANCE_METHODS],
+  ['typescript', JS_BUILTIN_INSTANCE_METHODS],
+  ['jsx', JS_BUILTIN_INSTANCE_METHODS],
+  ['tsx', JS_BUILTIN_INSTANCE_METHODS],
+  ['mjs', JS_BUILTIN_INSTANCE_METHODS],
+  ['cjs', JS_BUILTIN_INSTANCE_METHODS],
+])
+
+/**
+ * 隐式实例 receiver：类内方法调用的自引用，由 owner 归属与继承链收窄处理，
+ * 绝不走内置实例方法快捷判定（`this.push()`/`self.get()` 调本类同名方法时
+ * 必须保留原裁决）。Python 用 self/cls，JS 家族用 this，super 两种都有。
+ * @param {string} receiver - 调用点的 receiver。
+ * @param {string} lang - 语言 id。
+ * @returns {boolean} 自引用 receiver 为 true。
+ */
+function isImplicitInstanceReceiver(receiver, lang) {
+  if (receiver === 'super') return true
+  if (lang === 'python') return receiver === 'self' || receiver === 'cls'
+  return receiver === 'this'
+}
+
+/**
+ * 判定"无类型证据 receiver + 内置实例方法名"的调用：receiver 没有导入
+ * 绑定、赋值来源（生产者）、本地类声明或类型标注证据、也不是 self/this/
+ * cls/super 自引用时，方法名在该语言的内置实例方法表中即视为内置方法调用
+ * （external）。任一类型证据存在则返回 false，保持原裁决口径（生产者可能
+ * 指向仓库内类的构造，不猜）。注意 receiverType 只在指向**仓库内类**时
+ * 算证据：`seen = new Map()` 推断出的 `Map` 是内置类型，局部 Map 的
+ * `.set()` 仍走快捷判定，否则唯一同名候选会建假边。
  * @param {{name:string, owner?:string, receiver?:string, receiverType?:string,
  *   receiverChain?:string}} site - 调用点。
  * @param {string} receiver - 调用点的 receiver（非空）。
@@ -2216,9 +2275,12 @@ const JS_BUILTIN_INSTANCE_LANGS = new Set(['javascript', 'typescript', 'jsx', 't
  * @returns {boolean} 判为内置方法调用为 true。
  */
 function isUntypedReceiverBuiltinCall(site, receiver, file, ctx) {
-  if (!JS_BUILTIN_INSTANCE_LANGS.has(file.lang ?? '') || !JS_BUILTIN_INSTANCE_METHODS.has(site.name)) {
-    return false
-  }
+  const lang = file.lang ?? ''
+  const table = BUILTIN_INSTANCE_TABLES.get(lang)
+  if (!table || !table.has(site.name)) return false
+  if (isImplicitInstanceReceiver(receiver, lang)) return false
+  if (typeof site.receiverType === 'string' && site.receiverType
+      && ctx.classPaths.has(site.receiverType)) return false
   if (ctx.fileBindings?.get(receiver)) return false
   const fileOrigins = ctx.receiverOrigins.get(file.path)
   if (receiverOriginFor(fileOrigins, site)) return false

@@ -973,7 +973,7 @@ test('buildCallEdges：Python 内置方法按语言归入 external', () => {
   assert.equal(unresolved, 0)
 })
 
-test('buildCallEdges：Python 内置方法遇到同名本地定义时仍按本地归因', () => {
+test('buildCallEdges：无类型证据 receiver 的 Python 内置方法不再被同名定义认领（v71）', () => {
   const files = [
     {
       path: 'helper.py',
@@ -988,11 +988,12 @@ test('buildCallEdges：Python 内置方法遇到同名本地定义时仍按本�
       callSites: [{ name: 'append', line: 2, owner: 'run', receiver: 'items' }],
     },
   ]
+  // v71 起与 JS 对称：receiver 无导入绑定/赋值来源/本地类/类型标注证据时，
+  // 局部列表的 append 计 external，不再建假边到同名自由函数
+  // （bare 形态的 append() 调用仍按本地归因，见 isExternalCall 的 knownNames 守卫）
   const { calls, external } = buildCallEdges(files)
-  assert.deepEqual(calls, [
-    { from: 'task.py', fromSymbol: 'run', line: 2, to: 'helper.py', toSymbol: 'append' },
-  ], '仓库定义了 append 就不再是外部 API')
-  assert.equal(external, 0)
+  assert.deepEqual(calls, [])
+  assert.equal(external, 1, '局部列表操作不是仓库间调用关系')
 })
 
 test('buildCallEdges：dict 视图、unittest 断言与 logging 级别归入 external', () => {
@@ -1019,7 +1020,7 @@ test('buildCallEdges：dict 视图、unittest 断言与 logging 级别归入 ext
   assert.equal(unresolved, 0)
 })
 
-test('buildCallEdges：新增方法名遇到同名本地定义时仍按本地归因', () => {
+test('buildCallEdges：无类型证据 receiver 的 Python 内置视图方法不再被同名定义认领（v71）', () => {
   const files = [
     {
       path: 'helper.py',
@@ -1034,11 +1035,10 @@ test('buildCallEdges：新增方法名遇到同名本地定义时仍按本地归
       callSites: [{ name: 'items', line: 2, owner: 'run', receiver: 'rows' }],
     },
   ]
+  // 同上（v71）：rows 是无类型证据的局部变量，dict 视图方法计 external
   const { calls, external } = buildCallEdges(files, [])
-  assert.equal(external, 0, '仓库定义了 items 时不会把它当外部')
-  assert.deepEqual(calls, [
-    { from: 'task.py', fromSymbol: 'run', line: 2, to: 'helper.py', toSymbol: 'items' },
-  ])
+  assert.equal(external, 1)
+  assert.deepEqual(calls, [])
 })
 
 test('buildCallEdges：诊断收集器只记录 unresolved 调用点', () => {

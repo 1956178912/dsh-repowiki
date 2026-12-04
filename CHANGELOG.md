@@ -5,6 +5,61 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.397.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph accuracy: untyped-receiver Python built-in instance methods now
+  count as external (parser v71)**: fourth round of the diagnostics-driven fix
+  chain, symmetric with the JS mechanism shipped in v70. `npm run diagnose:calls`
+  on AITester showed `get` alone accounting for 4,627 of 6,593 ambiguous sites
+  (`row.get(…)`, `state.get(…)`, `record.get(…)` are dict access on locals with
+  no type evidence), and because the repository defines several `get` methods
+  every such site was either a false edge (single candidate) or inflated
+  ambiguity (several candidates). Fix in `src/callgraph.js`: a curated
+  `PY_BUILTIN_INSTANCE_METHODS` table (dict/list/set/str/bytes/datetime/
+  re.Match/re.Pattern/pathlib/hashlib members) joins the JS table behind
+  `BUILTIN_INSTANCE_TABLES`, and `isUntypedReceiverBuiltinCall` now selects the
+  table by language and demands that all evidence axes be empty — no import
+  binding, no assignment origin, no local class, no type annotation that points
+  at a repository class, and no implicit-instance receiver. `this`/`self`/`cls`/
+  `super` never take the shortcut, which also closes a v70 regression found by a
+  minimal repro this round: `this.push()` inside a JS class defining its own
+  `push` had been classified external because the self-reference was not
+  excluded; it keeps its owner/inheritance-chain attribution again. The
+  `receiverType` axis is new for JS/TS too and proved subtler than expected:
+  the first attempt honored every annotation, which let `seen = new Map()`
+  receivers (inferred type `Map`, not a repository class) escape the shortcut
+  and built 26 false edges to this repository's own module-local `set` helpers;
+  annotations now count as evidence only when they name a repository class.
+  Quantified on the three corpora: AITester ambiguous 6,593 →
+  **3,097 (−53%)** with `get` 4,627 → 1,231 (the remainder carries real type
+  evidence and stays ambiguous by design); skillspector keeps all real edges, loses
+  **7 false edges** — each verified in source as a pathlib `Path.resolve()`
+  call (`args.input_dir.resolve()`, `yara_rules_dir.resolve()`,
+  `tmp_path.resolve()`, …) previously mis-attributed to the repository's own
+  `input_handler.resolve` method — and unresolved 182 → 167; the self-index
+  changes only by four new edges from the added tests and helper (ambiguous
+  and unresolved byte-identical to baseline). Two AITester sites newly appear
+  in the unresolved list because the 20,000-call cap moved as ambiguity moved
+  to external — they were silently dropped before, their verdict is unchanged.- Benchmark decoy correction: `bench.mjs`'s receiver-provenance and
+  closure-capture segments used built-in method names (`findall`, `group`) as
+  the mis-attribution decoy; v71's shortcut now correctly intercepts those, so
+  the decoys moved to non-builtin names (`parse_pattern`) so the segments keep
+  proving the origin-evidence path.
+
+### Added
+
+- `test/callgraph-builtin-method-py.test.js` (10 tests): single-candidate false
+  edge elimination, multi-candidate ambiguity absorption, `self`/`cls` local
+  attribution preserved, assignment-origin / type-annotation / local-class
+  evidence keeps real edges, table coverage across the container, string,
+  datetime, regex, pathlib and hashlib families, custom same-name methods keep
+  the original verdict, and non-Python languages are unaffected. The JS suite
+  gains four tests: the `this`/`super` v70 regression guard, type-annotation
+  evidence (repository class vs builtin type), and unchanged behavior for
+  annotated receivers.
+
 ## [0.396.0] - 2026-12-04
 
 ### Fixed

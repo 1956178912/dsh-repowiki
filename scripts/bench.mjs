@@ -213,14 +213,16 @@ function benchBarrelAttribution() {
 
 /**
  * receiver 来源证明基准：外部生产者绑定的对象，其方法调用既不该建边，
- * 也不该留 unresolved。仓库里同时存在同名自由函数 findall，未证明来源时
- * 会被错误认领（对照行）。
+ * 也不该留 unresolved。仓库里同时存在同名自由函数 parse_pattern，未证明
+ * 来源时会被错误认领（对照行）。对照名刻意选**非**内置方法名：v71 起无
+ * 类型证据 receiver 的内置实例方法已被 external 快捷判定拦截，不再产生
+ * 假认领，只有普通名字才保留这条对照信号。
  * @returns {void}
  */
 function benchReceiverProvenance() {
   const originCalls = 200
   const originSites = Array.from({ length: originCalls }, (_, i) =>
-    ({ name: 'findall', line: i + 3, owner: 'run', ownerParent: '', receiver: 'TOKEN' }))
+    ({ name: 'parse_pattern', line: i + 3, owner: 'run', ownerParent: '', receiver: 'TOKEN' }))
   const originFiles = [
     {
       path: 'src/regex.py',
@@ -229,7 +231,7 @@ function benchReceiverProvenance() {
       receiverOrigins: [{ name: 'TOKEN', producer: 're.compile', line: 1, owner: '' }],
       callSites: originSites,
     },
-    { path: 'src/utils.py', lang: 'python', symbols: [{ name: 'findall', kind: 'function', line: 1, endLine: 2 }] },
+    { path: 'src/utils.py', lang: 'python', symbols: [{ name: 'parse_pattern', kind: 'function', line: 1, endLine: 2 }] },
   ]
   const withOrigins = buildCallEdges(originFiles)
   const noOrigins = buildCallEdges([{ ...originFiles[0], receiverOrigins: [] }, originFiles[1]])
@@ -245,7 +247,9 @@ function benchReceiverProvenance() {
 
 /**
  * 多绑定合取 + 闭包捕获基准：外层函数里同一名字被两个外部来源反复绑定，
- * 内层闭包调用其方法；仓库另有一个同名自由函数 group 制造误认领对照。
+ * 内层闭包调用其方法；仓库另有一个同名自由函数 parse_match 制造误认领
+ * 对照（对照名刻意选**非**内置方法名：v71 起无类型证据 receiver 的内置
+ * 实例方法已被 external 快捷判定拦截，不再产生假认领）。
  * @returns {void}
  */
 function benchClosureCapture() {
@@ -259,7 +263,7 @@ function benchClosureCapture() {
     '    for match in PATTERN_B.finditer(manifest):',
     '        picks.append(match)',
     '    def inner(i):',
-    ...Array.from({ length: closureCalls }, (_, i) => `        match.group(${i})`),
+    ...Array.from({ length: closureCalls }, (_, i) => `        match.parse_match(${i})`),
     '    return inner(0)',
   ].join('\n')
   const closureSymbols = extractSymbols(closureCode, 'python')
@@ -274,7 +278,7 @@ function benchClosureCapture() {
   const decoy = {
     path: 'src/utils.py',
     lang: 'python',
-    symbols: [{ name: 'group', kind: 'function', line: 1, endLine: 2 }],
+    symbols: [{ name: 'parse_match', kind: 'function', line: 1, endLine: 2 }],
   }
   const withClosure = buildCallEdges([closureFile, decoy])
   const withoutClosure = buildCallEdges([{ ...closureFile, receiverOrigins: [] }, decoy])

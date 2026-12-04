@@ -77,6 +77,73 @@ test('receiver 是本地类名时保持原裁决', () => {
   assert.equal(external, 0)
 })
 
+test('this/super receiver 调本类同名方法保持建边（v71 回归守卫）', () => {
+  const files = [
+    {
+      path: 'a.js', lang: 'javascript',
+      symbols: [
+        { name: 'Stack', kind: 'class', line: 1 },
+        { name: 'push', kind: 'method', line: 2, parent: 'Stack' },
+        { name: 'run', kind: 'method', line: 4, parent: 'Stack' },
+      ],
+      callSites: [
+        { name: 'push', line: 5, owner: 'run', ownerParent: 'Stack', receiver: 'this' },
+        { name: 'push', line: 6, owner: 'run', ownerParent: 'Stack', receiver: 'super' },
+      ],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files, [])
+  // v70 引入的快捷判定曾漏掉 this/super：类内自引用调用被误判 external，
+  // v71 起自引用 receiver 一律走 owner/继承链收窄的原裁决
+  assert.equal(calls.length, 2, 'this.push 与 super.push 都建边到本类方法')
+  assert.equal(external, 0)
+})
+
+test('有类型标注证据的 receiver 保持正常解析', () => {
+  const files = [
+    {
+      path: 'a.ts', lang: 'typescript',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 5 }],
+      callSites: [{ name: 'get', line: 2, owner: 'run', receiver: 'store', receiverType: 'Store' }],
+    },
+    {
+      path: 's.ts', lang: 'typescript',
+      symbols: [
+        { name: 'Store', kind: 'class', line: 1 },
+        { name: 'get', kind: 'method', line: 3, parent: 'Store' },
+      ],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files, [])
+  // receiverType 是明确的类型证据（`store: Store = …`），不走 external 捷径
+  assert.equal(calls.length, 1)
+  assert.equal(external, 0)
+})
+
+test('receiverType 是内置类型时不阻断快捷判定', () => {
+  const files = [
+    {
+      path: 'a.ts', lang: 'typescript',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 5 }],
+      // `const seen = new Map()` 推断出的 receiverType 是内置类型 Map：
+      // 不是仓库类，`.set()` 仍按内置实例方法计 external，否则唯一同名
+      // 候选（如模块内的 `const set = …`）会被误建边
+      callSites: [{ name: 'set', line: 2, owner: 'run', receiver: 'seen', receiverType: 'Map' }],
+    },
+    {
+      path: 'b.ts', lang: 'typescript',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 3 }],
+      callSites: [],
+    },
+  ]
+  const files2 = files.concat([
+    { path: 'c.ts', lang: 'typescript', symbols: [{ name: 'set', kind: 'function', line: 1, endLine: 2 }] },
+  ])
+  const { external, calls } = buildCallEdges(files2, [])
+  assert.equal(external, 1, '局部 Map 的 set 计 external')
+  assert.equal(calls.length, 0, '不建假边到同名自由函数 set')
+})
+
 test('内置方法表覆盖常用 Array/Map/String/Promise 成员', () => {
   const files = [{
     path: 'a.js', lang: 'javascript',

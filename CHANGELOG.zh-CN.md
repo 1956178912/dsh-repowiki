@@ -3,6 +3,34 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.397.0] - 2026-12-04
+
+- **调用图准确性：无类型证据 receiver 的 Python 内置实例方法调用计 external
+  （解析器 v71）**：诊断驱动修复链第四轮，与 v70 的 JS 机制对称。AITester
+  6,593 个歧义点中 `get` 独占 4,627——全是 `row.get(…)`/`state.get(…)` 这类
+  局部字典访问（receiver 无任何类型证据），仓库内又有多个 `get` 定义，于是
+  单候选建假边、多候选产假歧义。修复：`PY_BUILTIN_INSTANCE_METHODS`
+  （dict/list/set/str/bytes/datetime/re/pathlib/hashlib 成员）与 JS 表并入
+  `BUILTIN_INSTANCE_TABLES`，`isUntypedReceiverBuiltinCall` 按语言选表并要求
+  五轴证据全空（导入绑定/赋值来源/本地类/指向仓库类的类型标注/自引用）。
+  同一轮还修复了 v70 的一个回归（最小复现发现）：`this.push()` 在自定义了
+  `push` 的 JS 类里曾被误判 external——自引用 receiver（this/self/cls/super）
+  现在一律走 owner/继承链收窄；`receiverType` 只在指向**仓库类**时算证据
+  （`seen = new Map()` 推断出的 `Map` 不算，否则会给本仓库模块级 `set` 帮助
+  函数建 26 条假边——第一版实现踩了这个坑，已修正并有守卫测试）。
+  量化：AITester ambiguous 6,593→**3,097（−53%）**（`get` 4,627→1,231，余下
+  的带真实类型证据、按设计保持歧义）；skillspector 保留全部真边、**消除 7
+  条假边**（逐个核对源码均为 pathlib `Path.resolve()`，此前被误归因到仓库
+  `input_handler.resolve` 方法）、unresolved 182→167；自索引仅因新增测试与
+  helper 多 4 条边，ambiguous/unresolved 与基线逐项一致。AITester 新出现的
+  2 个 unresolved 是 20,000 调用边上限截断点随歧义外移而移动的结果——此前
+  被静默丢弃，裁决本身未变。
+- 基准对照修正：bench.mjs 的 receiver 来源/闭包捕获段此前用内置方法名
+  （`findall`/`group`）做"误认领"诱饵，v71 会正确拦截它们，诱饵改为非内置
+  名（`parse_pattern`），继续证明来源证据路径。
+- 新增 10 个 Python 侧测试 + 4 个 JS 侧测试覆盖各裁决分支（含 v70 回归
+  守卫与类型标注证据口径）。
+
 ## [0.396.0] - 2026-12-04
 
 - **调用图准确性：无类型证据 receiver 的 JS 内置实例方法调用计 external
