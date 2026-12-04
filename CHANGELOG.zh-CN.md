@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.389.0] - 2026-12-04
+
+- **分支覆盖率批次八：transfer fake-fs 专项（纯测试）**：
+  一个新测试文件（13 个测试，无产品代码变更），transfer.js 分支
+  91.51 → 97.52（行覆盖 100）。copyTree——24 层深度上限计失败停探、
+  条目循环中途取消（预取消之外的第二条信号路径）、失败明细 20 条
+  封顶（21 个坏文件报 20 条明细 + 21 skipped）。readSnapshotManifest
+  ——stat 抛错退回直接读取、损坏 JSON 与非缺失读取错误（EACCES 仍
+  exists=true）分开报告、maxBytes 仅正整数生效且恰好等于上限仍允许。
+  writeSnapshotManifest 的 partial 标记可回读。verifySnapshot——非整数
+  limit 回退默认、/not found/i 消息判 missing 而其他错误判 unreadable、
+  上限截断标 capped、绝对路径/../重复/非字符串字段四类条目计 invalid。
+  dirHasContent 的 resolve/stat/listDir 三处抛错均判 false。两处期望被
+  probe 纠正：反斜杠归一产生合法路径而非重复；清单大小恰好等于上限
+  不拒绝（严格大于才拒绝）。全仓 branches 92.11 → 92.19，九项门禁全绿；
+  无解析器或 schema 变更。
+
 ## [0.388.0] - 2026-12-04
 
 - **分支覆盖率批次七：结构性不可达台账的 C 类推进（纯测试）**：

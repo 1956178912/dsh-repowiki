@@ -5,6 +5,35 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.389.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch eight: transfer fake-fs sweep (test-only)**:
+  one new test file (13 tests, no product-code changes).
+  `test/transfer-edges.test.js` lifts `transfer.js` branches
+  91.51 → 97.52 (100% lines).
+  `copyTree`: the 24-level depth cap failing the oversized directory,
+  mid-iteration cancellation (the second signal path beyond the
+  pre-cancelled case), and the 20-item failure-detail cap (21 bad files
+  report 20 details and 21 skipped).
+  `readSnapshotManifest`: `stat` throwing falls back to a direct read,
+  corrupt JSON text vs non-missing read errors reported separately
+  (EACCES still reports `exists: true`), and `maxBytes` accepting only
+  positive integers with the exact-equal boundary still allowed.
+  `writeSnapshotManifest`: the `partial` flag round-trips into the file.
+  `verifySnapshot`: non-integer limits fall back to the default, messages
+  matching `/not found/i` count as missing while other read errors count
+  as unreadable, the cap marks `capped`, and entries with absolute
+  paths / `..` traversal / duplicate paths / non-string fields count as
+  invalid. `dirHasContent`: resolve / stat / listDir failures all yield
+  false.
+  Expectation corrections found by probe: backslash normalization
+  produces a legal path (not a duplicate), and the exact-equal manifest
+  size is still allowed (only strictly larger is rejected).
+  Whole-suite branches 92.11 → 92.19 with all nine gates green; no
+  parser or schema change.
+
 ## [0.388.0] - 2026-12-04
 
 ### Changed
