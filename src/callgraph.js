@@ -1202,10 +1202,39 @@ function ownerOfLine(callables, ownerLine) {
 }
 
 /**
+ * 判定方法调用是否以**匿名 receiver**（遮蔽后无名字的字面量）调用：调用名
+ * 前紧邻 1–2 个连续 `.`（成员访问；≥3 个是展开运算符 `...f(`，非成员访问），
+ * 且点号前（跳过空白）不是标识符字符、也不是 `)`/`]`/`}`（求值结果）或
+ * `?`（可选链 `x?.name(`——receiver 是点号前**有名的**表达式）。
+ * 遮蔽器把字符串/数字/正则字面量整体替换为空白（引号也消去），故
+ * `'x'.split(...)`、`"".padStart(...)`、`` `${a}`.trim() ``、`40..toFixed()`
+ *、`/re/.test(...)` 在遮蔽行里都呈 `…<非标识符字符><空白>.name(` 形态；
+ * `foo().bar()`、`arr[i].run()`、`x?.y.run()` 的 receiver 是求值结果、可能
+ * 指向仓库对象，保持原 bare 口径（已知债务：函数返回值 receiver 需类型/
+ * 数据流分析，不在此猜测）。
+ * @param {string} line - 遮蔽后的源码行。
+ * @param {number} nameStart - 调用名在行内的起始位置。
+ * @returns {boolean} receiver 是匿名字面量为 true。
+ */
+function isAnonymousReceiver(line, nameStart) {
+  let i = nameStart - 1
+  while (i >= 0 && (line[i] === ' ' || line[i] === '\t')) i -= 1
+  // 连续点号：1–2 个是成员访问（`'a'.x` / `40..x`），≥3 个是展开（`...f(`）
+  let dots = 0
+  while (i >= 0 && line[i] === '.') { dots += 1; i -= 1 }
+  if (dots === 0 || dots >= 3) return false
+  while (i >= 0 && (line[i] === ' ' || line[i] === '\t')) i -= 1
+  if (i < 0) return false
+  const ch = line[i]
+  return !/[A-Za-z0-9_$)\]}?]/.test(ch)
+}
+
+/**
  * 提取单行的全部调用点：捕获可选限定符（`name(`、`recv.name(`、
  * `a.b.c.name(`），receiver 保持末段（兼容既有语义），多段（≥2）时
- * 额外记完整链 receiverChain 供归因层降级到链根查来源；关键字与
- * 定义行上的签名不计。达到单文件调用点上限即停。
+ * 额外记完整链 receiverChain 供归因层降级到链根查来源；匿名 receiver
+ * （字面量调用 `'x'.split(`）额外记 receiverAnonymous；
+ * 关键字与定义行上的签名不计。达到单文件调用点上限即停。
  * @param {string} line - 遮蔽后的源码行。
  * @param {number} ownerLine - 当前行号（1-based）。
  * @param {string|null} owner - 归属符号名。
@@ -1225,9 +1254,11 @@ function matchSitesForLine(line, ownerLine, owner, ownerParent, definedHere, key
     const segs = qual.length > 0 ? qual.split('.').map(seg => seg.trim()).filter(Boolean) : []
     const receiver = segs.length > 0 ? segs[segs.length - 1] : ''
     const receiverChain = segs.length > 1 ? segs.join('.') : undefined
+    const receiverAnonymous = receiver === '' && isAnonymousReceiver(line, match.index + qual.length)
     if (!keywords.has(name) && !definedHere.has(name)) {
       sites.push({
         name, line: ownerLine, owner, ownerParent, receiver,
+        ...(receiverAnonymous ? { receiverAnonymous: true } : {}),
         ...(receiverChain ? { receiverChain } : {}),
         ...(receiver && receiverTypes.has(receiver) ? { receiverType: receiverTypes.get(receiver) } : {}),
       })
@@ -2128,6 +2159,16 @@ function resolveCallSite(site, file, ctx) {
   // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
   const chainRoot = receiverChainRoot(site)
+  // 匿名 receiver（`'x'.split(...)`）：receiver 是字面量，永远不是仓库
+  // 符号绑定——方法名属于该语言的内置实例方法或通用原型方法表时计
+  // external，否则计 unresolved；绝不走候选枚举（裸调用可能被同名仓库
+  // 函数错误认领成假边）。isExternalCall 不传 knownNames：字面量不可能
+  // 调用仓库函数，同名守卫对匿名 receiver 无意义
+  if (site.receiverAnonymous) {
+    const table = BUILTIN_INSTANCE_TABLES.get(file.lang ?? '')
+    if (table?.has(site.name)) return { status: 'external' }
+    return isExternalCall(site, file.lang) ? { status: 'external' } : { status: 'unresolved' }
+  }
   if (isExternalReceiverBinding(ctx.externalInfo, site, receiver, chainRoot)) {
     return { status: 'external' }
   }

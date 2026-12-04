@@ -5,6 +5,54 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.398.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph accuracy: method calls on anonymous literal receivers no longer
+  build false edges (parser v72)**: `npm run diagnose:calls` on this repository
+  showed `repeat` as the largest unresolved name (50 sites) — every one was
+  `'a'.repeat(40)`-style string-literal calls, and the same shape hides
+  false edges elsewhere. The masking pipeline blanks string/number/regex
+  literals including their quotes, so `'x'.split(...)`, `"".padStart(...)`,
+  `` `${x}`.trim() ``, `/re/.test(s)` and `40..toFixed(2)` all collapse into
+  bare call sites indistinguishable from real bare calls: a same-named
+  repository function claims them (single candidate → false edge) or they
+  report as fake recall gaps. Fix in `src/callgraph.js`:
+  `isAnonymousReceiver` detects on the masked line that the dot before the
+  callee is preceded by a non-identifier, non-`)`/`]`/`}`/`?` character
+  (consecutive-dot count separates `40..x` from the spread `...f(`), and
+  `matchSitesForLine` records the additive optional `receiverAnonymous` on
+  the site; `resolveCallSite` adjudicates before candidate enumeration —
+  language built-in instance table or the shared prototype-method table hit
+  counts as external, everything else as unresolved, never a repository
+  edge. `)`/`]`/`}` (function-result/bracket receivers) and `?` (optional
+  chaining `x?.y.run()`) are deliberately excluded: those receivers can name
+  repository objects and keep the established bare-candidate semantics
+  (known debt, documented as needing data-flow analysis). Quantified on the
+  three corpora: this repository unresolved 288 → 238 (`repeat` −50) with
+  ambiguous unchanged and no edges lost; AITester loses **one false edge** —
+  `"{} 模型 × …".format(...)` in `scripts/run_all_tests.py` was attributed to
+  the repository's own `utils/logging_utils.format` — and one previously
+  cap-dropped real edge is disclosed as the 20,000-call edge cap moves;
+  skillspector is field-for-field unchanged. The remaining largest
+  self-index unresolved block is `act` (61 sites, all
+  `import { act } from './lib/dom-harness.mjs'` where the harness does
+  `const act = React.act`): that needs a cross-file external-alias proof
+  (module-level binding of an imported member re-exported to other files);
+  measured at 0 sites in AITester and skillspector, so it stays a documented
+  debt rather than a schema-level mechanism.
+
+### Added
+
+- `test/callgraph-anonymous-receiver.test.js` (9 tests): literal builtin
+  methods external (JS + Python instance tables and the shared
+  prototype-method fallback for RegExp `test`/`exec`), out-of-table names
+  never claimed by same-named repository functions, optional chains /
+  function results / spread calls / identifier receivers keep the original
+  verdict, real-source extraction marking, non-table languages, and
+  old-index compatibility (sites without the new field behave as before).
+
 ## [0.397.0] - 2026-12-04
 
 ### Fixed

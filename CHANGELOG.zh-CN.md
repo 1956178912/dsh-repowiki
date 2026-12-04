@@ -3,6 +3,30 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.398.0] - 2026-12-04
+
+- **调用图准确性：字面量 receiver 的方法调用不再建假边（解析器 v72）**：
+  自仓库 unresolved 榜首 `repeat`（50 站点）全是 `'a'.repeat(40)` 这类
+  字符串字面量调用；遮蔽器把字符串/数字/正则字面量连同引号整体抹成
+  空白，`'x'.split(...)`、`"".padStart(...)`、`` `${x}`.trim() ``、
+  `/re/.test(s)`、`40..toFixed(2)` 全部塌缩成与真 bare 调用无异的站点：
+  同名仓库函数单候选时建假边，无候选时计入假召回缺口。修复：
+  `isAnonymousReceiver` 在遮蔽行判定调用名前的点号由非标识符、非
+  `)`/`]`/`}`/`?` 字符开始（连续点号计数区分 `40..x` 与展开 `...f(`），
+  提取层记可选 `receiverAnonymous` 字段，归因层在候选枚举前裁决——
+  语言内置实例方法表或通用原型方法表命中计 external、表外名称计
+  unresolved，绝不建仓内边。`)`/`]`/`}`（求值结果 receiver）与 `?`
+  （可选链）刻意排除：这些 receiver 可能指向仓库对象，保持既有 bare
+  候选口径（已知债务，需数据流分析）。量化：自仓库 unresolved 288→238
+  （repeat −50）、ambiguous 不变、无真边丢失；AITester **消除 1 条假边**
+ （`"{} 模型 × …".format(...)` 此前被误归因到仓库的
+  `utils/logging_utils.format`），另因 20,000 边上限截断点移动多披露
+  1 条此前被静默丢弃的真边；skillspector 逐字段不变。剩余最大自索引
+  unresolved 块 `act`（61 站点，harness 里 `const act = React.act` 再
+  导出）需要跨文件外部别名证明——AITester/skillspector 均为 0 站点，
+  按项目判定标准记为已知债务，不为此引入 schema 级机制。
+- 新增 9 个测试覆盖各裁决分支（含旧索引缺字段时的兼容口径）。
+
 ## [0.397.0] - 2026-12-04
 
 - **调用图准确性：无类型证据 receiver 的 Python 内置实例方法调用计 external
