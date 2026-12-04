@@ -98,31 +98,31 @@
 | L68–69 | `fromSymbol` 非字符串 → `moduleSites += 1` | **C：可测**（call 无 fromSymbol 的一条路径） |
 | L250 | 排序决胜三元 `: a.path < b.path ? -1 : 1` 等 | **C：可测**（同 path 不同 symbol 的排序输入） |
 
-## 模块现状（<92% 分支，截至本台账）
+## 模块现状（<92% 分支，截至 v0.389.0）
 
 | 模块 | 分支 % | 主导缺口分类 |
 |---|---|---|
 | client.js | 87.29 | B（DOM 渲染分支） |
-| call-insights.js | 85.83 | A（Tarjan 不变量）+ 少量 C |
+| call-insights.js | 86.82 | A（Tarjan 不变量；C 类已 R34 清完） |
 | indexer.js | 87.63 | A（防御默认密集）+ B（条件表达式探针无法定位） |
 | hybrid-search.js | 87.64 | A/B（降级路径与防御默认） |
 | tool-context.js | 87.92 | B（子代理交互错误路径） |
 | tool-impact.js | 88.01 | B（execute 触发的 notes 分支） |
 | architecture-page.js | 90.68 | B/C |
-| tool-extract.js | 90.73 | B（已从 86.43 提升） |
+| tool-extract.js | 90.73 | B（R31 已从 86.43 提升） |
 | tool-memory.js | 90.74 | B |
 | tool-index.js | 90.91 | B |
 | graph-rank.js | 91.07 | A（本文案例 1：天花板，真实 ≈100） |
-| tool-export.js | 91.11 | C |
-| references.js | 91.33 | C |
-| usages.js | 91.43 | C |
+| tool-export.js | 91.11 | C（render 条件展开；V8 不细分三元支） |
 | stack.js | 91.49 | C |
-| transfer.js | 91.51 | C |
 | impact.js | 91.57 | C（R32 已从 87.21 提升） |
 | tool-edit.js | 91.67 | C |
+| usages.js | 91.43 | C |
 
-已清零或接近的参照：`sfc.js` 100（R33）、`util.js` 98.70、`duplicates.js` 97.01、
-`unused-exports.js` 98.39、`complexity.js` 96.30、`prompts.js` 95.00、`layers.js` 95.00。
+已清零或接近的参照：`sfc.js` 100（R33）、`transfer.js` 97.52（R35，
+行覆盖 100）、`util.js` 98.70、`duplicates.js` 97.01、`unused-exports.js`
+98.39、`complexity.js` 96.30、`prompts.js` 95.00、`layers.js` 95.00、
+`references.js` 95.03（R34）。
 
 ## 天花板估算与维持策略
 
@@ -136,6 +136,23 @@
   3. 本台账随版本滚动：每轮批次更新模块表，A 类条目附偏移量解码证据；
   4. 模块若因重构出现新的 A 类代码，先评估能否改为 narrowing（`if (key in map)`）
      而非 `??`，减少不可达分支的总量。
+
+## 回归保护：覆盖率批次的 A/B 零回归证据
+
+覆盖率批次全部为纯测试变更（无产品代码改动、无解析器 bump），其不破坏
+索引行为的最强证据是**真实语料 A/B**：对两个第三方仓库用基准版本与当前
+版本分别构建完整索引，归一化 `generatedAt` / `durationMs` 后逐字段比对。
+
+- 方法：`git worktree add <基线标签>` + `node /tmp/ab-index-r23.mjs <checkout>
+  <目标仓库> <输出>`（脚本经 fake-fs 直接驱动 `buildIndex`，不经工具层）。
+- 最近一次结果（v0.385.0 → v0.389.0，即四个覆盖率批次 R32–R35 之后）：
+  - AITester（1000 文件 / 21741 符号 / 4284 边 / 20000 调用）：
+    **逐字段完全一致**（含 stats 全量与 files/edges/calls 数组）。
+  - skillspector（181 文件 / 3407 符号 / 639 边 / 4601 调用）：
+    **逐字段完全一致**。
+- 结论：92.1% 的分支实绩建立在零行为回归之上；后续每轮纯测试批次建议
+  复跑此 A/B（约 30 秒）作为发布前检查。若批次含解析器改动，
+  A/B 差异应与 `docs/compatibility.md` 的版本链记录逐一对应。
 
 ## 附：台账方法论（供后续轮次复用）
 

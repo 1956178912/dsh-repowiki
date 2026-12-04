@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.390.0] - 2026-12-04
+
+### Changed
+
+- **Real-corpus A/B zero-regression verification plus ledger rollover
+  (docs-only)**: the four coverage batches v0.385.0 → v0.389.0 (R32–R35,
+  +103 tests across 13 modules) were pure test-only changes with no
+  parser bump; their behavioral safety is now proven with a real-corpus
+  A/B run. Both checkouts were built via `git worktree` (baseline tag
+  v0.385.0 vs HEAD) and indexed two third-party repositories through the
+  same fake-fs-driven `buildIndex` harness. AITester (1000 files /
+  21741 symbols / 4284 edges / 20000 calls) and skillspector (181 files
+  / 3407 symbols / 639 edges / 4601 calls) both produced
+  **field-for-field identical** indexes after normalizing
+  `generatedAt` / `durationMs` — no regression from the coverage work.
+  `docs/coverage-ceiling.md` gains a "regression protection" section
+  recording the method, this round's numbers, and the convention to
+  re-run the ~30-second A/B before every pure-test release; its module
+  table rolls forward to v0.389.0 figures (transfer 97.52, references
+  95.03, call-insights 86.82 with its C class exhausted). Compatibility
+  check confirms INDEX_SCHEMA_VERSION 10 / parser v66 still match
+  `docs/compatibility.md`. All nine gates green; no parser, schema, or
+  product-code change.
+
 ## [0.389.0] - 2026-12-04
 
 ### Changed
