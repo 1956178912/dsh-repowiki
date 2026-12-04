@@ -26,7 +26,7 @@ async function diagnose(dir) {
   const diagnostics = []
   /** @type {Array<{path:string,line:number,name:string,receiver:string,lang:string}>} */
   const ambiguousSites = []
-  const { unresolved, ambiguous, external, calls } = buildCallEdges(doc.files, doc.edges, diagnostics, ambiguousSites)
+  const { unresolved, ambiguous, external, calls } = buildCallEdges(doc.files, doc.edges, diagnostics, ambiguousSites, doc.stack?.externalNpmSpecifiers)
   if (doc.stats.callsUnresolved !== unresolved) throw new Error(`unresolved drift: ${doc.stats.callsUnresolved} → ${unresolved}`)
   if (doc.stats.callsAmbiguous !== ambiguous) throw new Error(`ambiguous drift: ${doc.stats.callsAmbiguous} → ${ambiguous}`)
   const tally = (items) => (key) => {

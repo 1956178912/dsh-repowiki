@@ -3,6 +3,38 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.400.0] - 2026-12-04
+
+- **调用图精度：JS/TS 模块对象（默认导入/require 默认/npm 声明 specifier）
+  与解构绑定的外部证明；v71 内置快捷判定改为需要仓库根来源证据
+  （解析器 v74）**：继 v73 诊断后，自仓库仍有 910 未解析（client.js 的
+  273 个 `h = React.createElement` 别名、84 个从外部 React 解构的 hooks、
+  JSDOM/act 等）与镜像假边（`path.resolve`→同文件 resolve、
+  `assert.fail`→verify-branches:fail、本地容器 `.set()/.add()/.push()`
+  被模块级同名助手认领）；AITester 暴露 72 条 `m.group(1)`、46 条 `.count()`、
+  2 条 `str.find(` 假边。四个独立缺口：对象解构不记来源、无调用括号的
+  纯引用产地丢失、JS 默认导入/require 本地名不在 boundModules、非 node: 的
+  JS specifier 一律拒收（package.json 声明的 react 无法证明外部）。修复：
+  parseBindings 记解构来源、producerOf 接受成员链/裸标识符产地、
+  producerProof 把外部模块绑定链根计入外部证明、bareCallOriginIsExternal
+  为 bare 调用作来源外部裁决、来源收集扩展到 bare 调用名、内置快捷判定改由
+  originPotentiallyRepo（含沿文件来源表回溯）门控（裸循环变量产地不再
+  阻塞快捷判定——这正是该绑定首翻时把 AITester 歧义推高 +617 的回归点）；
+  deps.js 记 `const NAME = require('mod')` 默认绑定（同行参数 require 不串名）、
+  import-provenance 接受 npm 声明 specifier、stack 收集
+  externalNpmSpecifiers（workspace/file/link 排除）、indexer 传入第 5 参。
+  三语料量化（未解析/歧义/外部）：AITester 393/3837/47878→388/**3595**/48378、
+  skillspector 169/567/8245→**145**/567/8269、自仓库 910/1192/23043→
+  **544**/**1162**/23485。逐站点 A/B 边 diff 验证：AITester 消除 **120 条假边**、
+  因假边不再占用 2 万全库边上限而**收回 132 条真边**（此前被截的 Synth
+  fixture 方法族）；skillspector 仅未解析改善；自仓库消除 **14 条假边**
+  （调用边 7630→7624）。已知残留债务（新增 1 条假边）：保守门控使
+  src/symbols.js 的 `const { symbols } = cppScanTypeDeclarations(...)` +
+  `symbols.push(...)` 不走快捷判定，被同文件唯一候选 `push` 箭头认领，
+  待返回类型推断（后续解析器版本）解决。索引字段：新增可选
+  stack.externalNpmSpecifiers（缺省视为未声明、回到 node:-only 口径），
+  files[].receiverOrigins 采集范围扩至对象解构；需重建索引生效。
+
 ## [0.399.0] - 2026-12-04
 
 - **调用图覆盖：单文件 500 调用点上限静默截断大文件调用图；提至 4000 并

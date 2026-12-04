@@ -5,6 +5,97 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.400.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph accuracy: external proof for JS/TS module objects (default
+  imports, `require` defaults, npm-declared specifiers) and destructuring
+  bindings; the v71 builtin shortcut now requires repo-rooted origin
+  evidence (parser v74)**: continuing the v73 diagnostics, the self-repo
+  call graph still showed 910 unresolved dominated by `client.js`: 273 `h`
+  (`const h = React.createElement` module-level aliases), 84 React hooks
+  destructured from the external `React` module (`useState`/`useMemo`/
+  `useEffect`/`useRef`), plus `JSDOM`/`act`/`fileURLToPath`. Four
+  independent gaps kept these from proving external: (1) object
+  destructuring (`const { useState } = React`) never recorded origin
+  bindings; (2) `producerOf` returned `''` for member references and bare
+  identifiers without call parentheses (`const h = React.createElement`
+  never produced an origin); (3) JS default-import and
+  `const NAME = require('mod')` local names were not module-object
+  bindings in `boundModules`; (4) `externalImportSpecifier` categorically
+  refused non-`node:` JS specifiers, so a package.json-declared `react`
+  could not be proven external even with everything else in place. The
+  same gaps produced symmetric false edges: `path.resolve(...)` in
+  `scripts/verify-*.mjs` built edges to the same-file `resolve()` helper
+  (3 in verify-arch, ambiguous in verify-wiki/verify-host-tokens/
+  corpus-fixture), `assert.fail(...)` in two test files built edges to
+  `scripts/verify-branches.mjs:fail`, and local `.set()`/`.add()`/`.push()`
+  on Maps/Sets/Arrays resolved to module-local same-name helpers; on
+  AITester v73's cap raise exposed 72 `m.group(1)` false edges to a repo
+  function `group`, 46 `.count()` and 2 `str.find(` likewise. Fix in
+  `src/callgraph.js`: `parseBindings` records per-local-name origins for
+  object destructuring, `producerOf` accepts dotted-member references and
+  bare identifiers as producers, `producerProof` counts an externally
+  bound module-object root as external proof, `bareCallOriginIsExternal`
+  adjudicates bare calls via their origin (`h(...)` when `h`'s chain root
+  is an external module binding), `receiversFromSites`/`extractCalls`
+  extend origin collection to bare callee names, and the untyped-receiver
+  builtin shortcut is gated by the new transitive `originPotentiallyRepo`
+  (only repo-symbol/class roots — including backtracking through the
+  file's origin table, mirroring `transitiveRootExternal` — block the
+  shortcut; a bare `for doc in docs` loop-variable origin does not, which
+  is what first flipping these bindings regressed AITester by +617
+  ambiguous when the gate was mere origin existence). `src/deps.js`
+  `jsRequireRecords` records `const NAME = require('mod')` default
+  bindings (position-verified so same-line argument requires don't
+  alias); `src/import-provenance.js` accepts package.json-declared JS
+  specifiers and enters default-import/require-default local names into
+  `boundModules`; `src/stack.js` collects `stack.externalNpmSpecifiers`
+  (version specs only, `workspace:`/`file:`/`link:` excluded);
+  `src/indexer.js` passes them to `buildCallEdges` (5th parameter).
+  Quantified by `npm run diagnose:calls` on the three corpora
+  (unresolved / ambiguous / external):
+
+  | corpus | v73 | v74 |
+  |---|---|---|
+  | AITester | 393 / 3,837 / 47,878 | 388 / **3,595** / 48,378 |
+  | skillspector | 169 / 567 / 8,245 | **145** / 567 / 8,269 |
+  | self-repo | 910 / 1,192 / 23,043 | **544** / **1,162** / 23,485 |
+
+  Verified by per-site A/B verdict diff (aggregated by target symbol,
+  line numbers normalized): AITester removes **120 false edges** (72
+  Match.group + 46 str/list.count + 2 str.find) and, because those early
+  false edges no longer consume the 20,000-edge global cap, recovers
+  **132 true edges** (`Synth` fixture methods in
+  `tests/test_invocation_caliber_cg.py`, previously cut by the cap);
+  skillspector unchanged apart from the unresolved improvement; self-repo
+  removes **14 false edges** (3 `path.resolve`→same-file `resolve`,
+  2 `assert.fail`→verify-branches:fail, 7 module-local `.set()`,
+  1 `.push()`, 1 `React.createElement`) with call edges 7,630 → 7,624.
+  Known residual debt (1 new false edge, documented): the conservative
+  gate means `const { symbols } = cppScanTypeDeclarations(lines)` +
+  `symbols.push(...)` in `src/symbols.js` keeps the builtin shortcut off
+  (the repo function's return value may be a repo object) and the
+  same-file unique candidate then builds one edge to the module-local
+  `push` arrow; return-type inference (future parser version) resolves
+  it. Index fields: additive optional `stack.externalNpmSpecifiers`
+  (readers treat absence as "no declared packages", reverting to the
+  `node:`-only gate) and a wider `files[].receiverOrigins` collection
+  (same field, JS/TS object destructuring now recorded); rebuild the
+  index for the new attributions.
+
+### Added
+
+- `test/callgraph.test.js` (5 tests, v74): object-destructuring and
+  pure-reference origin extraction, React default-import bare calls
+  proven external via declared npm specifiers (and the undeclared
+  non-overreach), loop-variable origins not blocking the builtin
+  shortcut, repo-function destructuring locals staying conservative, and
+  `producerIsExternal` module-binding semantics. `test/deps.test.js`
+  gains the LHS `require` default-binding test and `test/stack.test.js`
+  the `externalNpmSpecifiers` fixture (workspace/file/link excluded).
+
 ## [0.399.0] - 2026-12-04
 
 ### Fixed

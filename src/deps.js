@@ -237,6 +237,11 @@ function maskJsCodeSpans(raw, state) {
  */
 function jsRequireRecords(line, masked, lineNo) {
   const records = []
+  // `const NAME = require('mod')`：NAME 绑定整个模块对象，与 ESM 默认导入
+  // 同构（default 前缀），供外部导入证明作模块对象 receiver 使用；只在
+  // require 恰为该行 LHS 赋值目标时记名（同行多条 require 不串名）
+  const lhs = /^\s*(?:export\s+)?(?:const|let|var)\s+(?<local>[A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?require\s*\(/.exec(line)
+  const lhsRequireStart = lhs ? lhs.index + lhs[0].lastIndexOf('require') : -1
   for (const re of [/\brequire\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g, /(?<![@\w])import\s*\(\s*['"](?<mod>[^'"]+)['"]\s*\)/g]) {
     let m
     while ((m = re.exec(masked)) !== null) {
@@ -248,7 +253,9 @@ function jsRequireRecords(line, masked, lineNo) {
         line: lineNo,
         kind: 'require',
         relative: isJsRelative(specMatch.groups.mod),
-        imported: [],
+        imported: lhs && lhsRequireStart === m.index
+          ? [`${JS_DEFAULT_PREFIX}${lhs.groups.local}`]
+          : [],
       })
     }
   }

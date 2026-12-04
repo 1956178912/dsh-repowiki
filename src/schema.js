@@ -55,7 +55,12 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      静默截掉真实大文件大部的调用图），并新增可选 files[].
  *      callSitesTruncated 与 stats.callSitesTruncatedFiles 披露命中上限
  *      的文件（这些文件尾部调用点未提取）；读取侧兼容旧索引（缺字段视为
- *      未知/0）。 */
+ *      未知/0）。解析器 v74 起新增 stack.externalNpmSpecifiers（package.json
+ *      声明的外部 npm 包名，供调用归因作 JS 默认导入/require 的外部模块
+ *      证据；旧索引缺该字段视为未声明、回到 node: 协议-only 口径），
+ *      files[].receiverOrigins 的采集范围扩大到 JS/TS 对象解构
+ *      （`const { useState } = React` 按解构源记每个本地名的来源），
+ *      读取侧兼容旧索引（缺字段按既有语义运行）。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -195,7 +200,7 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       `run(` 成为模块级假调用点（别处唯一同名定义时出假跨文件
  *       边）；登记后与 TS/Kotlin/Scala/PHP 的 interface 方法对齐，
  *       无方法体的签名 endLine 止于本行。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 73
+export const INDEX_PARSER_VERSION = 74
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

@@ -1274,3 +1274,18 @@ test('Objective-C：#import/#include 提取，注释/字符串/模块导入屏�
     [5, 'CHeader.h', 'import', true],
   ], '@import 模块与注释/字符串中的伪 import 不产生引用')
 })
+
+test('JS：const NAME = require(...) 记默认导入绑定（v74）', () => {
+  // 与 ESM 默认导入同构：NAME 绑定整个模块对象，其成员调用/成员引用
+  // 不可能指向本仓库；只在 require 恰为该行 LHS 赋值目标时记名——
+  // 同行多条 require（如 run(require('x')) 的参数 require）不串名
+  const code = [
+    "const React = require('react');",
+    "run(require('side-effect'));",
+  ].join('\n')
+  const refs = extractImports(code, 'javascript')
+  const react = refs.find(r => r.specifier === 'react')
+  assert.deepEqual(react.imported, ['default:React'], 'LHS require 的本地名记为默认导入')
+  const side = refs.find(r => r.specifier === 'side-effect')
+  assert.deepEqual(side.imported, [], '非 LHS 赋值目标的 require 不记默认导入')
+})

@@ -4144,7 +4144,7 @@ export async function buildIndex(fs, rootAbs, opts = {}) {
     ambiguous: callsAmbiguous,
     unresolved: callsUnresolved,
     external: callsExternal,
-  } = buildCallEdges(files, edges)
+  } = buildCallEdges(files, edges, null, null, stack?.externalNpmSpecifiers)
 
   const languages = countLanguagesByFile(files)
 

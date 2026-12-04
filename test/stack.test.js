@@ -612,3 +612,16 @@ test('Package.swift：本地 path 包计入 swiftpm 依赖计数', () => {
   assert.ok(names.includes('Vapor'))
   assert.equal(names.includes('localcore'), false, '本地包不臆造技术名')
 })
+
+test('externalNpmSpecifiers：记外部 npm 包名、排除本地映射（v74）', () => {
+  // 供调用归因作 JS 默认导入/require 的外部模块证据；workspace:/file:/
+  // link: 指向本地工作区，不是外部包；版本约束非字符串的异形声明不猜
+  const pkg = JSON.stringify({
+    name: 'demo',
+    dependencies: { react: '^18', 'react-dom': '^18', lodash: 'workspace:*', tools: 'file:../tools' },
+    devDependencies: { vitest: '^1', local: 'link:../local' },
+  })
+  const info = detectStack({ 'package.json': pkg })
+  assert.deepEqual(info.externalNpmSpecifiers?.slice().sort(),
+    ['react', 'react-dom', 'vitest'], '只记字符串版本约束的外部包')
+})

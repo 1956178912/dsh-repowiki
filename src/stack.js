@@ -13,6 +13,9 @@
  * @property {string} [projectVersion] - 清单中的项目版本。
  * @property {{name:string, ecosystem:string, source:string, version?:string}[]} technologies - 命中映射的技术。
  * @property {Record<string, number>} dependencyCounts - 按生态的依赖总数（未命中映射也计入）。
+ * @property {string[]} [externalNpmSpecifiers] - package.json 声明的**外部** npm 包名
+ *   （`workspace:`/`file:`/`link:` 本地映射已排除）——调用图的外部导入证明据此把
+ *   bare specifier 判为索引外（`import React from 'react'` 的 React 等）。
  */
 
 /** npm 依赖名 → 技术展示名的映射（主流框架/库/工具链）。 */
@@ -1298,6 +1301,14 @@ function detectNpmManifest(info, path, text) {
     const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies }
     info.dependencyCounts.npm = Object.keys(deps).length
     info.technologies.push(...npmTechnologies(deps, path))
+    // 声明的 npm 依赖是外部包（workspace:/file:/link: 指向本地工作区，
+    // 不是外部）；版本约束非字符串（别名等异形）与未命中映射的一律不猜
+    for (const [name, spec] of Object.entries(deps)) {
+      if (typeof name !== 'string' || !name || typeof spec !== 'string') continue
+      if (/^(?:workspace|file|link):/i.test(spec.trim())) continue
+      if (!Array.isArray(info.externalNpmSpecifiers)) info.externalNpmSpecifiers = []
+      if (!info.externalNpmSpecifiers.includes(name)) info.externalNpmSpecifiers.push(name)
+    }
 }
 
 /**

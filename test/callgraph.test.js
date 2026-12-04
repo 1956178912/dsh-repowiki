@@ -1853,8 +1853,13 @@ test('extractReceiverOrigins：同作用域多次绑定记录全部生产者', (
     '    match = None',
     '    return match',
   ].join('\n')
-  assert.deepEqual(extractReceiverOrigins(literal.split('\n'), extractSymbols(literal, 'python'), 'python',
-    new Set(['match'])), [], '出现非调用式绑定（来源不明）时整条记录放弃')
+  // v74 起裸标识符引用也是可分析的产地（解构源 `{ useState } = React` 的
+  // React 需要），None 作为生产者名保留在 producers 里；外部性裁决的
+  // 全生产者合取（None 不可证外部）使该记录照样判不出 external——与旧
+  // 契约"整条记录放弃"的外部性结果一致，但多绑定信息不再丢失
+  const litOrigin = extractReceiverOrigins(literal.split('\n'), extractSymbols(literal, 'python'), 'python',
+    new Set(['match'])).find(o => o.name === 'match')
+  assert.deepEqual(litOrigin.producers, ['_A.finditer', 'None'], '裸标识符产地保留在多绑定记录里')
 
   const twoCalls = [
     'def scan(manifest):',
@@ -1955,4 +1960,94 @@ test('extractReceiverOrigins：海象赋值可作来源，条件表达式不可'
   ].join('\n')
   assert.deepEqual(extractReceiverOrigins(conditional.split('\n'), extractSymbols(conditional, 'python'),
     'python', new Set(['match'])), [], '条件表达式取值可能不同，不当作来源证据')
+})
+
+test('extractCalls：JS 对象解构与纯引用赋值记来源（v74）', () => {
+  // `const { useState } = React` 与 `const h = React.createElement` 是
+  // React 项目的标准形态：按解构源/成员链记录后，bare 调用的外部证明
+  // 才有证据可用（无调用括号的纯引用此前产地丢失）
+  const code = [
+    "import React from 'react'",
+    'export function render() {',
+    '  const { useState, useMemo: memo } = React',
+    '  const h = React.createElement',
+    '  return h(useState(), memo())',
+    '}',
+  ].join('\n')
+  const { receiverOrigins } = extractCalls(code, extractSymbols(code, 'javascript'), 'javascript')
+  const origin = name => receiverOrigins.find(o => o.name === name)
+  assert.equal(origin('useState')?.producer, 'React', '解构的每个本地名都按解构源记来源')
+  assert.equal(origin('memo')?.producer, 'React', '重命名的解构段同样记录')
+  assert.equal(origin('h')?.producer, 'React.createElement', '无调用括号的纯成员引用按成员链记录')
+})
+
+test('buildCallEdges：React 默认导入家族的 bare 调用经 npm 声明判 external（v74）', () => {
+  // `const React = require('react')` / `import React from 'react'` 后，
+  // `h = React.createElement` 的 h(...) 与 `{ useState } = React` 的
+  // useState(...) 都是外部 API 调用；前提是 react 在 package.json 声明——
+  // 未声明时回到候选枚举口径，不凭包名猜外部
+  const files = [{
+    path: 'app.js',
+    lang: 'javascript',
+    symbols: [{ name: 'render', kind: 'function', line: 2, endLine: 6 }],
+    imports: [{ specifier: 'react', line: 1, kind: 'import', relative: false, imported: ['default:React'] }],
+    receiverOrigins: [
+      { name: 'h', producer: 'React.createElement', line: 4, owner: 'render' },
+      { name: 'useState', producer: 'React', line: 3, owner: 'render' },
+    ],
+    callSites: [
+      { name: 'h', line: 5, owner: 'render', ownerParent: '', receiver: '' },
+      { name: 'useState', line: 5, owner: 'render', ownerParent: '', receiver: '' },
+    ],
+  }]
+  const proven = buildCallEdges(files, [], null, null, ['react'])
+  assert.deepEqual(proven.calls, [])
+  assert.equal(proven.external, 2, 'bare 调用来源链根为已声明外部模块绑定 → external')
+  const undeclared = buildCallEdges(files, [], null, null, [])
+  assert.equal(undeclared.external, 0, '包未声明时不越界，回到候选枚举口径')
+})
+
+test('buildCallEdges：循环变量的裸本地来源不阻塞内置快捷判定（v74）', () => {
+  // `for doc in docs` 的产地是裸本地名 docs：链根无仓库符号/类、无模块
+  // 绑定、无可回溯来源，不构成仓库证据；doc.get() 仍走内置实例方法表
+  // 判外部（否则唯一同名候选 get 会建假边、多候选翻成歧义）
+  const files = [
+    {
+      path: 'a.py',
+      lang: 'python',
+      symbols: [{ name: 'scan', kind: 'function', line: 1, endLine: 4 }],
+      receiverOrigins: [{ name: 'doc', producer: 'docs', line: 2, owner: 'scan' }],
+      callSites: [{ name: 'get', line: 3, owner: 'scan', ownerParent: '', receiver: 'doc' }],
+    },
+    { path: 'b.py', lang: 'python', symbols: [{ name: 'get', kind: 'function', line: 1, endLine: 2 }] },
+  ]
+  const { external, ambiguous, calls } = buildCallEdges(files)
+  assert.equal(external, 1)
+  assert.equal(ambiguous, 0)
+  assert.deepEqual(calls, [], '不被同名仓库函数错误认领')
+})
+
+test('buildCallEdges：解构自仓库函数的局部保持保守裁决（v74）', () => {
+  // `const { all } = extract(...)` 的 all：链根是仓库内函数，返回值可能
+  // 是仓库对象（没有返回类型推断前不猜），内置快捷判定让位于候选流程
+  const files = [{
+    path: 'a.js',
+    lang: 'javascript',
+    symbols: [
+      { name: 'extract', kind: 'function', line: 1, endLine: 4 },
+      { name: 'push', kind: 'function', line: 5, endLine: 6 },
+    ],
+    receiverOrigins: [{ name: 'all', producer: 'extract', line: 2, owner: 'extract' }],
+    callSites: [{ name: 'push', line: 3, owner: 'extract', ownerParent: '', receiver: 'all' }],
+  }]
+  assert.equal(buildCallEdges(files).external, 0, '仓库函数产地的 receiver 不判内置外部')
+})
+
+test('producerIsExternal：外部模块绑定的成员链与裸名都判外部（v74）', () => {
+  const info = { names: new Set(), modules: new Set(), boundModules: new Set(['React']) }
+  assert.equal(producerIsExternal('React.createElement', 'javascript', new Set(), new Set(), info), true)
+  assert.equal(producerIsExternal('React', 'javascript', new Set(), new Set(), info), true,
+    '解构源 `{ x } = React` 的裸模块名同样可证')
+  assert.equal(producerIsExternal('React.createElement', 'javascript', new Set(['React']), new Set(), info), false,
+    '仓库存在同名符号时优先按仓库可能处理')
 })

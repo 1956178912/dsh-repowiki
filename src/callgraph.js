@@ -842,6 +842,26 @@ function splitTopLevel(text, separator) {
 }
 
 /**
+ * JS/TS 对象解构绑定（`const { a, b: c } = expr`）：每个本地名按解构源
+ * expr 记来源（`{ useState } = React` 的 React 成员调用不可能指向本仓
+ * 库）。跳过 `...rest`、默认值 `a = 1`、嵌套解构 `a: { b }` 等复杂形态
+ * （正则不匹配即丢弃）；命中时本地名由正则保证非空。
+ * @param {string} line - 遮蔽后的单行源码。
+ * @returns {Array<{name:string, rhs:string}>} 解构绑定（无解构时为空数组）。
+ */
+function jsObjectDestructuring(line) {
+  const destr = /^\s*(?:export\s+)?(?:const|let|var)\s*\{(?<names>[^}]+)\}\s*(?::[^=]+)?=\s*(?<rhs>.+)$/.exec(line)
+  if (!destr) return []
+  const rhs = destr.groups.rhs.trim()
+  const out = []
+  for (const part of destr.groups.names.split(',')) {
+    const partMatch = /^(?:[A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?$/.exec(part.trim())
+    if (partMatch) out.push({ name: partMatch[1] ?? part.trim(), rhs })
+  }
+  return out
+}
+
+/**
  * 解析一行里可能出现的绑定：赋值、`for x in …`、`with … as x`，以及
  * `self.x`/`this.x` 属性赋值。只取简单名目标与单一右侧表达式；元组解包、
  * 链式/增强赋值与属性链右侧不取，保证来源证据来自显式绑定。
@@ -878,6 +898,9 @@ function parseBindings(line, lang) {
   if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
   const decl = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(.+)$/.exec(line)
   if (decl) out.push({ name: decl[1], rhs: decl[2].trim() })
+  // 对象解构 `const { a, b: c } = expr`：每个本地名按 expr 记来源
+  // （`{ useState } = React` 的 React 成员调用不可能指向本仓库）
+  out.push(...jsObjectDestructuring(line))
   const forOf = /^\s*for\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+(?:of|in)\s+(.+?)\s*\)\s*\{?\s*$/.exec(line)
   if (forOf) out.push({ name: forOf[1], rhs: forOf[2].trim() })
   return out
@@ -921,7 +944,15 @@ function producerOf(rhs, lang) {
     if (ctor) return `new ${ctor[1]}`
   }
   const call = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(value)
-  return call ? call[1] : ''
+  if (call) return call[1]
+  // 纯成员引用（`React.createElement`，无调用括号）：按成员链记来源，
+  // producerProof 可按链根（模块对象的本地绑定，如 React）证外部
+  const member = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)$/.exec(value)
+  if (member) return member[1]
+  // 纯标识符引用（解构源 `{ useState } = React` 的 React）：按名字记来源，
+  // producerProof 同样按链根（=名字本身）查外部模块绑定
+  const identifier = /^([A-Za-z_$][\w$]*)$/.exec(value)
+  return identifier ? identifier[1] : ''
 }
 
 /**
@@ -1306,11 +1337,13 @@ function collectCallSites(masked, keywords, callables, receiverTypes) {
  */
 function receiversFromSites(sites) {
   const receivers = new Set()
-  /** @type {Map<string, Set<string>>} 作用域名 → 该作用域里用作 receiver 的名字 */
+  /** @type {Map<string, Set<string>>} 作用域名 → 该作用域里用作 receiver
+   *  或 bare 调用名的名字（bare 调用经闭包捕获外层绑定的来源证明需要） */
   const receiversByOwner = new Map()
   for (const site of sites) {
-    if (!site.receiver) continue
-    receivers.add(site.receiver)
+    const name = site.receiver || (typeof site.name === 'string' && site.name ? site.name : '')
+    if (!name) continue
+    if (site.receiver) receivers.add(site.receiver)
     const owner = typeof site.owner === 'string' ? site.owner : ''
     if (!owner) continue
     let names = receiversByOwner.get(owner)
@@ -1318,7 +1351,7 @@ function receiversFromSites(sites) {
       names = new Set()
       receiversByOwner.set(owner, names)
     }
-    names.add(site.receiver)
+    names.add(name)
   }
   return { receivers, receiversByOwner }
 }
@@ -1346,7 +1379,15 @@ export function extractCalls(text, symbols, lang = '') {
   const receiverTypes = extractReceiverTypes(masked)
   const sites = collectCallSites(masked, keywords, callableSymbols(symbols), receiverTypes)
   const { receivers, receiversByOwner } = receiversFromSites(sites)
-  const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receivers, receiversByOwner)
+  // bare 调用名也进入来源收集的 wanted：模块级/外层作用域别名与解构
+  // （`h = React.createElement`、`{ useState } = React`）的 bare 调用需要
+  // 来源证明；receiverNamesByScope 保持 receiver-only，闭包捕获口径由
+  // emitClosureForScope 的 used/wanted 自行处理
+  const receiversWithCallees = new Set(receivers)
+  for (const site of sites) {
+    if (site.receiver === '' && site.name) receiversWithCallees.add(site.name)
+  }
+  const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receiversWithCallees, receiversByOwner)
   // 单文件截断披露：达到上限时停止收集（collectCallSites 的循环条件与
   // matchSitesForLine 的上限判断都以此为界），索引据此标记该文件
   return { sites, receiverOrigins, ...(sites.length >= MAX_CALL_SITES_PER_FILE ? { callSitesTruncated: true } : {}) }
@@ -1598,6 +1639,10 @@ function producerProof(producer, ctx, depth) {
   if (DYNAMIC_PRODUCER_ROOTS.has(root)) return false
   // 仓库里存在同名符号/类时，生产者可能是本仓库对象，不判外部
   if (isRepoLocalRoot(root, ctx)) return false
+  // 链根是外部导入绑定的模块对象（`React.createElement` 的 React、
+  // 解构源 `{ useState } = React` 的 React）→ 成员调用/成员引用不可能
+  // 指向本仓库
+  if (ctx.info?.boundModules?.has(root)) return true
   if (ctor) return true
   if (ctx.lang === 'python') {
     if (pythonRootIsExternal(root, chain, ctx.info)) return true
@@ -2127,6 +2172,48 @@ function resolveCtorTarget(candidates, receiverScope, site, binding, classPaths,
 }
 
 /**
+ * bare 调用的来源外部证明：调用名在所属作用域（经闭包捕获回溯到外层）
+ * 有来源绑定，且该绑定的 producer 链经 producerProof 判为索引外
+ * （`h = React.createElement` 的 React 是外部模块绑定、`{ useState } = React`
+ * 同理）。无来源或来源不可证时返回 false，保持候选枚举的原口径。
+ * @param {{name:string, owner?:string, ownerParent?:string}} site - 调用点。
+ * @param {{path:string, lang?:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（receiverOrigins/knownNames/classNames/externalInfo）。
+ * @returns {boolean} 来源可证外部为 true。
+ */
+function bareCallOriginIsExternal(site, file, ctx) {
+  if (!ctx.receiverOrigins) return false
+  const fileOrigins = ctx.receiverOrigins.get(file.path)
+  if (!fileOrigins) return false
+  const owner = typeof site.owner === 'string' ? site.owner : ''
+  const parent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
+  const origin = lookupOrigin(fileOrigins, site.name, owner, parent)
+  if (!origin) return false
+  return originIsExternal(origin, {
+    lang: file.lang, knownNames: ctx.knownNames, classNames: ctx.classNames,
+    info: ctx.externalInfo, origins: fileOrigins, owner: origin.owner,
+  })
+}
+
+/**
+ * 候选枚举前的导入/来源外部证明（bare 调用与 receiver 形态各一支）：
+ * ① bare 调用在所属作用域有来源绑定且该绑定的 producer 链可证索引外
+ * （`const h = React.createElement` 的 React 是外部模块绑定、
+ * `{ useState } = React` 同理）；② receiver 或其链根是本文件的外部导入
+ * 绑定名。任一命中即 external，其余形态保持原口径。
+ * @param {{name:string, owner?:string, ownerParent?:string}} site - 调用点。
+ * @param {string} receiver - 调用点的 receiver（空串为 bare 调用）。
+ * @param {string} chainRoot - receiver 的链根（多段限定符）。
+ * @param {{path:string, lang?:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（receiverOrigins/knownNames/classNames/externalInfo）。
+ * @returns {boolean} 命中任一外部证明为 true。
+ */
+function externalByImportOrOriginEvidence(site, receiver, chainRoot, file, ctx) {
+  if (!receiver && bareCallOriginIsExternal(site, file, ctx)) return true
+  return isExternalReceiverBinding(ctx.externalInfo, site, receiver, chainRoot)
+}
+
+/**
  * receiver 形态的两种外部证明合并判定（从 resolveCallSite 裁剪）：
  * ① 赋值来源是索引外生产者（`_TOKEN_RE = re.compile(...)`、
  * `loader = SourceFileLoader(...)`），其方法调用不可能指向本仓库；
@@ -2171,14 +2258,17 @@ function resolveCallSite(site, file, ctx) {
   // 匿名 receiver（`'x'.split(...)`）：receiver 是字面量，永远不是仓库
   // 符号绑定——方法名属于该语言的内置实例方法或通用原型方法表时计
   // external，否则计 unresolved；绝不走候选枚举（裸调用可能被同名仓库
-  // 函数错误认领成假边）。isExternalCall 不传 knownNames：字面量不可能
-  // 调用仓库函数，同名守卫对匿名 receiver 无意义
+  // 函数错误认领成假边）
   if (site.receiverAnonymous) {
     const table = BUILTIN_INSTANCE_TABLES.get(file.lang ?? '')
     if (table?.has(site.name)) return { status: 'external' }
     return isExternalCall(site, file.lang) ? { status: 'external' } : { status: 'unresolved' }
   }
-  if (isExternalReceiverBinding(ctx.externalInfo, site, receiver, chainRoot)) {
+  // 候选枚举前的两类导入/来源外部证明合并裁剪自本函数：bare 调用的
+  // 来源链可证外部（`const h = React.createElement`、`const { useState }
+  // = React`——避免唯一同名仓库候选建假边），或 receiver/链根命中本文件
+  // 的外部导入绑定；无来源或来源不可证时保持原口径
+  if (externalByImportOrOriginEvidence(site, receiver, chainRoot, file, ctx)) {
     return { status: 'external' }
   }
   // 两种 receiver 外部证明合并裁剪自本函数：赋值来源是索引外生产者
@@ -2310,13 +2400,46 @@ function isImplicitInstanceReceiver(receiver, lang) {
 }
 
 /**
+ * 来源绑定的生产者链是否**可能指向仓库对象**：任一生产者的链根是仓库
+ * 符号/类、或链根本身是文件内另一条来源绑定且回溯后可能指向仓库时才算
+ * 证据（`queue = new MyQueue()`、`match = pattern.finditer()` 而
+ * `pattern = build_pattern()`）。裸本地名（`for doc in docs` 的 docs）
+ * 与外部模块对象（React）都不是仓库对象的直接证据——v71 快捷判定的门槛
+ * 从"存在来源"收紧为"来源可能指向仓库"，避免循环/解构绑定的存在性把
+ * 局部容器操作误判成歧义；回溯深度上限与外部证明（transitiveRootExternal）
+ * 对称，防止循环绑定无限递归。
+ * @param {{producer?:string, producers?:string[]}} origin - 来源记录。
+ * @param {object} ctx - 判定上下文（knownNames/classNames/origins/owner）。
+ * @param {number} depth - 当前回溯深度。
+ * @returns {boolean} 可能指向仓库为 true。
+ */
+function originPotentiallyRepo(origin, ctx, depth = 0) {
+  const producers = Array.isArray(origin.producers) && origin.producers.length > 0
+    ? origin.producers : [origin.producer]
+  return producers.some(producer => {
+    const parsed = parseProducerChain(producer)
+    if (!parsed) return false
+    if (isRepoLocalRoot(parsed.root, ctx)) return true
+    if (depth < MAX_ORIGIN_DEPTH && ctx.origins) {
+      const nested = lookupOrigin(ctx.origins, parsed.root,
+        typeof ctx.owner === 'string' ? ctx.owner : '')
+      if (nested) {
+        return originPotentiallyRepo(nested, { ...ctx, owner: nested.owner }, depth + 1)
+      }
+    }
+    return false
+  })
+}
+
+/**
  * 判定"无类型证据 receiver + 内置实例方法名"的调用：receiver 没有导入
  * 绑定、赋值来源（生产者）、本地类声明或类型标注证据、也不是 self/this/
  * cls/super 自引用时，方法名在该语言的内置实例方法表中即视为内置方法调用
  * （external）。任一类型证据存在则返回 false，保持原裁决口径（生产者可能
  * 指向仓库内类的构造，不猜）。注意 receiverType 只在指向**仓库内类**时
  * 算证据：`seen = new Map()` 推断出的 `Map` 是内置类型，局部 Map 的
- * `.set()` 仍走快捷判定，否则唯一同名候选会建假边。
+ * `.set()` 仍走快捷判定，否则唯一同名候选会建假边；来源绑定同理——只有
+ * 生产者链根（含沿文件来源表回溯）可能指向仓库符号/类时才构成证据。
  * @param {{name:string, owner?:string, receiver?:string, receiverType?:string,
  *   receiverChain?:string}} site - 调用点。
  * @param {string} receiver - 调用点的 receiver（非空）。
@@ -2333,7 +2456,11 @@ function isUntypedReceiverBuiltinCall(site, receiver, file, ctx) {
       && ctx.classPaths.has(site.receiverType)) return false
   if (ctx.fileBindings?.get(receiver)) return false
   const fileOrigins = ctx.receiverOrigins.get(file.path)
-  if (receiverOriginFor(fileOrigins, site)) return false
+  const origin = receiverOriginFor(fileOrigins, site)
+  if (origin && originPotentiallyRepo(origin, {
+    knownNames: ctx.knownNames, classNames: ctx.classNames,
+    origins: fileOrigins, owner: origin.owner,
+  })) return false
   if (ctx.classPaths.has(receiver)) return false
   return true
 }
@@ -2360,19 +2487,22 @@ function sortCallEdges(calls) {
  *   索引与影响面不传，运行时无额外开销。
  * @param {Array<object>|null} [ambiguousDiagnostics] - 可选的歧义明细收集器
  *   （诊断脚本用）；元素结构与 diagnostics 相同，索引路径不传则零开销。
+ * @param {string[]|null} [externalNpmSpecifiers] - package.json 声明的外部
+ *   npm 包名（workspace/file/link 已排除），供外部导入证明把 JS/TS 的
+ *   bare specifier 判为索引外；索引路径之外调用缺省为空集。
  * @returns {{calls: object[], truncated: boolean, ambiguous: number,
  *   unresolved: number, external: number}}
  *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
  *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
  */
-export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagnostics = null) {
+export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagnostics = null, externalNpmSpecifiers = null) {
   const entries = Array.isArray(files) ? files : []
   const { definitions, knownNames } = buildCallDefinitions(entries)
   // 轻量继承图 + 类名/类路径表：继承收窄、构造归因与导入收窄共用
   const { inheritance, classNames, classPaths } = buildInheritanceTables(entries)
   const importBindings = buildImportBindings(edges, entries)
   // 导入来源证明：索引自己解析不出边的非相对导入，其绑定名属于索引外
-  const externalImports = buildExternalImports(entries, edges)
+  const externalImports = buildExternalImports(entries, edges, externalNpmSpecifiers)
   // 赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询
   const receiverOrigins = buildReceiverOriginsTable(entries)
   const calls = []

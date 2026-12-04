@@ -1,4 +1,5 @@
 // @ts-check
+import { JS_DEFAULT_PREFIX } from './deps.js'
 /**
  * 外部导入绑定的本地名与可用模块名。
  * @typedef {object} ExternalImportInfo
@@ -44,18 +45,22 @@ function externalImportEdgeLines(edges) {
 
 /**
  * 判定一条导入是外部导入并提取 specifier：相对导入与星号跳过；JS/TS
- * 只认 node: 内置模块协议（其余 bare specifier 不越界）；已解析出依赖边
- * （指向仓库内文件）的行不算外部；顶层名命中仓库模块的跳过。
+ * 只认 node: 内置模块协议或 package.json 声明的 npm 依赖（其余 bare
+ * specifier 不越界——workspace 路径别名无法与真正的 npm 包区分）；已解析
+ * 出依赖边（指向仓库内文件）的行不算外部；顶层名命中仓库模块的跳过。
  * @param {{relative?:boolean, specifier?:string, line?:number}} imp - 导入记录。
- * @param {{isJs:boolean, topNames:Set<string>, edgeLines:Set<string>, filePath:string}} ctx - 判定上下文。
+ * @param {{isJs:boolean, topNames:Set<string>, edgeLines:Set<string>, filePath:string,
+ *   declaredNpm:Set<string>}} ctx - 判定上下文。
  * @returns {string|null} 外部 specifier；非外部返回 null。
  */
-function externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath }) {
+function externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath, declaredNpm }) {
   if (imp?.relative) return null
   const specifier = typeof imp?.specifier === 'string' ? imp.specifier.trim() : ''
   if (!specifier || specifier.startsWith('.') || specifier.startsWith('*')) return null
-  // JS/TS 只认 node: 内置模块协议；其余 bare specifier 不越界
-  if (isJs && !specifier.startsWith('node:')) return null
+  // JS/TS 只认 node: 内置模块协议或已声明的 npm 依赖（含子路径的顶层段）；
+  // 其余 bare specifier 不越界
+  if (isJs && !specifier.startsWith('node:')
+      && !declaredNpm.has(specifier) && !declaredNpm.has(specifier.split('.')[0])) return null
   // 索引自己解析出了依赖边 → 指向仓库内文件，不能算外部
   if (edgeLines.has(`${filePath}\u0000${Number.isInteger(imp.line) ? imp.line : 0}`)) return null
   const top = specifier.split('.')[0]
@@ -96,12 +101,23 @@ function addExternalBoundModules(info, imp, specifier, top, importedNames, alias
   if (imp.kind === 'import' && typeof imp.namespace === 'string' && imp.namespace) {
     info.boundModules.add(imp.namespace)
   }
+  // 默认导入（`import React from 'react'`）与 require 默认绑定
+  // （`const React = require('react')`）：本地名绑定整个模块对象，
+  // 其成员调用/成员引用都不可能指向本仓库
+  for (const name of importedNames) {
+    if (typeof name === 'string' && name.startsWith(JS_DEFAULT_PREFIX)) {
+      const local = name.slice(JS_DEFAULT_PREFIX.length)
+      if (local) info.boundModules.add(local)
+    }
+  }
 }
 
-export function buildExternalImports(files, edges = []) {
+export function buildExternalImports(files, edges = [], externalNpmSpecifiers = null) {
   const list = Array.isArray(files) ? files : []
   const topNames = repoTopModuleNames(list)
   const edgeLines = externalImportEdgeLines(edges)
+  // package.json 声明的 npm 包（workspace/file/link 本地映射已在 stack 侧排除）
+  const declaredNpm = new Set(Array.isArray(externalNpmSpecifiers) ? externalNpmSpecifiers : [])
   /** @type {Map<string, ExternalImportInfo>} */
   const out = new Map()
   for (const file of list) {
@@ -110,7 +126,7 @@ export function buildExternalImports(files, edges = []) {
     /** @type {ExternalImportInfo} */
     const info = { names: new Set(), modules: new Set(), boundModules: new Set() }
     for (const imp of Array.isArray(file.imports) ? file.imports : []) {
-      const specifier = externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath: file.path })
+      const specifier = externalImportSpecifier(imp, { isJs, topNames, edgeLines, filePath: file.path, declaredNpm })
       if (!specifier) continue
       const top = specifier.split('.')[0]
       info.modules.add(specifier)
