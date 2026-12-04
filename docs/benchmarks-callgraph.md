@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.324.0（索引 schema v10，解析器 v58）
+- 版本：v0.397.0（索引 schema v10，解析器 v71）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -49,7 +49,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 58 | 22 | 86 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 69 | 24 | 86 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -100,23 +100,23 @@ calls 受全库 20,000 上限约束，不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 998 | 21734 | 4283 | 20000 | 41667 | 6508 | 386 | 140 | 1493 | python:954 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4601 | 8071 | 556 | 182 | 129 | 208 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 20000 | 45814 | 3097 | 379 | 140 | 1719 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4594 | 8095 | 556 | 167 | 129 | 235 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 20000 | 20000 | 386 | 387 |
-| skillspector | 4601 | 4601 | 182 | 182 |
+| AITester | 20000 | 20000 | 379 | 379 |
+| skillspector | 4594 | 4594 | 167 | 167 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
-| AITester | 1 | 77 | 682 | env_flag(116) | 2x_walk |
-| skillspector | 4 | 17 | 318 | run_static_patterns(92) | 3x_download_file |
+| AITester | 1 | 72 | 724 | env_flag(116) | 2x_walk |
+| skillspector | 4 | 17 | 317 | run_static_patterns(92) | 3x_download_file |
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 20000 | 20000 | 6508 | 6666 | 386 | 490 |
-| skillspector | 4601 | 4561 | 556 | 592 | 182 | 186 |
+| AITester | 20000 | 20000 | 3097 | 3229 | 379 | 494 |
+| skillspector | 4594 | 4554 | 556 | 592 | 167 | 171 |
 
 ## 语义边界
 
