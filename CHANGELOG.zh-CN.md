@@ -3,6 +3,29 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.387.0] - 2026-12-04
+
+- **分支覆盖率批次六 + 结构性不可达台账立账（纯测试 + 文档）**：
+  三个新测试文件（29 个测试，无产品代码变更）与一份新增天花板论证文档。
+  test/sfc-edges.test.js（13）把 sfc.js 分支 92.31 → 100.00——非法入参、
+  开闭合同行/跨行 script 块、带属性开标签、CRLF/CR 换行归一、大写标签、
+  未闭合延伸到文件尾；astro frontmatter 闭合/未闭合/缺失三种形态、
+  首行空白不算 frontmatter 起点、全空白文件、frontmatter 内字符串
+  '</script>' 不被 script 提取干扰、frontmatter 后的多行 script。
+  test/prompts-edges.test.js（8）把 prompts.js 分支
+  90.41 → 95.00——technologies/modules 过滤非字符串与空串、无技术栈的
+  项目行、cycle 缺 files 键只给剩余计数、sample 非数组或过短不附路径、
+  symbol 的 endLine 为 0/负/小于 line 时只给单行号、fenceLang 非字符串
+  与 shell→bash、objc→objectivec 别名。test/graph-rank-edges.test.js
+  （8）锁定行为但分支率不变（91.07）——参数回退矩阵、limit 上限钳制
+  （MAX_CORE_FILES*10）、maxIterations 上限 1000（需要 damping 0.99 的
+  200 节点慢收敛链才触达）、dangling 均分与邻接去重，全部通过但未命中
+  新分支（本身成为 A 类证据）。新增 docs/coverage-ceiling.md 结构性
+  不可达台账：缺口三分法（A 结构性不可达 / B 可测但成本不可接受 /
+  C 值得补）、graph-rank 与 call-insights 两个偏移量解码的一手证据
+  案例、V8 覆盖率探针的两个粒度陷阱、94–95% 理论上限估算与维持策略。
+  全仓分支 92.02 → 92.06，九项门禁全绿；无解析器或 schema 变更。
+
 ## [0.386.0] - 2026-12-04
 
 - **分支覆盖率批次五：全仓分支首破 92%（纯测试）**：

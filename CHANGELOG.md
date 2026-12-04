@@ -5,6 +5,49 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.387.0] - 2026-12-04
+
+### Changed
+
+- **Branch-coverage batch six plus a structural-unreachability ledger
+  (test-only)**: three new test files (29 tests, no product-code changes)
+  and a new ceiling argument document.
+  `test/sfc-edges.test.js` (13) lifts `sfc.js` branches
+  92.31 → 100.00 — invalid inputs, same-line and multi-line script
+  blocks, attribute-carrying open tags, CRLF/CR line-ending
+  normalization, uppercase tags, unclosed blocks running to EOF, Astro
+  frontmatter closed / unclosed / absent, leading blank lines not
+  counting as a frontmatter delimiter, fully blank files, string
+  `</script>` inside frontmatter not affecting script extraction, and
+  multi-line script blocks after frontmatter.
+  `test/prompts-edges.test.js` (8) lifts `prompts.js` branches
+  90.41 → 95.00 — filtering of non-string and blank entries in
+  `technologies` / `modules`, the project line without a tech-stack
+  suffix, cycles lacking a `files` key reporting only the remaining
+  count, non-array or too-short `sample` paths, symbol `endLine` of
+  0 / negative / below `line` collapsing to a single line number, and
+  `fenceLang` non-string inputs plus the `shell` → `bash` and
+  `objc` → `objectivec` aliases.
+  `test/graph-rank-edges.test.js` (8) locks behavior without changing
+  `graph-rank.js` coverage (91.07) — the option fallback matrix
+  (non-numeric damping/epsilon and non-integer maxIterations behave
+  identically to the defaults), the limit cap at
+  `MAX_CORE_FILES * 10` truncating a 120-node chain, the iteration cap
+  at 1000 on a 200-node slow-converging chain (damping 0.99, spectral
+  radius near 1), dangling mass equalization, and adjacency
+  deduplication.
+  `docs/coverage-ceiling.md` (new) records the structural-unreachability
+  ledger: an A/B/C classification of the remaining branch gap (A =
+  defensive defaults / algorithm-invariant guards / contract-guaranteed
+  fields, B = reachable but cost-prohibitive such as DOM or subagent
+  error paths, C = still worth testing), two first-hand offset-decoded
+  evidence cases (`graph-rank.js` at 91.07 with six `Map.get() ?? 0`
+  defaults plus three probe false positives, `call-insights.js` at
+  85.83 dominated by Tarjan invariant guards), the two known V8
+  coverage granularity traps, an estimated theoretical ceiling of
+  94–95%, and the maintenance policy. Whole-suite branches
+  92.02 → 92.06 with all nine gates green; no parser or schema change.
+
 ## [0.386.0] - 2026-12-04
 
 ### Changed
