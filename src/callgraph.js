@@ -559,9 +559,9 @@ function tripleQuoteStart(ch, next, text, i) {
  * @param {string} [lang] - 语言 id（用于注释语义分流；shell 不走本函数）。
  * @returns {string[]} 与源码行等长的遮蔽后行数组（遮蔽字符替换为空格）。
  */
-/** 行尾重置的模式：单行注释、普通引号与未闭合正则在行尾结束；块注释、模板字符串与三引号可跨行 */
+// 行尾重置的模式：单行注释、普通引号与未闭合正则在行尾结束；块注释、模板字符串与三引号可跨行
 const LINE_TERMINATING_MASK_MODES = new Set(['line', 'single', 'double', 'regex'])
-/** 引号承载的模式（分发共用同一个遮蔽函数） */
+// 引号承载的模式（分发共用同一个遮蔽函数）
 const QUOTED_MASK_MODES = new Set(['single', 'double', 'backtick'])
 
 function maskSources(text, lang = '') {
