@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.402.0（索引 schema v10，解析器 v76）
+- 版本：v0.403.0（索引 schema v10，解析器 v77）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -43,6 +43,7 @@
 | v0.400.0 | JS/TS 模块对象与解构绑定的外部证明、仓库根来源门控（解析器 v74） | 388 | 3,595 | 145 | 567 |
 | v0.401.0 | 全库边上限 2 万→5 万、触顶计数模式与弃边披露（解析器 v75；AITester 从此完整计数） | 493 | 4,458 | 145 | 567 |
 | v0.402.0 | 跨文件再导出外部证明、DOM 全局 receiver 方法表（解析器 v76） | 493 | 4,458 | 145 | 567 |
+| v0.403.0 | 多行圆括号 from-import 具名捕获、bare specifier 模块链守卫、str.format 入表（解析器 v77） | 453 | 3,854 | 142 | 483 |
 
 ## 当前合成基准
 
@@ -53,7 +54,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 65 | 22 | 86 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 66 | 22 | 86 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -105,13 +106,13 @@
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 29554 | 58234 | 4458 | 493 | 140 | 1781 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 4845 | 8269 | 567 | 145 | 129 | 252 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 30243 | 58189 | 3854 | 453 | 140 | 1606 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 4929 | 8272 | 483 | 142 | 129 | 226 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 29554 | 29543 | 493 | 493 |
-| skillspector | 4845 | 4845 | 145 | 161 |
+| AITester | 30243 | 30232 | 453 | 453 |
+| skillspector | 4929 | 4929 | 142 | 158 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
@@ -120,8 +121,8 @@
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 29554 | 29170 | 4458 | 4643 | 493 | 687 |
-| skillspector | 4845 | 4803 | 567 | 605 | 145 | 165 |
+| AITester | 30243 | 29189 | 3854 | 4662 | 453 | 686 |
+| skillspector | 4929 | 4803 | 483 | 605 | 142 | 162 |
 
 ## 语义边界
 
