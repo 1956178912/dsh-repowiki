@@ -5,6 +5,54 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.396.0] - 2026-12-04
+
+### Fixed
+
+- **Call-graph accuracy: untyped-receiver JS built-in instance method calls now
+  count as external (parser v70)**: third round of the diagnostics-driven fix
+  chain. `npm run diagnose:calls` first gained optional ambiguous-site
+  collection (`buildCallEdges` takes an `ambiguousDiagnostics` sink; the script
+  aggregates by name / receiver / file and guards `stats.callsAmbiguous`
+  drift), and the picture was unambiguous: of 524 ambiguous sites in this
+  repository, 486 were `.push()` and 37 `.add()` on local `const x = []`
+  variables. Such receivers carry no type evidence (literal-array assignments
+  build no `receiverOrigin`), so when the repository also defines a `push`
+  method (queue classes, stacks) the call site was attributed to it — a
+  **false edge when the pool has one candidate**, genuine ambiguity when it has
+  several. Fix in `src/callgraph.js`: a conservative `JS_BUILTIN_INSTANCE_METHODS`
+  table (Array/Map/Set/String/Object/Promise members that are almost always
+  built in) plus `isUntypedReceiverBuiltinCall`, which requires the JS language
+  family, a table member, and **zero type evidence** for the receiver (no
+  import binding, no `receiverOrigin`, no class path under that name). The new
+  check is merged with the existing out-of-index producer-origin evidence into
+  `externalByReceiverEvidence`, adjudicated before candidate enumeration, which
+  also trims `resolveCallSite` complexity 15 → 14 and holds the architecture
+  baseline. Quantified two ways: diagnostics on this repository
+  ambiguous 524 → **31 (−94%)**, calls 1546 → 1449; self-corpus index A/B
+  calls 6079 → 5839 (**−240 false edges**), ambiguous 1658 → 942,
+  external 16633 → 17595, unresolved 294 → 288, with symbols and edges
+  otherwise byte-identical. AITester (mostly Python, so the JS mechanism is
+  not reached) and skillspector (receivers all have type evidence) show **zero
+  field-level diff** in the deep-diff A/B — confirmed no regression.
+- Test expectations corrected twice by the existing machinery: Python `push`
+  was already external via the language-agnostic `EXTERNAL_METHODS` table, and
+  a receiver that happens to be a local class name keeps its original verdict.
+
+### Added
+
+- `test/callgraph-builtin-method.test.js` (7 tests): single-candidate false
+  edge elimination, multi-candidate ambiguity absorption, assignment-origin
+  evidence still builds the real edge, local-class-name receiver keeps the
+  existing verdict, built-in table membership, non-JS languages are not
+  affected, and a custom same-name method stays ambiguous.
+
+### Changed
+
+- `npm run diagnose:calls` now optionally collects ambiguous call sites
+  (by name, receiver, and file) with a drift guard, completing the
+  unresolved + ambiguous diagnostics pair.
+
 ## [0.395.0] - 2026-12-04
 
 ### Changed

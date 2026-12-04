@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.396.0] - 2026-12-04
+
+- **调用图准确性：无类型证据 receiver 的 JS 内置实例方法调用计 external
+  （解析器 v70）**：诊断驱动修复链第三轮。diagnose:calls 先增加可选的
+  ambiguous 明细收集（按名字/receiver/文件聚合 + 漂移守卫），结果一目了然：
+  本仓库 524 个歧义点中 486 是 `.push()`、37 是 `.add()`——receiver 是
+  `const x = []` 这类无类型证据的局部变量（字面量赋值不建 receiverOrigin），
+  仓库内只要存在一个 `push` 定义就被错误归因：**单候选建假边，多候选真歧义**。
+  修复：保守的 JS_BUILTIN_INSTANCE_METHODS 表 + isUntypedReceiverBuiltinCall
+  （JS 语言 + 表内方法名 + receiver 三层类型证据全空才判定），与既有的索引外
+  生产者证据合并为 externalByReceiverEvidence 在候选枚举前裁决；复杂度
+  15→14 保住 arch 基线。量化：诊断口径 ambiguous 524→**31（−94%）**；
+  索引 A/B calls 6079→5839（**−240 条假边**）、ambiguous 1658→942、
+  external 16633→17595；AITester 与 skillspector **逐字段零差异**，零回归确证。
+- 新增 7 个测试覆盖各裁决分支；诊断脚本补齐 ambiguous 明细能力。
+
 ## [0.395.0] - 2026-12-04
 
 - **调用图准确性：`import a.b.c as alias` 模块别名参与构造归因（解析器

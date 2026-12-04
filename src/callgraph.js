@@ -2087,6 +2087,31 @@ function resolveCtorTarget(candidates, receiverScope, site, binding, classPaths,
 }
 
 /**
+ * receiver 形态的两种外部证明合并判定（从 resolveCallSite 裁剪）：
+ * ① 赋值来源是索引外生产者（`_TOKEN_RE = re.compile(...)`、
+ * `loader = SourceFileLoader(...)`），其方法调用不可能指向本仓库；
+ * ② 无类型证据（无导入绑定/赋值来源/本地类）的局部变量调用 JS 内置
+ * 实例方法（`lines.push()`），局部集合的操作不是仓库间调用关系。
+ * @param {{name:string, owner?:string, receiver?:string, receiverType?:string,
+ *   receiverChain?:string}} site - 调用点。
+ * @param {string} receiver - 调用点的 receiver（非空）。
+ * @param {{path:string, lang?:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文。
+ * @returns {boolean} 任一证明命中为 true。
+ */
+function externalByReceiverEvidence(site, receiver, file, ctx) {
+  const fileOrigins = ctx.receiverOrigins.get(file.path)
+  const origin = receiverOriginFor(fileOrigins, site)
+  if (origin && originIsExternal(origin, {
+    lang: file.lang, knownNames: ctx.knownNames, classNames: ctx.classNames,
+    info: ctx.externalInfo, origins: fileOrigins, owner: origin.owner,
+  })) {
+    return true
+  }
+  return isUntypedReceiverBuiltinCall(site, receiver, file, ctx)
+}
+
+/**
  * 单个调用点的解析裁决：返回 `'external'`（已证不指向本仓库）、`'ambiguous'`
  * （多候选无法唯一化）、`'unresolved'`（无候选且非已知外部 API）、或
  * `{ status: 'call', call }`（已解析的调用边）。
@@ -2105,18 +2130,12 @@ function resolveCallSite(site, file, ctx) {
   if (isExternalReceiverBinding(ctx.externalInfo, site, receiver, chainRoot)) {
     return { status: 'external' }
   }
-  // 赋值来源证明：receiver 在本作用域被赋为索引外的生产者
-  // （`_TOKEN_RE = re.compile(...)`、`loader = SourceFileLoader(...)`），
-  // 其方法/属性调用不可能指向本仓库定义，计入 external 而不建边
-  if (receiver) {
-    const fileOrigins = ctx.receiverOrigins.get(file.path)
-    const origin = receiverOriginFor(fileOrigins, site)
-    if (origin && originIsExternal(origin, {
-      lang: file.lang, knownNames: ctx.knownNames, classNames: ctx.classNames,
-      info: ctx.externalInfo, origins: fileOrigins, owner: origin.owner,
-    })) {
-      return { status: 'external' }
-    }
+  // 两种 receiver 外部证明合并裁剪自本函数：赋值来源是索引外生产者
+  // （`_TOKEN_RE = re.compile(...)`），或无类型证据的局部变量调用内置
+  // 实例方法（`lines.push()`）。任一命中即 external，其余 receiver 形态
+  // 留给候选流程裁决
+  if (receiver && externalByReceiverEvidence(site, receiver, file, ctx)) {
+    return { status: 'external' }
   }
   const binding = receiver ? undefined : ctx.fileBindings?.get(site.name)
   // receiver 形态的模块限定证据：`from src.agents import executor as ex`
@@ -2161,6 +2180,52 @@ function resolveCallSite(site, file, ctx) {
   }
 }
 
+/** 无类型证据 receiver 上的 JS 内置实例方法（Array/Map/Set/String/Object/Promise
+ *  的高频成员）：局部集合的操作不是仓库间调用关系，无证据时计 external；
+ *  有导入绑定/赋值来源/本地类证据的 receiver 不走本表（怕漏真边）。 */
+const JS_BUILTIN_INSTANCE_METHODS = new Set([
+  // Array
+  'push', 'pop', 'shift', 'unshift', 'map', 'filter', 'forEach', 'reduce', 'reduceRight',
+  'slice', 'splice', 'concat', 'join', 'indexOf', 'lastIndexOf', 'includes', 'find',
+  'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'flat', 'flatMap', 'sort',
+  'reverse', 'fill', 'copyWithin', 'at', 'entries', 'keys', 'values',
+  // Map / Set
+  'get', 'set', 'has', 'add', 'delete', 'clear',
+  // String
+  'split', 'replace', 'replaceAll', 'match', 'matchAll', 'trim', 'trimStart', 'trimEnd',
+  'padStart', 'padEnd', 'startsWith', 'endsWith', 'toUpperCase', 'toLowerCase',
+  'charAt', 'charCodeAt', 'codePointAt', 'normalize', 'repeat', 'substring', 'substr',
+  'localeCompare', 'toLocaleLowerCase', 'toLocaleUpperCase',
+  // Object / Promise
+  'then', 'catch', 'finally', 'hasOwnProperty', 'isPrototypeOf',
+  'propertyIsEnumerable',
+])
+/** 支持内置实例方法判定的 JS 家族语言。 */
+const JS_BUILTIN_INSTANCE_LANGS = new Set(['javascript', 'typescript', 'jsx', 'tsx', 'mjs', 'cjs'])
+
+/**
+ * 判定"无类型证据 receiver + JS 内置实例方法名"的调用：receiver 没有导入
+ * 绑定、赋值来源（生产者）或本地类声明证据时，方法名在 JS 内置实例方法
+ * 表中即视为内置方法调用（external）。任一类型证据存在则返回 false，
+ * 保持原裁决口径（生产者可能指向仓库内类的构造，不猜）。
+ * @param {{name:string, owner?:string, receiver?:string, receiverType?:string,
+ *   receiverChain?:string}} site - 调用点。
+ * @param {string} receiver - 调用点的 receiver（非空）。
+ * @param {{path:string, lang?:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（fileBindings/receiverOrigins/classPaths）。
+ * @returns {boolean} 判为内置方法调用为 true。
+ */
+function isUntypedReceiverBuiltinCall(site, receiver, file, ctx) {
+  if (!JS_BUILTIN_INSTANCE_LANGS.has(file.lang ?? '') || !JS_BUILTIN_INSTANCE_METHODS.has(site.name)) {
+    return false
+  }
+  if (ctx.fileBindings?.get(receiver)) return false
+  const fileOrigins = ctx.receiverOrigins.get(file.path)
+  if (receiverOriginFor(fileOrigins, site)) return false
+  if (ctx.classPaths.has(receiver)) return false
+  return true
+}
+
 /**
  * 调用边按 from/line/to 排序（比较器闭包上移后不再计入主函数复杂度）。
  * @param {object[]} calls - 调用边数组（引用传递，原地排序）。
@@ -2181,12 +2246,14 @@ function sortCallEdges(calls) {
  * @param {Array<object>|null} [diagnostics] - 可选的未解析明细收集器（诊断脚本用）；
  *   传入数组时每发现一个 unresolved 调用点追加 `{path,line,name,receiver,lang}`。
  *   索引与影响面不传，运行时无额外开销。
+ * @param {Array<object>|null} [ambiguousDiagnostics] - 可选的歧义明细收集器
+ *   （诊断脚本用）；元素结构与 diagnostics 相同，索引路径不传则零开销。
  * @returns {{calls: object[], truncated: boolean, ambiguous: number,
  *   unresolved: number, external: number}}
  *   calls 边按 from/line/to 排序；ambiguous/unresolved/external 计数供诚实披露，
  *   external 是已知不会指向本仓库的 API 调用（不是召回缺口）。
  */
-export function buildCallEdges(files, edges, diagnostics = null) {
+export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagnostics = null) {
   const entries = Array.isArray(files) ? files : []
   const { definitions, knownNames } = buildCallDefinitions(entries)
   // 轻量继承图 + 类名/类路径表：继承收窄、构造归因与导入收窄共用
@@ -2214,7 +2281,10 @@ export function buildCallEdges(files, edges, diagnostics = null) {
         if (calls.length >= MAX_CALL_EDGES_TOTAL) { truncated = true; break }
         calls.push(resolved.call)
       } else if (resolved.status === 'external') external += 1
-      else if (resolved.status === 'ambiguous') ambiguous += 1
+      else if (resolved.status === 'ambiguous') {
+        ambiguous += 1
+        recordUnresolved(ambiguousDiagnostics, file, site)
+      }
       else {
         unresolved += 1
         recordUnresolved(diagnostics, file, site)

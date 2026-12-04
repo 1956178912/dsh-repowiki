@@ -24,13 +24,18 @@ async function diagnose(dir) {
   const doc = await buildIndex(makeFakeFs(abs), abs)
   /** @type {Array<{path:string,line:number,name:string,receiver:string,lang:string}>} */
   const diagnostics = []
-  const { unresolved, ambiguous, external, calls } = buildCallEdges(doc.files, doc.edges, diagnostics)
+  /** @type {Array<{path:string,line:number,name:string,receiver:string,lang:string}>} */
+  const ambiguousSites = []
+  const { unresolved, ambiguous, external, calls } = buildCallEdges(doc.files, doc.edges, diagnostics, ambiguousSites)
   if (doc.stats.callsUnresolved !== unresolved) throw new Error(`unresolved drift: ${doc.stats.callsUnresolved} → ${unresolved}`)
-  const tally = (key) => {
+  if (doc.stats.callsAmbiguous !== ambiguous) throw new Error(`ambiguous drift: ${doc.stats.callsAmbiguous} → ${ambiguous}`)
+  const tally = (items) => (key) => {
     const map = new Map()
-    for (const item of diagnostics) map.set(item[key], (map.get(item[key]) ?? 0) + 1)
+    for (const item of items) map.set(item[key], (map.get(item[key]) ?? 0) + 1)
     return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, TOP)
   }
+  const tallyDiag = tally(diagnostics)
+  const tallyAmb = tally(ambiguousSites)
   return {
     dir: path.basename(abs),
     files: doc.stats.files,
@@ -38,10 +43,13 @@ async function diagnose(dir) {
     ambiguous,
     external,
     unresolved,
-    byName: tally('name'),
-    byReceiver: tally('receiver'),
-    byLang: tally('lang'),
-    byFile: tally('path'),
+    byName: tallyDiag('name'),
+    byReceiver: tallyDiag('receiver'),
+    byLang: tallyDiag('lang'),
+    byFile: tallyDiag('path'),
+    ambiguousByName: tallyAmb('name'),
+    ambiguousByReceiver: tallyAmb('receiver'),
+    ambiguousByFile: tallyAmb('path'),
   }
 }
 
@@ -58,4 +66,9 @@ for (const dir of dirs) {
   console.log('by receiver:', result.byReceiver.map(([k, n]) => `${k || '(bare)'}(${n})`).join(', '))
   console.log('by lang:', result.byLang.map(([k, n]) => `${k || '(unknown)'}(${n})`).join(', '))
   console.log('by file:', result.byFile.slice(0, 10).map(([k, n]) => `${k}(${n})`).join(', '))
+  if (result.ambiguous > 0) {
+    console.log(`ambiguous (${result.ambiguous}) by name:`, result.ambiguousByName.map(([k, n]) => `${k}(${n})`).join(', '))
+    console.log('ambiguous by receiver:', result.ambiguousByReceiver.map(([k, n]) => `${k || '(bare)'}(${n})`).join(', '))
+    console.log('ambiguous by file:', result.ambiguousByFile.slice(0, 10).map(([k, n]) => `${k}(${n})`).join(', '))
+  }
 }
