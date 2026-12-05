@@ -5,6 +5,39 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.405.0] - 2026-12-05
+
+### Added
+
+- **Call-graph recall: module-alias receivers narrow to the imported
+  module's own definitions (parser v79)**: after
+  `from skillspector.nodes.analyzers import static_patterns_memory_poisoning
+  as mp_module`, `mp_module.analyze(...)` had no usable evidence —
+  `candidatesByHint` only narrowed *class* receivers via
+  `classPaths.get(receiver)`, so a module alias was left in the pool of all
+  16 same-named `analyze` definitions and counted ambiguous. Now, when the
+  receiver is not a repository class name and its import binding resolves
+  to exactly one repository file, candidates narrow to that file's
+  **module-level** definitions with the called name. Conservative guards:
+  a repository class with the receiver's name anywhere keeps the original
+  class path (no cross-file guessing when the class is declared elsewhere),
+  multi-source bindings and files without a module-level match keep the
+  original ambiguity. Quantified (diag:calls, v78 → v79;
+  calls/unresolved/ambiguous/external): AITester
+  30,268/428/3,854/58,189 → **30,611**/428/**3,511**/58,189 and
+  skillspector 4,954/137/470/8,265 → **5,195**/137/**229**/8,265 — **+584
+  true edges, −584 ambiguous, zero unresolved/external change**; normalized
+  per-edge A/B diff: AITester +343/−0, skillspector +241/−0. Sampled new
+  edges are genuine module-alias calls (`pricing.load_price_table`,
+  `gen.load_price_table`, `sa.main`, `behavioral_ast.node`,
+  `mp_module.analyze`, `_agent_cli.is_available`, …). Index fields
+  unchanged; parser v79, rebuild required for effect.
+- `test/callgraph.test.js` (+4, v79): named and dotted module-alias receivers
+  narrow to the bound file; a target file with only a same-named method
+  keeps ambiguity; a class-named receiver keeps its class-method attribution
+  instead of being rewritten by the module branch; no import evidence keeps
+  ambiguity.
+
 ## [0.404.0] - 2026-12-04
 
 ### Added

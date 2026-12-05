@@ -3,6 +3,25 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.405.0] - 2026-12-05
+
+- **调用图召回：模块别名接收者按唯一导入文件收窄（解析器 v79）**：
+  `from skillspector.nodes.analyzers import static_patterns_memory_poisoning
+  as mp_module` 后的 `mp_module.analyze(...)` 此前无可用证据——
+  `candidatesByHint` 只在接收者是**类**时按 `classPaths.get(receiver)` 收窄，
+  模块别名被当作无类型局部变量，落入全仓库 16 个同名 `analyze` 的歧义池。
+  现在接收者名不是仓库类、且其导入绑定唯一解析到仓库文件时，把候选收窄到
+  该文件的**模块级**同名定义。保守边界：接收者名恰是仓库类时仍走类方法路径
+  （类声明文件与导入目标不符也不跨文件猜），绑定多来源或目标文件没有模块级
+  同名定义时保持歧义。量化（v78→v79，调用/未解析/歧义/外部）：AITester
+  30,268/428/3,854/58,189→**30,611**/428/**3,511**/58,189，
+  skillspector 4,954/137/470/8,265→**5,195**/137/**229**/8,265——
+  **+584 真边、−584 歧义**，未解析与外部不变；逐边 A/B diff：AITester
+  +343/−0、skillspector +241/−0，新增边抽查均为真实模块别名调用
+  （`pricing.load_price_table`、`gen.load_price_table`、`sa.main`、
+  `behavioral_ast.node`、`mp_module.analyze`、`_agent_cli.is_available` 等）。
+  索引字段不变，重建索引后生效；新增 4 个 v79 测试。
+
 ## [0.404.0] - 2026-12-04
 
 - **调用图召回：纯引用来源的 bare 调用归因到被引用的方法/函数本体（解析器

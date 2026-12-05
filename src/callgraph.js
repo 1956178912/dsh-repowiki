@@ -1905,8 +1905,9 @@ function narrowingHints(site, receiver) {
 }
 
 /**
- * 按单个提示词收窄候选：bare call 只按导入目标路径过滤；限定调用还要求
- * 类确实在导入目标文件中声明（避免把 barrel 的间接再导出误判成定义）。
+ * 按单个提示词收窄候选：bare call 只按导入目标路径过滤；限定调用若为
+ * 类接收者则要求类确实在导入目标文件中声明（避免把 barrel 的间接再导出
+ * 误判成定义），若为模块别名接收者则取唯一导入文件中的模块级同名定义。
  * @param {Array<{path:string, line:number, parent?:string, name?:string}>} candidates
  *   同名定义候选。
  * @param {string} hint - 收窄提示词（receiver/类型名或被调用名）。
@@ -1921,10 +1922,19 @@ function candidatesByHint(candidates, hint, entry, receiver, classPaths) {
     return candidates.filter(candidate => entry.paths.has(candidate.path))
   }
   const declared = classPaths.get(hint)
-  if (!declared) return null
-  const allowed = new Set([...entry.paths].filter(target => declared.has(target)))
-  if (allowed.size === 0) return null
-  return candidates.filter(candidate => candidate.parent === hint && allowed.has(candidate.path))
+  if (declared && declared.size > 0) {
+    const allowed = new Set([...entry.paths].filter(target => declared.has(target)))
+    if (allowed.size === 0) return null
+    return candidates.filter(candidate => candidate.parent === hint && allowed.has(candidate.path))
+  }
+  // 模块别名接收者（`from pkg import mod as alias` / `import pkg.mod as
+  // alias`）：`alias.fn()` 的可能目标是**唯一导入文件**里的模块级同名
+  // 定义。仓库里存在同名 class 时保持原口径（类名巧合不猜），绑定多来源
+  // 或目标文件没有模块级同名定义时同样不收窄——只缩小候选，不造候选。
+  if (classPaths.has(hint) || entry.paths.size !== 1) return null
+  const target = [...entry.paths][0]
+  const moduleLevel = candidates.filter(candidate => !candidate.parent && candidate.path === target)
+  return moduleLevel.length > 0 ? moduleLevel : null
 }
 
 /**

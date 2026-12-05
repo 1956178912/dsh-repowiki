@@ -1439,6 +1439,96 @@ test('buildCallEdges：同名类多文件定义时按导入绑定收窄，无证
   assert.equal(noEvidence.unresolved, 0)
 })
 
+test('buildCallEdges：模块别名接收者按唯一导入文件收窄（v79）', () => {
+  // `from pkg import module as mod` 后的 `mod.analyze(...)`：mod 是模块
+  // 别名而不是类，此前不收窄、落入全仓库同名 analyze 的歧义池
+  const files = [
+    { path: 'impl_a.py', lang: 'python',
+      symbols: [{ name: 'analyze', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    { path: 'impl_b.py', lang: 'python',
+      symbols: [{ name: 'analyze', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'use.py', lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+      callSites: [{ name: 'analyze', line: 2, owner: 'run', receiver: 'mod' }],
+    },
+  ]
+  const edge = { from: 'use.py', to: 'impl_a.py', kind: 'import',
+    symbols: ['module'], aliases: [{ from: 'module', to: 'mod' }] }
+  const { calls, ambiguous } = buildCallEdges(files, [edge])
+  assert.deepEqual(calls, [
+    { from: 'use.py', fromSymbol: 'run', line: 2, to: 'impl_a.py', toSymbol: 'analyze' },
+  ], '模块别名限定到导入文件的模块级定义')
+  assert.equal(ambiguous, 0)
+  assert.equal(buildCallEdges(files).ambiguous, 1, '无导入证据保持歧义')
+})
+
+test('buildCallEdges：模块别名导入无模块级定义时保持歧义（v79）', () => {
+  // 目标文件只有同类名方法、没有模块级同名函数：不把方法误当模块成员
+  const files = [
+    { path: 'impl_a.py', lang: 'python', symbols: [
+      { name: 'Holder', kind: 'class', line: 1, endLine: 4 },
+      { name: 'analyze', kind: 'method', parent: 'Holder', line: 2, endLine: 3 },
+    ], callSites: [] },
+    { path: 'impl_b.py', lang: 'python',
+      symbols: [{ name: 'analyze', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'use.py', lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+      callSites: [{ name: 'analyze', line: 2, owner: 'run', receiver: 'mod' }],
+    },
+  ]
+  const edges = [{ from: 'use.py', to: 'impl_a.py', kind: 'import', symbols: ['mod'] }]
+  const { calls, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [], '目标文件无模块级同名定义不建边')
+  assert.equal(ambiguous, 1)
+})
+
+test('buildCallEdges：接收者是仓库类名时不被模块分支改写（v79）', () => {
+  // 接收者名恰好是仓库类名，但导入绑定指向另一个文件：类名证据优先，
+  // 仍按类上的同名方法归因，不能被模块分支改写到导入文件
+  const files = [
+    { path: 'cls.py', lang: 'python', symbols: [
+      { name: 'Mod', kind: 'class', line: 1, endLine: 4 },
+      { name: 'analyze', kind: 'method', parent: 'Mod', line: 2, endLine: 3 },
+    ], callSites: [] },
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'analyze', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'use.py', lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+      callSites: [{ name: 'analyze', line: 2, owner: 'run', receiver: 'Mod' }],
+    },
+  ]
+  const edges = [{ from: 'use.py', to: 'impl.py', kind: 'import', symbols: ['Mod'] }]
+  const { calls, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'use.py', fromSymbol: 'run', line: 2, to: 'cls.py', toSymbol: 'analyze' },
+  ], '类名接收者仍归因到该类的同名方法')
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：dotted 模块别名接收者同样收窄（v79）', () => {
+  // `import pkg.mod as alias` 的别名绑定（symbols 为空、aliases.from 含点）
+  const files = [
+    { path: 'pkg/mod.py', lang: 'python',
+      symbols: [{ name: 'node', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    { path: 'other.py', lang: 'python',
+      symbols: [{ name: 'node', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'use.py', lang: 'python',
+      symbols: [{ name: 'run', kind: 'function', line: 1, endLine: 4 }],
+      callSites: [{ name: 'node', line: 2, owner: 'run', receiver: 'alias' }],
+    },
+  ]
+  const edges = [{ from: 'use.py', to: 'pkg/mod.py', kind: 'import', aliases: [{ from: 'pkg.mod', to: 'alias' }] }]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'use.py', fromSymbol: 'run', line: 2, to: 'pkg/mod.py', toSymbol: 'node' },
+  ])
+  assert.equal(unresolved, 0)
+})
+
 test('buildCallEdges：类别名导入构造归因到真实类名', () => {
   const files = [
     { path: 'model.py', lang: 'python', symbols: [{ name: 'Config', kind: 'class', line: 1, endLine: 3 }], callSites: [] },
