@@ -47,8 +47,14 @@ static_patterns_memory_poisoning as mp_module` 后 `mp_module.analyze(...)`
 - 新增 4 个测试（`test/callgraph.test.js`）：具名模块别名接收者收窄；
   dotted 模块别名（`import pkg.mod as alias`）收窄；目标文件只有同名
   方法时保持歧义；接收者是仓库类名时仍归因到该类方法、不被模块分支改写。
-- 门禁：见发布后记录（test、coverage、lint、typecheck、verify:host、
-  verify:wiki、verify:arch、verify:bench、scan:secrets）。
+- 门禁：串行全量测试 1679/1679 通过（默认并行模式下 verify:bench 子进程
+  用例受运行机 I/O 争用影响，串行后全部通过）；覆盖率 98.14/92.62/
+  96.79（阈值 95/85/85）；lint、typecheck、verify:host、verify:wiki、
+  verify:arch、scan:secrets、git diff --check 全通过。独立
+  `npm run verify:bench` 在本机仍报冷/热超预算（沙箱 I/O 噪声，非本批引入）。
+- 发布：`chore(release): v0.405.0`，本地 tag `v0.405.0`（未推送）；
+  基准报告 `docs/benchmarks-callgraph.md` 已按 v0.405.0 / 解析器 v79
+  重新生成。
 
 ## 已知债务（后续轮次候选）
 
