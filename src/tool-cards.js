@@ -608,6 +608,279 @@ function summarizeCardsResult(result) {
     truncated,
   }
 }
+const CARDS_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    indexed: { type: 'boolean' },
+    root: { type: 'string' },
+    indexPath: { type: 'string' },
+    indexVersion: { type: 'integer', description: 'schemaVersion of the loaded index (v2 is upgraded in memory; the next repowiki-index writes v3).' },
+    locale: { type: 'string', description: 'Locale actually used for docs/memory/wiki citations.' },
+    localeRequested: { type: 'string', description: 'Locale requested by the caller or inferred from the session.' },
+    localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'], description: 'How the locale was chosen; fallback means the requested locale has no assets.' },
+    matches: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          lang: { type: 'string' },
+          symbols: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string' },
+                kind: { type: 'string' },
+                line: { type: 'integer' },
+                endLine: { type: 'integer' },
+                exported: { type: 'boolean' },
+                parent: { type: 'string', description: 'Owning type for methods (class/struct/etc.).' },
+              },
+              required: ['name', 'kind', 'line', 'endLine', 'exported'],
+            },
+          },
+        },
+        required: ['path', 'lang', 'symbols'],
+      },
+    },
+    total: { type: 'integer' },
+    truncated: { type: 'boolean' },
+    offset: { type: 'integer', description: 'Number of matches skipped before this page.' },
+    technologies: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string' },
+          ecosystem: { type: 'string' },
+        },
+        required: ['name', 'ecosystem'],
+      },
+    },
+    hint: { type: 'string' },
+    modules: {
+      type: 'array',
+      description: 'Module tree of the indexed repository (directory grouping, direct file counts).',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          parent: { type: 'string' },
+          files: { type: 'integer' },
+          symbols: { type: 'integer' },
+        },
+        required: ['path', 'parent', 'files', 'symbols'],
+      },
+    },
+    knowledge: {
+      type: 'array',
+      description: 'BM25-ranked knowledge documents (cards/wiki/accepted memory) when target=docs/all.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          type: { type: 'string', enum: ['card', 'wiki', 'memory'] },
+          path: { type: 'string' },
+          title: { type: 'string' },
+          score: { type: 'number' },
+          snippet: { type: 'string' },
+        },
+        required: ['type', 'path', 'title', 'score', 'snippet'],
+      },
+    },
+    knowledgeTotal: { type: 'integer' },
+    knowledgeTruncated: { type: 'boolean' },
+    target: { type: 'string', enum: ['symbols', 'docs', 'all'] },
+    hybrid: { type: 'boolean', description: 'True when hybrid=true actually re-ranked symbol matches with BM25 evidence.' },
+    memories: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          slug: { type: 'string' },
+          title: { type: 'string' },
+          tags: { type: 'array', items: { type: 'string' } },
+          summary: { type: 'string' },
+          path: { type: 'string' },
+        },
+        required: ['slug', 'title', 'tags', 'summary'],
+      },
+    },
+    references: {
+      type: 'array',
+      description: 'Import-level reverse references for matched symbols when references=true.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'File that defines/owns the symbol.' },
+          symbol: { type: 'string' },
+          referencedBy: {
+            type: 'array',
+            description: 'Import sites that reference this symbol, sorted by path then line. Indexes before schema v5 only carry the path.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string' },
+                line: { type: 'integer', description: '1-based line of the import/use/require statement.' },
+              },
+              required: ['path'],
+            },
+          },
+        },
+        required: ['path', 'symbol', 'referencedBy'],
+      },
+    },
+    referencesTruncated: { type: 'boolean', description: 'True when more reference entries exist than were returned.' },
+    wikiReferences: {
+      type: 'array',
+      description: 'Wiki pages/sections that cite matched files when wikiReferences=true.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'Source file that the wiki page cites.' },
+          slug: { type: 'string' },
+          title: { type: 'string' },
+          sections: { type: 'array', items: { type: 'string' }, description: 'Section headings that cite the file; empty for page-level-only citations.' },
+        },
+        required: ['path', 'slug', 'title', 'sections'],
+      },
+    },
+    wikiReferencesTruncated: { type: 'boolean', description: 'True when more wiki citation entries exist than were returned.' },
+    imports: {
+      type: 'array',
+      description: 'Outgoing import edges for matched files when imports=true (transitive up to depth).',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'Imported file (a transitive target when depth > 1).' },
+          line: { type: 'integer', description: '1-based line of the import/use/require/include statement.' },
+          symbols: { type: 'array', items: { type: 'string' }, description: 'Named symbols imported from the target; empty for side-effect imports.' },
+          depth: { type: 'integer', description: 'Hops from the matched file (1 = direct dependency).' },
+        },
+        required: ['path', 'symbols', 'depth'],
+      },
+    },
+    importsTruncated: { type: 'boolean', description: 'True when more outgoing edges exist than were returned.' },
+    dependents: {
+      type: 'array',
+      description: 'Files that depend on the matched files (reverse import edges) when dependents=true.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'Depending file (a transitive dependent when depth > 1).' },
+          line: { type: 'integer', description: '1-based line of the import/use/require/include statement in the depending file.' },
+          symbols: { type: 'array', items: { type: 'string' }, description: 'Named symbols the depending file takes from its target; empty for side-effect imports.' },
+          depth: { type: 'integer', description: 'Hops to the matched file (1 = direct dependent).' },
+        },
+        required: ['path', 'symbols', 'depth'],
+      },
+    },
+    dependentsTruncated: { type: 'boolean', description: 'True when more dependents exist than were returned.' },
+    symbolUsages: {
+      type: 'array',
+      description: 'Lexical usage evidence for matched symbols when usages=true (direct named importers only).',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'File that defines/owns the symbol.' },
+          symbol: { type: 'string' },
+          importers: {
+            type: 'array',
+            description: 'Direct named importers whose sources were considered, sorted by path then line.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string' },
+                line: { type: 'integer', description: '1-based line of the import statement.' },
+              },
+              required: ['path'],
+            },
+          },
+          usages: {
+            type: 'array',
+            description: 'Identifier-boundary matches inside importer sources; import lines and whole-line comments are excluded.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string' },
+                line: { type: 'integer' },
+                text: { type: 'string', description: 'Trimmed source line, truncated to 200 characters.' },
+              },
+              required: ['path', 'line', 'text'],
+            },
+          },
+          filesScanned: { type: 'integer', description: 'Importer files successfully read for this symbol.' },
+          unreadable: { type: 'array', items: { type: 'string' }, description: 'Importer paths that could not be read; their usage sites are unknown, not absent.' },
+          truncated: { type: 'boolean', description: 'True when this symbol hit the per-symbol/total site cap or had an importer skipped by the file cap.' },
+        },
+        required: ['path', 'symbol', 'importers', 'usages', 'filesScanned', 'unreadable', 'truncated'],
+      },
+    },
+    symbolUsagesSkipped: { type: 'integer', description: 'Matched symbols not scanned because of the 5-symbol cap.' },
+    symbolUsagesSkippedFiles: { type: 'integer', description: 'Importer files not read because of the 20-file cap.' },
+    symbolUsagesTruncated: { type: 'boolean', description: 'True when usage sites or importer files hit their caps.' },
+    callGraph: {
+      type: 'array',
+      description: 'Function-level callers/callees for matched functions when callGraph=true.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'File that defines the symbol.' },
+          symbol: { type: 'string' },
+          calledBy: {
+            type: 'array',
+            description: 'Call sites targeting this symbol (empty symbol means a module-level caller).',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string' },
+                symbol: { type: 'string' },
+                line: { type: 'integer' },
+              },
+              required: ['path', 'symbol', 'line'],
+            },
+          },
+          calls: {
+            type: 'array',
+            description: 'Unique local functions this symbol calls.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string' },
+                symbol: { type: 'string' },
+                line: { type: 'integer' },
+              },
+              required: ['path', 'symbol', 'line'],
+            },
+          },
+        },
+        required: ['path', 'symbol', 'calledBy', 'calls'],
+      },
+    },
+    callGraphSkipped: { type: 'integer', description: 'Matched symbols not expanded because of the 5-symbol cap.' },
+    callGraphTruncated: { type: 'boolean', description: 'True when a direction hit the 20-entry call cap.' },
+  },
+  required: ['indexed', 'matches', 'total', 'truncated', 'offset'],
+}
+
 export function repowikiCardsTool(ctx) {
   return {
     name: 'repowiki-cards',
@@ -695,278 +968,7 @@ export function repowikiCardsTool(ctx) {
     },
     output: {
       // JsonSchemaNode 子集：required 为顶层数组（见 ADR-0002 的运行时校验约束）。
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          indexed: { type: 'boolean' },
-          root: { type: 'string' },
-          indexPath: { type: 'string' },
-          indexVersion: { type: 'integer', description: 'schemaVersion of the loaded index (v2 is upgraded in memory; the next repowiki-index writes v3).' },
-          locale: { type: 'string', description: 'Locale actually used for docs/memory/wiki citations.' },
-          localeRequested: { type: 'string', description: 'Locale requested by the caller or inferred from the session.' },
-          localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'], description: 'How the locale was chosen; fallback means the requested locale has no assets.' },
-          matches: {
-            type: 'array',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                lang: { type: 'string' },
-                symbols: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      name: { type: 'string' },
-                      kind: { type: 'string' },
-                      line: { type: 'integer' },
-                      endLine: { type: 'integer' },
-                      exported: { type: 'boolean' },
-                      parent: { type: 'string', description: 'Owning type for methods (class/struct/etc.).' },
-                    },
-                    required: ['name', 'kind', 'line', 'endLine', 'exported'],
-                  },
-                },
-              },
-              required: ['path', 'lang', 'symbols'],
-            },
-          },
-          total: { type: 'integer' },
-          truncated: { type: 'boolean' },
-          offset: { type: 'integer', description: 'Number of matches skipped before this page.' },
-          technologies: {
-            type: 'array',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                name: { type: 'string' },
-                ecosystem: { type: 'string' },
-              },
-              required: ['name', 'ecosystem'],
-            },
-          },
-          hint: { type: 'string' },
-          modules: {
-            type: 'array',
-            description: 'Module tree of the indexed repository (directory grouping, direct file counts).',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                parent: { type: 'string' },
-                files: { type: 'integer' },
-                symbols: { type: 'integer' },
-              },
-              required: ['path', 'parent', 'files', 'symbols'],
-            },
-          },
-          knowledge: {
-            type: 'array',
-            description: 'BM25-ranked knowledge documents (cards/wiki/accepted memory) when target=docs/all.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                type: { type: 'string', enum: ['card', 'wiki', 'memory'] },
-                path: { type: 'string' },
-                title: { type: 'string' },
-                score: { type: 'number' },
-                snippet: { type: 'string' },
-              },
-              required: ['type', 'path', 'title', 'score', 'snippet'],
-            },
-          },
-          knowledgeTotal: { type: 'integer' },
-          knowledgeTruncated: { type: 'boolean' },
-          target: { type: 'string', enum: ['symbols', 'docs', 'all'] },
-          hybrid: { type: 'boolean', description: 'True when hybrid=true actually re-ranked symbol matches with BM25 evidence.' },
-          memories: {
-            type: 'array',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                slug: { type: 'string' },
-                title: { type: 'string' },
-                tags: { type: 'array', items: { type: 'string' } },
-                summary: { type: 'string' },
-                path: { type: 'string' },
-              },
-              required: ['slug', 'title', 'tags', 'summary'],
-            },
-          },
-          references: {
-            type: 'array',
-            description: 'Import-level reverse references for matched symbols when references=true.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'File that defines/owns the symbol.' },
-                symbol: { type: 'string' },
-                referencedBy: {
-                  type: 'array',
-                  description: 'Import sites that reference this symbol, sorted by path then line. Indexes before schema v5 only carry the path.',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      path: { type: 'string' },
-                      line: { type: 'integer', description: '1-based line of the import/use/require statement.' },
-                    },
-                    required: ['path'],
-                  },
-                },
-              },
-              required: ['path', 'symbol', 'referencedBy'],
-            },
-          },
-          referencesTruncated: { type: 'boolean', description: 'True when more reference entries exist than were returned.' },
-          wikiReferences: {
-            type: 'array',
-            description: 'Wiki pages/sections that cite matched files when wikiReferences=true.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'Source file that the wiki page cites.' },
-                slug: { type: 'string' },
-                title: { type: 'string' },
-                sections: { type: 'array', items: { type: 'string' }, description: 'Section headings that cite the file; empty for page-level-only citations.' },
-              },
-              required: ['path', 'slug', 'title', 'sections'],
-            },
-          },
-          wikiReferencesTruncated: { type: 'boolean', description: 'True when more wiki citation entries exist than were returned.' },
-          imports: {
-            type: 'array',
-            description: 'Outgoing import edges for matched files when imports=true (transitive up to depth).',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'Imported file (a transitive target when depth > 1).' },
-                line: { type: 'integer', description: '1-based line of the import/use/require/include statement.' },
-                symbols: { type: 'array', items: { type: 'string' }, description: 'Named symbols imported from the target; empty for side-effect imports.' },
-                depth: { type: 'integer', description: 'Hops from the matched file (1 = direct dependency).' },
-              },
-              required: ['path', 'symbols', 'depth'],
-            },
-          },
-          importsTruncated: { type: 'boolean', description: 'True when more outgoing edges exist than were returned.' },
-          dependents: {
-            type: 'array',
-            description: 'Files that depend on the matched files (reverse import edges) when dependents=true.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'Depending file (a transitive dependent when depth > 1).' },
-                line: { type: 'integer', description: '1-based line of the import/use/require/include statement in the depending file.' },
-                symbols: { type: 'array', items: { type: 'string' }, description: 'Named symbols the depending file takes from its target; empty for side-effect imports.' },
-                depth: { type: 'integer', description: 'Hops to the matched file (1 = direct dependent).' },
-              },
-              required: ['path', 'symbols', 'depth'],
-            },
-          },
-          dependentsTruncated: { type: 'boolean', description: 'True when more dependents exist than were returned.' },
-          symbolUsages: {
-            type: 'array',
-            description: 'Lexical usage evidence for matched symbols when usages=true (direct named importers only).',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'File that defines/owns the symbol.' },
-                symbol: { type: 'string' },
-                importers: {
-                  type: 'array',
-                  description: 'Direct named importers whose sources were considered, sorted by path then line.',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      path: { type: 'string' },
-                      line: { type: 'integer', description: '1-based line of the import statement.' },
-                    },
-                    required: ['path'],
-                  },
-                },
-                usages: {
-                  type: 'array',
-                  description: 'Identifier-boundary matches inside importer sources; import lines and whole-line comments are excluded.',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      path: { type: 'string' },
-                      line: { type: 'integer' },
-                      text: { type: 'string', description: 'Trimmed source line, truncated to 200 characters.' },
-                    },
-                    required: ['path', 'line', 'text'],
-                  },
-                },
-                filesScanned: { type: 'integer', description: 'Importer files successfully read for this symbol.' },
-                unreadable: { type: 'array', items: { type: 'string' }, description: 'Importer paths that could not be read; their usage sites are unknown, not absent.' },
-                truncated: { type: 'boolean', description: 'True when this symbol hit the per-symbol/total site cap or had an importer skipped by the file cap.' },
-              },
-              required: ['path', 'symbol', 'importers', 'usages', 'filesScanned', 'unreadable', 'truncated'],
-            },
-          },
-          symbolUsagesSkipped: { type: 'integer', description: 'Matched symbols not scanned because of the 5-symbol cap.' },
-          symbolUsagesSkippedFiles: { type: 'integer', description: 'Importer files not read because of the 20-file cap.' },
-          symbolUsagesTruncated: { type: 'boolean', description: 'True when usage sites or importer files hit their caps.' },
-          callGraph: {
-            type: 'array',
-            description: 'Function-level callers/callees for matched functions when callGraph=true.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'File that defines the symbol.' },
-                symbol: { type: 'string' },
-                calledBy: {
-                  type: 'array',
-                  description: 'Call sites targeting this symbol (empty symbol means a module-level caller).',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      path: { type: 'string' },
-                      symbol: { type: 'string' },
-                      line: { type: 'integer' },
-                    },
-                    required: ['path', 'symbol', 'line'],
-                  },
-                },
-                calls: {
-                  type: 'array',
-                  description: 'Unique local functions this symbol calls.',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      path: { type: 'string' },
-                      symbol: { type: 'string' },
-                      line: { type: 'integer' },
-                    },
-                    required: ['path', 'symbol', 'line'],
-                  },
-                },
-              },
-              required: ['path', 'symbol', 'calledBy', 'calls'],
-            },
-          },
-          callGraphSkipped: { type: 'integer', description: 'Matched symbols not expanded because of the 5-symbol cap.' },
-          callGraphTruncated: { type: 'boolean', description: 'True when a direction hit the 20-entry call cap.' },
-        },
-        required: ['indexed', 'matches', 'total', 'truncated', 'offset'],
-      },
+      schema: CARDS_OUTPUT_SCHEMA,
       render: (_args, value) => renderCardsResult(value),
     },
     async execute(args, _exec) {

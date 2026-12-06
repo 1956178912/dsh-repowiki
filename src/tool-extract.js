@@ -17,6 +17,7 @@ import {
   readPlan, selectCandidates, normalizeConcurrency, normalizeAttempts,
 } from './config.js'
 import { cardOutputSchema } from './card-schema.js'
+import { failedPathItems } from './tool-schema.js'
 import { extractPrompt } from './prompts.js'
 import { renderCardMarkdown, isUsableCard } from './render.js'
 import { withLock } from './lock.js'
@@ -448,7 +449,7 @@ export function repowikiExtractTool(ctx) {
                 skippedSimple: { type: 'integer' },
                 orphaned: { type: 'integer' },
                 retried: { type: 'integer', description: 'Retry attempts performed for this locale.' },
-                failed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { path: { type: 'string' }, reason: { type: 'string' } }, required: ['path', 'reason'] } },
+                failed: failedPathItems(),
                 knowledgeIndex: { type: 'string' },
               },
               required: ['locale', 'extracted', 'skippedExisting', 'skippedManual', 'skippedSimple', 'orphaned', 'failed'],
@@ -459,7 +460,7 @@ export function repowikiExtractTool(ctx) {
           skippedManual: { type: 'integer' },
           skippedSimple: { type: 'integer' },
           orphaned: { type: 'integer' },
-          failed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { path: { type: 'string' }, reason: { type: 'string' } }, required: ['path', 'reason'] } },
+          failed: failedPathItems(),
           capped: { type: 'boolean' },
           planSource: { type: 'string' },
           knowledgeIndex: { type: 'string', description: 'Relative path of the knowledge manifest (module → cards) written for this locale.' },

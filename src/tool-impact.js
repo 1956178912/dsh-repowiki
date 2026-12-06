@@ -534,6 +534,344 @@ function impactLocaleRequest(ctx, args) {
   return { requested: explicit ? args.locale : getLocale(ctx), explicit }
 }
 
+const IMPACT_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    indexed: { type: 'boolean' },
+    scope: { type: 'string', enum: ['file', 'symbol'], description: 'symbol when a symbols filter was supplied; file otherwise.' },
+    root: { type: 'string' },
+    locale: { type: 'string' },
+    localeRequested: { type: 'string' },
+    localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'] },
+    changed: {
+      type: 'array',
+      description: 'Matched changed files with their language and symbol count.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          lang: { type: 'string' },
+          symbols: { type: 'integer', description: 'Number of symbols defined in this file.' },
+        },
+        required: ['path', 'lang', 'symbols'],
+      },
+    },
+    symbolChanges: {
+      type: 'array',
+      description: 'Resolved symbol definitions used as the change scope.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          name: { type: 'string' },
+          kind: { type: 'string' },
+          line: { type: 'integer', description: 'Definition line, or 0 when the index has no line.' },
+        },
+        required: ['path', 'name', 'kind', 'line'],
+      },
+    },
+    unmatchedSymbols: { type: 'array', items: { type: 'string' } },
+    symbolReferences: {
+      type: 'array',
+      description: 'Named import sites proving direct symbol impact; not runtime call sites.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          line: { type: 'integer' },
+          symbols: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['path', 'line', 'symbols'],
+      },
+    },
+    callImpact: {
+      type: 'array',
+      description: 'Resolved function-level call sites targeting the changed symbols (symbol scope only, from the independent calls array).',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'File containing the call site.' },
+          line: { type: 'integer' },
+          symbol: { type: 'string', description: 'Changed symbol being called.' },
+          caller: { type: 'string', description: 'Enclosing function, empty for module top level.' },
+          target: { type: 'string', description: 'File defining the called symbol.' },
+        },
+        required: ['path', 'line', 'symbol', 'caller', 'target'],
+      },
+    },
+    callImpactTruncated: { type: 'boolean', description: `True when more than ${MAX_CALL_IMPACT_ENTRIES} call sites target the changed symbols.` },
+    callCycles: {
+      type: 'array',
+      description: `Function-level mutually recursive cycle groups that contain at least one changed symbol (symbol scope only, bounded list of ${MAX_CALL_INSIGHT_CYCLES}); each row carries a representative cycle path.`,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          size: { type: 'integer', description: 'Exact number of functions in the group.' },
+          members: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+              required: ['path', 'symbol'],
+            },
+          },
+          membersTruncated: { type: 'boolean' },
+          path: {
+            type: 'array',
+            description: 'Deterministic representative cycle; first and last entries are the same function.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+              required: ['path', 'symbol'],
+            },
+          },
+        },
+        required: ['size', 'members', 'membersTruncated', 'path'],
+      },
+    },
+    callCyclesTotal: { type: 'integer', description: 'Exact number of cycle groups containing changed symbols.' },
+    callCyclesTruncated: { type: 'boolean' },
+    callBlast: {
+      type: 'object',
+      description: 'How many distinct caller functions invoke the changed symbols (symbol scope, includeCallGraph): the shared-contract width. Module-level call sites count toward sites but not callers; one function calling twice counts once.',
+      additionalProperties: false,
+      properties: {
+        callers: { type: 'integer', description: 'Distinct caller functions across changed symbols.' },
+        sites: { type: 'integer', description: 'Call sites seen for changed symbols, including module-level calls.' },
+        samples: { type: 'array', items: { type: 'string' }, description: 'Bounded path#symbol samples of callers.' },
+        truncated: { type: 'boolean', description: 'True when a symbol hit the per-query caller cap, so the list is incomplete.' },
+      },
+      required: ['callers', 'sites', 'samples', 'truncated'],
+    },
+    callBlastThreshold: { type: 'integer', description: 'Caller count from which the risk score adds the shared-contract factor.' },
+    confinement: {
+      type: 'object',
+      description: 'Where the impact lands: all affected paths are tests, none are, or mixed (path heuristics, including the changed files themselves).',
+      additionalProperties: false,
+      properties: {
+        state: { type: 'string', enum: ['none', 'tests', 'production', 'mixed'] },
+        testFiles: { type: 'integer' },
+        total: { type: 'integer', description: 'Distinct paths participating in the judgement (changed + impacted).' },
+      },
+      required: ['state', 'testFiles', 'total'],
+    },
+    conservativeImpactedTotal: { type: 'integer', description: 'Unfiltered file-level impact total, retained as an upper bound in symbol scope.' },
+    usages: {
+      type: 'array',
+      description: 'Lexical usage sites of the selected symbols inside their direct importers; identifier-boundary occurrences, not resolved call sites (strings and trailing comments may match).',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'Importer file containing the occurrence.' },
+          symbol: { type: 'string' },
+          line: { type: 'integer' },
+          text: { type: 'string', description: 'Trimmed source line, truncated at 200 characters.' },
+        },
+        required: ['path', 'symbol', 'line', 'text'],
+      },
+    },
+    usagesScanned: { type: 'integer', description: 'Importer files successfully read and scanned.' },
+    usagesSkippedFiles: { type: 'integer', description: 'Importer files not scanned because of the file cap or a read failure.' },
+    usagesTruncated: { type: 'boolean' },
+    usagesUnreadable: { type: 'array', items: { type: 'string' }, description: 'Importer paths that could not be read; their usage sites are unknown, not absent.' },
+    unmatched: { type: 'array', items: { type: 'string' }, description: 'Inputs that match no indexed file.' },
+    ambiguous: {
+      type: 'array',
+      description: 'Inputs matching more than one indexed file; candidates are listed instead of guessing.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          query: { type: 'string' },
+          candidates: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['query', 'candidates'],
+      },
+    },
+    impacted: {
+      type: 'array',
+      description: 'Files that transitively depend on the changed files (nearest hop wins), ordered by depth then path.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          depth: { type: 'integer', description: '1 = direct importer.' },
+          symbols: { type: 'array', items: { type: 'string' }, description: 'Named symbols imported directly from a changed file; empty for deeper hops.' },
+        },
+        required: ['path', 'depth', 'symbols'],
+      },
+    },
+    impactedTotal: { type: 'integer', description: 'Exact number of impacted files within the requested depth (even when truncated).' },
+    impactedDirect: { type: 'integer', description: 'Exact number of direct importers.' },
+    impactedTruncated: { type: 'boolean' },
+    affectedTests: {
+      type: 'array',
+      description: 'Impacted files that look like tests by path heuristics (test/spec directories and common naming conventions), nearest hop first, up to 50. Heuristics can misclassify; verify before running.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          depth: { type: 'integer', description: '1 = direct importer of a changed file.' },
+        },
+        required: ['path', 'depth'],
+      },
+    },
+    affectedTestsTruncated: { type: 'boolean' },
+    cycles: {
+      type: 'array',
+      description: 'Import cycles (strong connected components) containing at least one changed file, capped at 10 groups.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          files: { type: 'array', items: { type: 'string' } },
+          size: { type: 'integer' },
+          truncated: { type: 'boolean' },
+          sample: { type: 'array', items: { type: 'string' }, description: 'Shortest cycle through the group, e.g. [a, b, a].' },
+          contains: { type: 'array', items: { type: 'string' }, description: 'Changed files inside this group.' },
+        },
+        required: ['files', 'size', 'truncated', 'sample', 'contains'],
+      },
+    },
+    cyclesTruncated: { type: 'boolean' },
+    hubs: {
+      type: 'array',
+      description: 'Direct fan-in of the changed files (distinct importers), highest first.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          dependents: { type: 'integer' },
+        },
+        required: ['path', 'dependents'],
+      },
+    },
+    architecture: {
+      type: 'object',
+      description: 'Architecture context for the change, using the same layer rules as repowiki-status and verify:arch: declared layers, the layers of the changed and impacted files, cross-layer import edges between changed and impacted files, and high-complexity functions inside the changed files.',
+      additionalProperties: false,
+      properties: {
+        declaredLayers: {
+          type: 'array',
+          description: 'Declared layers with indexed file counts.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              name: { type: 'string' },
+              files: { type: 'integer' },
+            },
+            required: ['name', 'files'],
+          },
+        },
+        changedLayers: { type: 'array', items: { type: 'string' }, description: 'Sorted distinct layers of the changed files.' },
+        impactedLayers: {
+          type: 'array',
+          description: 'Impacted dependents grouped by layer (bounded).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              layer: { type: 'string' },
+              files: { type: 'integer' },
+            },
+            required: ['layer', 'files'],
+          },
+        },
+        crossLayerPairs: {
+          type: 'array',
+          description: 'Import edges between a changed file and an impacted file whose layers differ (exact counts, bounded by layer pairs).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              from: { type: 'string' },
+              to: { type: 'string' },
+              count: { type: 'integer' },
+            },
+            required: ['from', 'to', 'count'],
+          },
+        },
+        hotspots: {
+          type: 'array',
+          description: 'Functions in the changed files at or above the plan complexity threshold (up to 10, highest first).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              path: { type: 'string' },
+              name: { type: 'string' },
+              line: { type: 'integer' },
+              endLine: { type: 'integer' },
+              complexity: { type: 'integer' },
+            },
+            required: ['path', 'name', 'line', 'endLine', 'complexity'],
+          },
+        },
+        hotspotTotal: { type: 'integer', description: 'Exact count of high-complexity functions in the changed files (readable sources only).' },
+      },
+      required: ['declaredLayers', 'changedLayers', 'impactedLayers', 'crossLayerPairs', 'hotspots', 'hotspotTotal'],
+    },
+    cards: {
+      type: 'array',
+      description: 'Knowledge cards that document the changed files.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          title: { type: 'string' },
+          stale: { type: 'boolean', description: 'Card digest no longer matches the index.' },
+        },
+        required: ['path', 'title', 'stale'],
+      },
+    },
+    wiki: {
+      type: 'array',
+      description: 'Wiki pages/sections citing the changed files.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          slug: { type: 'string' },
+          title: { type: 'string' },
+          sections: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['path', 'slug', 'title', 'sections'],
+      },
+    },
+    wikiTruncated: { type: 'boolean' },
+    risk: {
+      type: 'object',
+      description: 'Heuristic risk level with explicit scoring factors (static import graph, not a guarantee).',
+      additionalProperties: false,
+      properties: {
+        score: { type: 'integer' },
+        level: { type: 'string', enum: ['low', 'moderate', 'high', 'critical'] },
+        factors: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['score', 'level', 'factors'],
+    },
+    recommendations: { type: 'array', items: { type: 'string' } },
+    hint: { type: 'string', description: 'Present when the tool degrades (no index, no matched path, truncation note).' },
+    durationMs: { type: 'integer' },
+  },
+  required: ['indexed', 'durationMs'],
+}
+
 /**
  * 构造 repowiki-impact 工具定义。
  * @param {PluginContext} ctx - 插件上下文（提供 ctx.fs）。
@@ -585,343 +923,7 @@ export function repowikiImpactTool(ctx) {
       },
     },
     output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          indexed: { type: 'boolean' },
-          scope: { type: 'string', enum: ['file', 'symbol'], description: 'symbol when a symbols filter was supplied; file otherwise.' },
-          root: { type: 'string' },
-          locale: { type: 'string' },
-          localeRequested: { type: 'string' },
-          localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'] },
-          changed: {
-            type: 'array',
-            description: 'Matched changed files with their language and symbol count.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                lang: { type: 'string' },
-                symbols: { type: 'integer', description: 'Number of symbols defined in this file.' },
-              },
-              required: ['path', 'lang', 'symbols'],
-            },
-          },
-          symbolChanges: {
-            type: 'array',
-            description: 'Resolved symbol definitions used as the change scope.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                name: { type: 'string' },
-                kind: { type: 'string' },
-                line: { type: 'integer', description: 'Definition line, or 0 when the index has no line.' },
-              },
-              required: ['path', 'name', 'kind', 'line'],
-            },
-          },
-          unmatchedSymbols: { type: 'array', items: { type: 'string' } },
-          symbolReferences: {
-            type: 'array',
-            description: 'Named import sites proving direct symbol impact; not runtime call sites.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                line: { type: 'integer' },
-                symbols: { type: 'array', items: { type: 'string' } },
-              },
-              required: ['path', 'line', 'symbols'],
-            },
-          },
-          callImpact: {
-            type: 'array',
-            description: 'Resolved function-level call sites targeting the changed symbols (symbol scope only, from the independent calls array).',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'File containing the call site.' },
-                line: { type: 'integer' },
-                symbol: { type: 'string', description: 'Changed symbol being called.' },
-                caller: { type: 'string', description: 'Enclosing function, empty for module top level.' },
-                target: { type: 'string', description: 'File defining the called symbol.' },
-              },
-              required: ['path', 'line', 'symbol', 'caller', 'target'],
-            },
-          },
-          callImpactTruncated: { type: 'boolean', description: `True when more than ${MAX_CALL_IMPACT_ENTRIES} call sites target the changed symbols.` },
-          callCycles: {
-            type: 'array',
-            description: `Function-level mutually recursive cycle groups that contain at least one changed symbol (symbol scope only, bounded list of ${MAX_CALL_INSIGHT_CYCLES}); each row carries a representative cycle path.`,
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                size: { type: 'integer', description: 'Exact number of functions in the group.' },
-                members: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: { path: { type: 'string' }, symbol: { type: 'string' } },
-                    required: ['path', 'symbol'],
-                  },
-                },
-                membersTruncated: { type: 'boolean' },
-                path: {
-                  type: 'array',
-                  description: 'Deterministic representative cycle; first and last entries are the same function.',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: { path: { type: 'string' }, symbol: { type: 'string' } },
-                    required: ['path', 'symbol'],
-                  },
-                },
-              },
-              required: ['size', 'members', 'membersTruncated', 'path'],
-            },
-          },
-          callCyclesTotal: { type: 'integer', description: 'Exact number of cycle groups containing changed symbols.' },
-          callCyclesTruncated: { type: 'boolean' },
-          callBlast: {
-            type: 'object',
-            description: 'How many distinct caller functions invoke the changed symbols (symbol scope, includeCallGraph): the shared-contract width. Module-level call sites count toward sites but not callers; one function calling twice counts once.',
-            additionalProperties: false,
-            properties: {
-              callers: { type: 'integer', description: 'Distinct caller functions across changed symbols.' },
-              sites: { type: 'integer', description: 'Call sites seen for changed symbols, including module-level calls.' },
-              samples: { type: 'array', items: { type: 'string' }, description: 'Bounded path#symbol samples of callers.' },
-              truncated: { type: 'boolean', description: 'True when a symbol hit the per-query caller cap, so the list is incomplete.' },
-            },
-            required: ['callers', 'sites', 'samples', 'truncated'],
-          },
-          callBlastThreshold: { type: 'integer', description: 'Caller count from which the risk score adds the shared-contract factor.' },
-          confinement: {
-            type: 'object',
-            description: 'Where the impact lands: all affected paths are tests, none are, or mixed (path heuristics, including the changed files themselves).',
-            additionalProperties: false,
-            properties: {
-              state: { type: 'string', enum: ['none', 'tests', 'production', 'mixed'] },
-              testFiles: { type: 'integer' },
-              total: { type: 'integer', description: 'Distinct paths participating in the judgement (changed + impacted).' },
-            },
-            required: ['state', 'testFiles', 'total'],
-          },
-          conservativeImpactedTotal: { type: 'integer', description: 'Unfiltered file-level impact total, retained as an upper bound in symbol scope.' },
-          usages: {
-            type: 'array',
-            description: 'Lexical usage sites of the selected symbols inside their direct importers; identifier-boundary occurrences, not resolved call sites (strings and trailing comments may match).',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', description: 'Importer file containing the occurrence.' },
-                symbol: { type: 'string' },
-                line: { type: 'integer' },
-                text: { type: 'string', description: 'Trimmed source line, truncated at 200 characters.' },
-              },
-              required: ['path', 'symbol', 'line', 'text'],
-            },
-          },
-          usagesScanned: { type: 'integer', description: 'Importer files successfully read and scanned.' },
-          usagesSkippedFiles: { type: 'integer', description: 'Importer files not scanned because of the file cap or a read failure.' },
-          usagesTruncated: { type: 'boolean' },
-          usagesUnreadable: { type: 'array', items: { type: 'string' }, description: 'Importer paths that could not be read; their usage sites are unknown, not absent.' },
-          unmatched: { type: 'array', items: { type: 'string' }, description: 'Inputs that match no indexed file.' },
-          ambiguous: {
-            type: 'array',
-            description: 'Inputs matching more than one indexed file; candidates are listed instead of guessing.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                query: { type: 'string' },
-                candidates: { type: 'array', items: { type: 'string' } },
-              },
-              required: ['query', 'candidates'],
-            },
-          },
-          impacted: {
-            type: 'array',
-            description: 'Files that transitively depend on the changed files (nearest hop wins), ordered by depth then path.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                depth: { type: 'integer', description: '1 = direct importer.' },
-                symbols: { type: 'array', items: { type: 'string' }, description: 'Named symbols imported directly from a changed file; empty for deeper hops.' },
-              },
-              required: ['path', 'depth', 'symbols'],
-            },
-          },
-          impactedTotal: { type: 'integer', description: 'Exact number of impacted files within the requested depth (even when truncated).' },
-          impactedDirect: { type: 'integer', description: 'Exact number of direct importers.' },
-          impactedTruncated: { type: 'boolean' },
-          affectedTests: {
-            type: 'array',
-            description: 'Impacted files that look like tests by path heuristics (test/spec directories and common naming conventions), nearest hop first, up to 50. Heuristics can misclassify; verify before running.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                depth: { type: 'integer', description: '1 = direct importer of a changed file.' },
-              },
-              required: ['path', 'depth'],
-            },
-          },
-          affectedTestsTruncated: { type: 'boolean' },
-          cycles: {
-            type: 'array',
-            description: 'Import cycles (strong connected components) containing at least one changed file, capped at 10 groups.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                files: { type: 'array', items: { type: 'string' } },
-                size: { type: 'integer' },
-                truncated: { type: 'boolean' },
-                sample: { type: 'array', items: { type: 'string' }, description: 'Shortest cycle through the group, e.g. [a, b, a].' },
-                contains: { type: 'array', items: { type: 'string' }, description: 'Changed files inside this group.' },
-              },
-              required: ['files', 'size', 'truncated', 'sample', 'contains'],
-            },
-          },
-          cyclesTruncated: { type: 'boolean' },
-          hubs: {
-            type: 'array',
-            description: 'Direct fan-in of the changed files (distinct importers), highest first.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                dependents: { type: 'integer' },
-              },
-              required: ['path', 'dependents'],
-            },
-          },
-          architecture: {
-            type: 'object',
-            description: 'Architecture context for the change, using the same layer rules as repowiki-status and verify:arch: declared layers, the layers of the changed and impacted files, cross-layer import edges between changed and impacted files, and high-complexity functions inside the changed files.',
-            additionalProperties: false,
-            properties: {
-              declaredLayers: {
-                type: 'array',
-                description: 'Declared layers with indexed file counts.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    name: { type: 'string' },
-                    files: { type: 'integer' },
-                  },
-                  required: ['name', 'files'],
-                },
-              },
-              changedLayers: { type: 'array', items: { type: 'string' }, description: 'Sorted distinct layers of the changed files.' },
-              impactedLayers: {
-                type: 'array',
-                description: 'Impacted dependents grouped by layer (bounded).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    layer: { type: 'string' },
-                    files: { type: 'integer' },
-                  },
-                  required: ['layer', 'files'],
-                },
-              },
-              crossLayerPairs: {
-                type: 'array',
-                description: 'Import edges between a changed file and an impacted file whose layers differ (exact counts, bounded by layer pairs).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    from: { type: 'string' },
-                    to: { type: 'string' },
-                    count: { type: 'integer' },
-                  },
-                  required: ['from', 'to', 'count'],
-                },
-              },
-              hotspots: {
-                type: 'array',
-                description: 'Functions in the changed files at or above the plan complexity threshold (up to 10, highest first).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    path: { type: 'string' },
-                    name: { type: 'string' },
-                    line: { type: 'integer' },
-                    endLine: { type: 'integer' },
-                    complexity: { type: 'integer' },
-                  },
-                  required: ['path', 'name', 'line', 'endLine', 'complexity'],
-                },
-              },
-              hotspotTotal: { type: 'integer', description: 'Exact count of high-complexity functions in the changed files (readable sources only).' },
-            },
-            required: ['declaredLayers', 'changedLayers', 'impactedLayers', 'crossLayerPairs', 'hotspots', 'hotspotTotal'],
-          },
-          cards: {
-            type: 'array',
-            description: 'Knowledge cards that document the changed files.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                title: { type: 'string' },
-                stale: { type: 'boolean', description: 'Card digest no longer matches the index.' },
-              },
-              required: ['path', 'title', 'stale'],
-            },
-          },
-          wiki: {
-            type: 'array',
-            description: 'Wiki pages/sections citing the changed files.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                slug: { type: 'string' },
-                title: { type: 'string' },
-                sections: { type: 'array', items: { type: 'string' } },
-              },
-              required: ['path', 'slug', 'title', 'sections'],
-            },
-          },
-          wikiTruncated: { type: 'boolean' },
-          risk: {
-            type: 'object',
-            description: 'Heuristic risk level with explicit scoring factors (static import graph, not a guarantee).',
-            additionalProperties: false,
-            properties: {
-              score: { type: 'integer' },
-              level: { type: 'string', enum: ['low', 'moderate', 'high', 'critical'] },
-              factors: { type: 'array', items: { type: 'string' } },
-            },
-            required: ['score', 'level', 'factors'],
-          },
-          recommendations: { type: 'array', items: { type: 'string' } },
-          hint: { type: 'string', description: 'Present when the tool degrades (no index, no matched path, truncation note).' },
-          durationMs: { type: 'integer' },
-        },
-        required: ['indexed', 'durationMs'],
-      },
+      schema: IMPACT_OUTPUT_SCHEMA,
       render: (_args, value) => {
         const early = impactEarlyResult(value)
         if (early) return early

@@ -173,15 +173,24 @@ test('verifySnapshot：not found 语义判 missing，其他读取错误判 unrea
   assert.equal(unreadable.verified, false)
 })
 
-test('dirHasContent：resolve/stat/listDir 抛错均判 false', async () => {
+test('dirHasContent：不可读按 fail-closed 判 true，仅缺失判 false', async () => {
   const dir = makeDir({ 'src/a.md': 'a' })
   const base = makeFakeFs(dir)
   const resolveFails = { ...base, async resolve() { throw new Error('no root') } }
-  assert.equal(await dirHasContent(resolveFails, path.join(dir, 'src')), false)
+  assert.equal(await dirHasContent(resolveFails, path.join(dir, 'src')), true, '解析失败视为有内容')
   const statFails = { ...base, async stat() { throw new Error('no stat') } }
-  assert.equal(await dirHasContent(statFails, path.join(dir, 'src')), false)
+  assert.equal(await dirHasContent(statFails, path.join(dir, 'src')), true, 'stat 失败视为有内容')
   const listFails = { ...base, async listDir() { throw new Error('no list') } }
-  assert.equal(await dirHasContent(listFails, path.join(dir, 'src')), false)
+  assert.equal(await dirHasContent(listFails, path.join(dir, 'src')), true, '列目录失败视为有内容')
+  const missing = {
+    ...base,
+    async stat() {
+      const err = new Error('not found')
+      err.code = 'ENOENT'
+      throw err
+    },
+  }
+  assert.equal(await dirHasContent(missing, path.join(dir, 'src')), false, 'ENOENT 判为空')
 })
 
 test('verifySnapshot：条目超过上限时截断并标 capped', async () => {

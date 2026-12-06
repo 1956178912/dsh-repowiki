@@ -8471,6 +8471,22 @@ function extractMatlab(lines) {
  * @returns {string[]} 屏蔽后的行。
  */
 function gdscriptScan(lines) {
+  return gdscriptMask(lines, { blankStrings: true })
+}
+
+/**
+ * GDScript 字符串/注释状态机的共用实现（符号扫描与导入提取同源）。
+ *
+ * 两种用途只差字符串内容的处理：符号扫描把内容替换为空格（避免字符串里的
+ * `func`/`var` 文本参与声明匹配），导入提取保留原文（`preload("res://x.gd")`
+ * 的路径必须可读）。此前两处各写一份同构状态机，修一处漏一处会造成符号与
+ * 导入口径静默漂移。
+ * @param {string[]} lines - 源码行。
+ * @param {{blankStrings?:boolean}} [opts] - true（默认）把字符串内容替换为空格；false 保留原文。
+ * @returns {string[]} 处理后的行。
+ */
+export function gdscriptMask(lines, opts = {}) {
+  const blank = opts.blankStrings !== false
   const out = []
   /** @type {string|null} 当前字符串定界符（`"`/`'`/`"""`/`'''`）。 */
   let quote = null
@@ -8486,11 +8502,11 @@ function gdscriptScan(lines) {
           continue
         }
         if (quote.length === 1 && raw[i] === '\\') {
-          line += '  '
+          line += blank ? '  ' : raw.slice(i, i + 2)
           i += 2
           continue
         }
-        line += ' '
+        line += blank ? ' ' : raw[i]
         i++
         continue
       }

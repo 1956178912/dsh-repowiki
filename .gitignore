@@ -11,7 +11,9 @@ node_modules/
 .trae/
 
 # 本地测试/运行时产生的资产目录（资产本体应在被索引的项目里，不进本仓库）
-.dsh-repowiki/
+# 例外：分层契约随仓库提交，否则 verify:arch 的层检查在全新克隆上退化为空判定
+.dsh-repowiki/*
+!.dsh-repowiki/repowiki-plan.json
 
 # 临时文件
 tmp/

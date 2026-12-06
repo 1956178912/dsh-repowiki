@@ -9,7 +9,7 @@ import * as path from 'node:path'
 import * as os from 'node:os'
 import { makeFakeFs } from './fake-fs.mjs'
 import {
-  resolveAssetRoot, readIndex, writeIndex, searchIndex,
+  resolveAssetRoot, readIndex, readIndexDetailed, writeIndex, searchIndex,
 } from '../src/assets.js'
 import { INDEX_SCHEMA_VERSION } from '../src/schema.js'
 
@@ -62,6 +62,46 @@ test('writeIndex/readIndex：往返一致且版本校验生效', async () => {
   const dir2 = makeProject(() => {})
   const fs2 = makeFakeFs(dir2)
   assert.equal(await readIndex(fs2, dir2), null)
+})
+
+test('readIndexDetailed：区分缺失/不可读/损坏/版本不兼容', async () => {
+  const dir = makeProject(() => {})
+  const fs = makeFakeFs(dir)
+  // 缺失：正常初始状态，不携带错误
+  assert.deepEqual(await readIndexDetailed(fs, dir), { doc: null, reason: 'missing', error: '' })
+
+  // 版本不兼容：带上实际版本号便于诊断
+  const written = await writeIndex(fs, dir, { schemaVersion: 0, files: [], edges: [] })
+  const incompatible = await readIndexDetailed(fs, dir)
+  assert.equal(incompatible.reason, 'incompatible')
+  assert.match(incompatible.error, /schemaVersion 0/)
+
+  // 损坏：JSON 非法
+  nodefs.writeFileSync(written, '{ not json')
+  const corrupt = await readIndexDetailed(fs, dir)
+  assert.equal(corrupt.reason, 'corrupt')
+  assert.ok(corrupt.error.length > 0)
+
+  // 不可读：后端异常（非 ENOENT）必须与"缺失"分开
+  const unreadable = {
+    ...fs,
+    async readText() {
+      const err = new Error('permission denied')
+      err.code = 'EACCES'
+      throw err
+    },
+  }
+  const denied = await readIndexDetailed(unreadable, dir)
+  assert.equal(denied.reason, 'unreadable')
+  assert.match(denied.error, /permission denied/)
+
+  // 正常：reason 为 ok
+  const dir2 = makeProject(() => {})
+  const fs2 = makeFakeFs(dir2)
+  await writeIndex(fs2, dir2, { schemaVersion: INDEX_SCHEMA_VERSION, files: [], edges: [] })
+  const ok = await readIndexDetailed(fs2, dir2)
+  assert.equal(ok.reason, 'ok')
+  assert.equal(ok.doc.schemaVersion, INDEX_SCHEMA_VERSION)
 })
 
 test('readIndex：越界/绝对路径文件被丢弃，悬空边清理并计数', async () => {

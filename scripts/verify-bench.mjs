@@ -22,12 +22,17 @@ const envBudget = (name) => {
   return v !== undefined && /^\d+$/.test(v) ? Number(v) : undefined
 }
 export const PERF_BUDGET = Object.freeze({
-  // 本机校准基准：cold ≈ 56ms / warm ≈ 22ms / RSS ≈ 86MiB。CI 共享运行机明显
-  // 更慢（实测 cold 213ms），可用 VERIFY_BENCH_COLD_MS 等环境变量按部署位校准
-  // （未设置时保持本机严格预算——预算拦真回归 >2x 基准，不拦运行机噪声）。
-  coldMs: envBudget('VERIFY_BENCH_COLD_MS') ?? 120,
-  warmMs: envBudget('VERIFY_BENCH_WARM_MS') ?? 60,
-  rssMiB: envBudget('VERIFY_BENCH_RSS_MIB') ?? 140,
+  // 校准基准（2026-12-06，Apple M5 / 10 核 / macOS / Node 22.23.4）：
+  // 1000 文件合成仓库实测 cold 165–172ms、warm 137–145ms、RSS 80–82MiB；
+  // 预算取实测上限的 2x，只拦真实回归（>2x），不拦同机噪声。
+  // 换机器或 Node 大版本后必须重新校准：先跑 npm run verify:bench 取实测，
+  // 再按 2x 设置 VERIFY_BENCH_* 环境变量（CI 共享运行机）或更新此处默认值。
+  // 历史教训：旧默认 cold 120 / warm 60 取自另一台机器（cold≈56/warm≈22），
+  // 在 v0.354–v0.405 全部历史标签上均不可复现（实测 warm 114–145ms），
+  // 使门禁长期误红并连带拖垮 coverage:check。
+  coldMs: envBudget('VERIFY_BENCH_COLD_MS') ?? 360,
+  warmMs: envBudget('VERIFY_BENCH_WARM_MS') ?? 300,
+  rssMiB: envBudget('VERIFY_BENCH_RSS_MIB') ?? 170,
 })
 
 /**

@@ -12,7 +12,7 @@
  */
 
 import * as path from 'node:path'
-import { digestText, writeTextVerified } from './util.js'
+import { digestText, isMissingError, writeTextVerified } from './util.js'
 
 /**
  * 资产目录里允许复制的文本扩展名（资产本身只含 md/json；其余文件
@@ -267,15 +267,6 @@ function safeSnapshotEntries(files, result) {
 }
 
 /**
- * 判定读取失败是否属于"目标缺失"（ENOENT 或 not found 语义）。
- * @param {{code?:string, message?:string}} err - 读取异常。
- * @returns {boolean} 缺失为 true（其余判为不可读）。
- */
-function isMissingError(err) {
-  return err?.code === 'ENOENT' || /not found/i.test(err?.message ?? '')
-}
-
-/**
  * 有界并发逐文件比对摘要：结果写入固定槽位，聚合仍按清单顺序，
  * 输出可复现。
  * @param {FsService} fs - ctx.fs 服务。
@@ -385,9 +376,13 @@ export async function verifySnapshot(fs, dirAbs, manifest, opts = {}) {
 
 /**
  * 判断目录是否存在且非空（导入导出的覆盖保护判定依据）。
+ *
+ * 失败语义是 fail-closed：只有"确定不存在"才返回 false；权限拒绝、
+ * 后端异常等不可读情形一律返回 true，让调用方按"已有资产"拒绝覆盖。
+ * 早期实现把所有异常都当空目录，读失败会静默绕过 overwrite 保护。
  * @param {FsService} fs - ctx.fs 服务。
  * @param {string} dirAbs - 目录绝对路径。
- * @returns {Promise<boolean>} 存在且非空为 true。
+ * @returns {Promise<boolean>} 存在且非空（或不可读）为 true。
  */
 export async function dirHasContent(fs, dirAbs) {
   try {
@@ -396,7 +391,8 @@ export async function dirHasContent(fs, dirAbs) {
     if (info?.type !== 'directory') return false
     const entries = await fs.listDir(target)
     return entries.length > 0
-  } catch {
-    return false
+  } catch (err) {
+    // 缺失按"空"处理；其余错误按"有内容"处理（宁可拒绝，也不静默覆盖）
+    return !isMissingError(err)
   }
 }

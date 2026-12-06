@@ -239,19 +239,166 @@ function renderContextFileLines(selectedFiles, fallback) {
   })
 }
 
-export function repowikiContextTool(ctx) {
-  const relationSchema = {
-    type: 'array',
-    items: {
+/**
+ * 关系项（引用方/被依赖方）的共享 schema 片段。
+ * @type {object}
+ */
+const relationSchema = {
+  type: 'array',
+  items: {
+    type: 'object', additionalProperties: false,
+    properties: {
+      path: { type: 'string' }, line: { type: 'integer' },
+      symbols: { type: 'array', items: { type: 'string' } },
+      depth: { type: 'integer' },
+    },
+    required: ['path', 'symbols', 'depth'],
+  },
+}
+
+const CONTEXT_OUTPUT_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    indexed: { type: 'boolean' }, root: { type: 'string' }, query: { type: 'string' },
+    locale: { type: 'string' }, localeRequested: { type: 'string' },
+    localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'] },
+    budget: { type: 'integer' }, usedChars: { type: 'integer' }, truncated: { type: 'boolean' },
+    text: { type: 'string', description: 'Budgeted Markdown evidence pack.' },
+    files: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          path: { type: 'string' }, score: { type: 'integer' },
+          symbols: {
+            type: 'array',
+            items: {
+              type: 'object', additionalProperties: false,
+              properties: {
+                name: { type: 'string' }, kind: { type: 'string' },
+                line: { type: 'integer' }, endLine: { type: 'integer' },
+              },
+              required: ['name', 'kind', 'line', 'endLine'],
+            },
+          },
+        },
+        required: ['path', 'score', 'symbols'],
+      },
+    },
+    snippets: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          path: { type: 'string' }, line: { type: 'integer' }, endLine: { type: 'integer' },
+          text: { type: 'string' }, truncated: { type: 'boolean' },
+        },
+        required: ['path', 'line', 'endLine', 'text', 'truncated'],
+      },
+    },
+    documents: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          type: { type: 'string' }, path: { type: 'string' }, title: { type: 'string' },
+          snippet: { type: 'string' }, score: { type: 'number' },
+        },
+        required: ['type', 'path', 'title', 'snippet', 'score'],
+      },
+    },
+    relations: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: { path: { type: 'string' }, imports: relationSchema, dependents: relationSchema },
+        required: ['path', 'imports', 'dependents'],
+      },
+    },
+    cycles: { type: 'array', items: { type: 'object' } },
+    hubs: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: { path: { type: 'string' }, dependents: { type: 'integer' } },
+        required: ['path', 'dependents'],
+      },
+    },
+    omitted: {
       type: 'object', additionalProperties: false,
       properties: {
-        path: { type: 'string' }, line: { type: 'integer' },
-        symbols: { type: 'array', items: { type: 'string' } },
-        depth: { type: 'integer' },
+        snippets: { type: 'integer' }, documents: { type: 'integer' }, relations: { type: 'integer' },
       },
-      required: ['path', 'symbols', 'depth'],
+      required: ['snippets', 'documents', 'relations'],
     },
-  }
+    unmatched: { type: 'array', items: { type: 'string' } },
+    ambiguous: { type: 'array', items: { type: 'object' } },
+    symbolAnchors: {
+      type: 'array',
+      description: 'Resolved symbol anchors used as primary evidence (path#name plus definition line).',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          path: { type: 'string' }, name: { type: 'string' },
+          kind: { type: 'string' }, line: { type: 'integer' },
+        },
+        required: ['path', 'name', 'kind', 'line'],
+      },
+    },
+    unmatchedSymbols: { type: 'array', items: { type: 'string' } },
+    usages: {
+      type: 'array',
+      description: 'Lexical usage evidence for resolved symbol anchors when usages=true.',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          path: { type: 'string' }, symbol: { type: 'string' },
+          importers: {
+            type: 'array',
+            items: {
+              type: 'object', additionalProperties: false,
+              properties: { path: { type: 'string' }, line: { type: 'integer' } },
+              required: ['path'],
+            },
+          },
+          usages: {
+            type: 'array',
+            items: {
+              type: 'object', additionalProperties: false,
+              properties: {
+                path: { type: 'string' }, line: { type: 'integer' }, text: { type: 'string' },
+              },
+              required: ['path', 'line', 'text'],
+            },
+          },
+          filesScanned: { type: 'integer' },
+          unreadable: { type: 'array', items: { type: 'string' } },
+          truncated: { type: 'boolean' },
+        },
+        required: ['path', 'symbol', 'importers', 'usages', 'filesScanned', 'unreadable', 'truncated'],
+      },
+    },
+    usagesSkipped: { type: 'integer' },
+    usagesSkippedFiles: { type: 'integer' },
+    usagesTruncated: { type: 'boolean' },
+    ambiguousSymbols: {
+      type: 'array',
+      description: 'Bare symbol anchors defined in more than one file; candidates are listed instead of guessing.',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          query: { type: 'string' }, candidates: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['query', 'candidates'],
+      },
+    },
+    fallback: { type: 'string', enum: ['repo-map'], description: 'Set when no file matched the task and the pack instead lists top files by static import-graph PageRank; these are a starting point, not task relevance.' },
+    hint: { type: 'string' }, durationMs: { type: 'integer' },
+  },
+  required: ['indexed', 'durationMs'],
+}
+
+export function repowikiContextTool(ctx) {
   return {
     name: 'repowiki-context',
     description: DESCRIPTION,
@@ -275,147 +422,7 @@ export function repowikiContextTool(ctx) {
       },
     },
     output: {
-      schema: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          indexed: { type: 'boolean' }, root: { type: 'string' }, query: { type: 'string' },
-          locale: { type: 'string' }, localeRequested: { type: 'string' },
-          localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'] },
-          budget: { type: 'integer' }, usedChars: { type: 'integer' }, truncated: { type: 'boolean' },
-          text: { type: 'string', description: 'Budgeted Markdown evidence pack.' },
-          files: {
-            type: 'array',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                path: { type: 'string' }, score: { type: 'integer' },
-                symbols: {
-                  type: 'array',
-                  items: {
-                    type: 'object', additionalProperties: false,
-                    properties: {
-                      name: { type: 'string' }, kind: { type: 'string' },
-                      line: { type: 'integer' }, endLine: { type: 'integer' },
-                    },
-                    required: ['name', 'kind', 'line', 'endLine'],
-                  },
-                },
-              },
-              required: ['path', 'score', 'symbols'],
-            },
-          },
-          snippets: {
-            type: 'array',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                path: { type: 'string' }, line: { type: 'integer' }, endLine: { type: 'integer' },
-                text: { type: 'string' }, truncated: { type: 'boolean' },
-              },
-              required: ['path', 'line', 'endLine', 'text', 'truncated'],
-            },
-          },
-          documents: {
-            type: 'array',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                type: { type: 'string' }, path: { type: 'string' }, title: { type: 'string' },
-                snippet: { type: 'string' }, score: { type: 'number' },
-              },
-              required: ['type', 'path', 'title', 'snippet', 'score'],
-            },
-          },
-          relations: {
-            type: 'array',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: { path: { type: 'string' }, imports: relationSchema, dependents: relationSchema },
-              required: ['path', 'imports', 'dependents'],
-            },
-          },
-          cycles: { type: 'array', items: { type: 'object' } },
-          hubs: {
-            type: 'array',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: { path: { type: 'string' }, dependents: { type: 'integer' } },
-              required: ['path', 'dependents'],
-            },
-          },
-          omitted: {
-            type: 'object', additionalProperties: false,
-            properties: {
-              snippets: { type: 'integer' }, documents: { type: 'integer' }, relations: { type: 'integer' },
-            },
-            required: ['snippets', 'documents', 'relations'],
-          },
-          unmatched: { type: 'array', items: { type: 'string' } },
-          ambiguous: { type: 'array', items: { type: 'object' } },
-          symbolAnchors: {
-            type: 'array',
-            description: 'Resolved symbol anchors used as primary evidence (path#name plus definition line).',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                path: { type: 'string' }, name: { type: 'string' },
-                kind: { type: 'string' }, line: { type: 'integer' },
-              },
-              required: ['path', 'name', 'kind', 'line'],
-            },
-          },
-          unmatchedSymbols: { type: 'array', items: { type: 'string' } },
-          usages: {
-            type: 'array',
-            description: 'Lexical usage evidence for resolved symbol anchors when usages=true.',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                path: { type: 'string' }, symbol: { type: 'string' },
-                importers: {
-                  type: 'array',
-                  items: {
-                    type: 'object', additionalProperties: false,
-                    properties: { path: { type: 'string' }, line: { type: 'integer' } },
-                    required: ['path'],
-                  },
-                },
-                usages: {
-                  type: 'array',
-                  items: {
-                    type: 'object', additionalProperties: false,
-                    properties: {
-                      path: { type: 'string' }, line: { type: 'integer' }, text: { type: 'string' },
-                    },
-                    required: ['path', 'line', 'text'],
-                  },
-                },
-                filesScanned: { type: 'integer' },
-                unreadable: { type: 'array', items: { type: 'string' } },
-                truncated: { type: 'boolean' },
-              },
-              required: ['path', 'symbol', 'importers', 'usages', 'filesScanned', 'unreadable', 'truncated'],
-            },
-          },
-          usagesSkipped: { type: 'integer' },
-          usagesSkippedFiles: { type: 'integer' },
-          usagesTruncated: { type: 'boolean' },
-          ambiguousSymbols: {
-            type: 'array',
-            description: 'Bare symbol anchors defined in more than one file; candidates are listed instead of guessing.',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                query: { type: 'string' }, candidates: { type: 'array', items: { type: 'string' } },
-              },
-              required: ['query', 'candidates'],
-            },
-          },
-          fallback: { type: 'string', enum: ['repo-map'], description: 'Set when no file matched the task and the pack instead lists top files by static import-graph PageRank; these are a starting point, not task relevance.' },
-          hint: { type: 'string' }, durationMs: { type: 'integer' },
-        },
-        required: ['indexed', 'durationMs'],
-      },
+      schema: CONTEXT_OUTPUT_SCHEMA,
       render: (_args, value) => {
         if (!value.indexed || !value.text) {
           return [{ type: 'text', text: value.hint ?? 'No usable index; run repowiki-index first.' }]

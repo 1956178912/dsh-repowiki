@@ -16,7 +16,7 @@ import {
   ASSET_DIR, INDEX_REL_PATH, INDEX_SCHEMA_VERSION, INDEX_COMPATIBLE_VERSIONS, DEFAULT_RESULT_LIMIT,
 } from './schema.js'
 import { moduleOf, buildModules } from './modules.js'
-import { writeTextVerified, projectRelativePath } from './util.js'
+import { writeTextVerified, projectRelativePath, isMissingError } from './util.js'
 
 /**
  * 定位结果。
@@ -173,26 +173,54 @@ function compatLanguagesStat(doc, files) {
 }
 
 /**
- * 读取索引并做版本校验与路径净化。
- * v2/v3 索引在内存中补齐 module/modules（模块树）与语言分布，下一次
- * repowiki-index 写 v4；未知版本返回 null（调用方降级提示重建）。
+ * 读取索引并做版本校验与路径净化，返回失败原因（诊断用）。
+ *
+ * reason 取值：
+ * - ok：读取并净化成功；
+ * - missing：文件不存在（正常初始状态，不告警）；
+ * - unreadable：文件存在但后端读失败（权限/网络/后端异常）；
+ * - corrupt：JSON 非法或结构异常；
+ * - incompatible：schemaVersion 缺失或不在兼容集合内。
+ *
+ * 早期实现把所有异常折叠为 null，权限错误与"尚未生成索引"无法区分，
+ * 工具层只能统一提示"请重建"，丢掉了真正的诊断线索。
  *
  * 索引随 Git 传播，`files[].path` 与 `edges[]` 属于不可信输入：越界/
  * 绝对路径的文件被丢弃，指向被丢弃文件的边一并丢弃，并在 `untrusted`
  * 中记录计数（files/edges）与前 5 条原始路径，避免读取仓库外文件。
  * @param {FsService} fs - ctx.fs 服务。
  * @param {string} root - 资产根目录绝对路径（.dsh-repowiki 的父目录）。
- * @returns {Promise<object|null>} 索引文档；不存在/版本不兼容返回 null。
+ * @returns {Promise<{doc:object|null, reason:'ok'|'missing'|'unreadable'|'corrupt'|'incompatible',
+ *   error:string}>} 索引文档与读取结论。
  */
-export async function readIndex(fs, root) {
+export async function readIndexDetailed(fs, root) {
+  let text
   try {
     const target = await fs.resolve(INDEX_REL_PATH, { cwd: root })
-    const text = await fs.readText(target)
-    const doc = JSON.parse(text)
-    // 版本校验：缺失/未知版本即视为不可用（方案 §10.3-4）
-    if (typeof doc?.schemaVersion !== 'number' || !INDEX_COMPATIBLE_VERSIONS.has(doc.schemaVersion)) {
-      return null
+    text = await fs.readText(target)
+  } catch (err) {
+    const missing = isMissingError(err)
+    return {
+      doc: null,
+      reason: missing ? 'missing' : 'unreadable',
+      error: missing ? '' : (err?.message ?? String(err)),
     }
+  }
+  let doc
+  try {
+    doc = JSON.parse(text)
+  } catch (err) {
+    return { doc: null, reason: 'corrupt', error: err?.message ?? 'invalid JSON' }
+  }
+  // 版本校验：缺失/未知版本即视为不可用（方案 §10.3-4）
+  if (typeof doc?.schemaVersion !== 'number' || !INDEX_COMPATIBLE_VERSIONS.has(doc.schemaVersion)) {
+    return {
+      doc: null,
+      reason: 'incompatible',
+      error: `schemaVersion ${String(doc?.schemaVersion ?? 'missing')}`,
+    }
+  }
+  try {
     const rawFiles = Array.isArray(doc.files) ? doc.files : []
     const { files, unsafePaths } = sanitizeIndexFiles(rawFiles)
     const rawEdges = Array.isArray(doc.edges) ? doc.edges : []
@@ -215,10 +243,22 @@ export async function readIndex(fs, root) {
     if (dropped) doc.untrusted = dropped
     compatModuleLayer(doc, files)
     compatLanguagesStat(doc, files)
-    return doc
-  } catch {
-    return null
+    return { doc, reason: 'ok', error: '' }
+  } catch (err) {
+    return { doc: null, reason: 'corrupt', error: err?.message ?? 'normalization failed' }
   }
+}
+
+/**
+ * 读取索引（兼容包装）：任何失败一律返回 null。
+ *
+ * 需要区分"缺失/不可读/损坏/版本不兼容"时改用 readIndexDetailed。
+ * @param {FsService} fs - ctx.fs 服务。
+ * @param {string} root - 资产根目录绝对路径（.dsh-repowiki 的父目录）。
+ * @returns {Promise<object|null>} 索引文档；不存在/不可用返回 null。
+ */
+export async function readIndex(fs, root) {
+  return (await readIndexDetailed(fs, root)).doc
 }
 
 /**

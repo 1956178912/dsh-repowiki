@@ -31,11 +31,25 @@ import { snapshotArchitecture, normalizeBaseline, compareArchitecture } from '..
 import { readPlan } from '../src/config.js'
 import { ARCH_BASELINE_FILE, ASSET_DIR } from '../src/schema.js'
 import { projectRelativePath } from '../src/util.js'
+import { isTestPath } from '../src/test-files.js'
 
 const INDEX_FILE = 'index.json'
 
 /** 源码读取并发上限（与 status 的源码分析一致）。 */
 const READ_CONCURRENCY = 8
+
+/**
+ * 门禁的重复检测扫描范围（与 status 的展示预算解耦）。
+ *
+ * status 为控制单次调用的 IO 与输出规模，只扫前 150 个文件、跳过 >400 行的
+ * 文件；把这套展示预算直接当门禁上限会让最容易积累重复的大文件（本仓库
+ * symbols.js / indexer.js / client.js 等）整体落在检测盲区——实测门禁口径
+ * 19 组、全量口径 45 组。门禁是离线检查，可以付全量读取成本。
+ */
+const GATE_DUPLICATE_MAX_FILES = 400
+
+/** 门禁单文件行数上限（覆盖 8.7k 行的 symbols.js 与 5.4k 行的 client.js）。 */
+const GATE_DUPLICATE_MAX_LINES_PER_FILE = 20_000
 
 /** 非索引常量占位（避免 magic string 散落）。 */
 const BASELINE_REL = `${ASSET_DIR}/${ARCH_BASELINE_FILE}`
@@ -343,7 +357,13 @@ export async function verifyArchitecture(options = {}) {
 
   const { plan, source: planSource, error: planError } = await readPlan(createNodeFs(), root)
   reportPlanProblem(planError, problems)
-  const sources = await readSources(root, index.files, plan.maxStatusSourceFiles)
+  // 门禁读取全部产品源码（不受 status 的展示预算限制，也不含测试文件）：
+  // 测试夹具天然重复（每个用例都要造仓库/索引），计入会让"重复块"变成
+  // 测试规模的函数，掩盖产品代码的真实退化；测试里的高复杂度函数也不是
+  // 产品债务。循环/跨层/未解析导入仍按全部索引文件判定（那些信号在测试里
+  // 同样有诊断价值）。重复检测再按门禁专用的文件数/行数上限兜底。
+  const productFiles = index.files.filter(file => !isTestPath(file.path))
+  const sources = await readSources(root, productFiles, productFiles.length)
   const current = snapshotArchitecture({
     index: { files: index.files, edges: index.edges },
     layers: plan.layers,
@@ -351,6 +371,8 @@ export async function verifyArchitecture(options = {}) {
     opts: {
       duplicateMinLines: plan.duplicateMinLines,
       complexityThreshold: plan.complexityThreshold,
+      duplicateMaxFiles: GATE_DUPLICATE_MAX_FILES,
+      duplicateMaxLinesPerFile: GATE_DUPLICATE_MAX_LINES_PER_FILE,
     },
   })
 

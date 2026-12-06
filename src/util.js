@@ -39,6 +39,18 @@ export function projectRelativePath(value) {
 }
 
 /**
+ * 判定读取失败是否属于"目标缺失"（ENOENT 或 not found 语义）。
+ *
+ * 资产层与传输层都需要把"确定不存在"与"存在但读不了"分开：前者可安全
+ * 降级为空状态，后者必须上浮为诊断信息（或按 fail-closed 处理）。
+ * @param {{code?:string, message?:string}} err - 读取异常。
+ * @returns {boolean} 缺失为 true。
+ */
+export function isMissingError(err) {
+  return err?.code === 'ENOENT' || /not found/i.test(err?.message ?? '')
+}
+
+/**
  * 计算源码行数（用于引用行号越界校验）。
  * 空文本为 0 行；以换行结尾的文件不额外计入末尾空行。
  * @param {string} text - 文件文本。

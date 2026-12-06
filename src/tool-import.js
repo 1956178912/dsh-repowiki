@@ -13,6 +13,7 @@ import {
 } from './transfer.js'
 import { cwdOf, toAbsPath, projectRelativePath } from './util.js'
 import { withLock } from './lock.js'
+import { failedPathItems } from './tool-schema.js'
 
 /** 工具描述。 */
 const DESCRIPTION = [
@@ -229,7 +230,7 @@ export function repowikiImportTool(ctx) {
           files: { type: 'integer' },
           dirs: { type: 'integer' },
           skipped: { type: 'integer' },
-          failed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { path: { type: 'string' }, reason: { type: 'string' } }, required: ['path', 'reason'] }, description: 'Bounded list (first 20) of items that could not be copied.' },
+          failed: failedPathItems('Bounded list (first 20) of items that could not be copied.'),
           aborted: { type: 'boolean', description: 'True when the caller cancelled; the import may be partial.' },
           snapshotManifest: { type: 'boolean', description: `True when ${SNAPSHOT_MANIFEST} was found in the source snapshot.` },
           snapshotVerified: { type: 'boolean', description: 'True when every listed file matched its digest and the snapshot was not partial.' },

@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "test:coverage": "node --test --experimental-test-coverage test/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage '--test-coverage-include=src/**' --test-coverage-include=client.js --test-coverage-include=index.js test/*.test.js",
     "coverage:check": "node scripts/check-coverage.mjs",
     "scan:secrets": "node scripts/scan-secrets.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.client.json",

@@ -1,0 +1,41 @@
+{
+  "layers": [
+    {
+      "name": "core",
+      "paths": ["src/schema.js", "src/util.js"],
+      "mayDependOn": []
+    },
+    {
+      "name": "engine",
+      "paths": ["src"],
+      "mayDependOn": ["core"]
+    },
+    {
+      "name": "tools",
+      "paths": [
+        "src/tool-cards.js",
+        "src/tool-context.js",
+        "src/tool-edit.js",
+        "src/tool-export.js",
+        "src/tool-extract.js",
+        "src/tool-generate.js",
+        "src/tool-impact.js",
+        "src/tool-import.js",
+        "src/tool-index.js",
+        "src/tool-memory.js",
+        "src/tool-status.js"
+      ],
+      "mayDependOn": ["core", "engine"]
+    },
+    {
+      "name": "entry",
+      "paths": ["index.js"],
+      "mayDependOn": ["tools"]
+    },
+    {
+      "name": "client",
+      "paths": ["client.js"],
+      "mayDependOn": []
+    }
+  ]
+}

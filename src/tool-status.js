@@ -6,7 +6,7 @@
  * 当前进程内锁队列。所有计数来自磁盘快照，不修改任何文件。
  */
 
-import { resolveAssetRoot, readIndex } from './assets.js'
+import { resolveAssetRoot, readIndexDetailed } from './assets.js'
 import {
   readExistingCards, listWikiPages, readWikiManifest, readKnowledgeIndex,
 } from './knowledge.js'
@@ -37,6 +37,7 @@ import {
 import { digestText, cwdOf } from './util.js'
 import { getLocale } from './spawn.js'
 import { readGitInfo } from './git.js'
+import { isTestPath } from './test-files.js'
 
 /** 状态报告里展示的模块依赖热点条数上限。 */
 const STATUS_MODULE_RELATIONS = 10
@@ -306,9 +307,15 @@ const DESCRIPTION = [
  * @param {{rawIndex:object|null, index:object|null}} opts - 原始索引与兼容读取结果。
  * @returns {void}
  */
-function pushIndexWarnings(warnings, { rawIndex, index }) {
-  if (rawIndex && !index) {
-    warnings.push(`index.json schemaVersion ${rawIndex.schemaVersion ?? 'unknown'} is not compatible; run repowiki-index to rebuild.`)
+function pushIndexWarnings(warnings, { rawIndex, index, indexReason, indexError }) {
+  if (!index && indexReason === 'corrupt') {
+    warnings.push(`index.json is corrupt (${indexError || 'invalid JSON'}); run repowiki-index to rebuild.`)
+  }
+  if (!index && indexReason === 'unreadable') {
+    warnings.push(`index.json could not be read (${indexError || 'backend error'}); check the filesystem backend, then run repowiki-index.`)
+  }
+  if (!index && indexReason === 'incompatible') {
+    warnings.push(`index.json schemaVersion ${rawIndex?.schemaVersion ?? 'unknown'} is not compatible; run repowiki-index to rebuild.`)
   }
   if (index?.warnings) warnings.push(...index.warnings)
   if (index?.untrusted) {
@@ -673,8 +680,11 @@ function countMemoryStatus(memories) {
  */
 async function readStatusFacts({ fs, root, index, plan }) {
   const warnings = []
-  const statusSources = index && (index.files ?? []).length > 0
-    ? await readStatusSources(fs, root, index.files ?? [], plan.maxStatusSourceFiles)
+  // 测试文件不参与重复/复杂度信号（夹具天然重复、测试函数复杂度不是产品
+  // 债务）；过滤放在读取之前，展示预算才不会被测试文件吃掉。
+  const productFiles = (index?.files ?? []).filter(file => !isTestPath(file.path))
+  const statusSources = productFiles.length > 0
+    ? await readStatusSources(fs, root, productFiles, plan.maxStatusSourceFiles)
     : []
   const duplicates = statusSources.length >= 2
     ? findDuplicates(statusSources, { windowLines: plan.duplicateMinLines })
@@ -683,7 +693,7 @@ async function readStatusFacts({ fs, root, index, plan }) {
     warnings.push(`${duplicates.total} cross-file duplicate block(s) detected; see status.duplicates.`)
   }
   const complexity = statusSources.length > 0
-    ? computeComplexity(index?.files ?? [], statusSources, { threshold: plan.complexityThreshold })
+    ? computeComplexity(productFiles, statusSources, { threshold: plan.complexityThreshold })
     : null
   if (complexity && complexity.highTotal > 0) {
     warnings.push(`${complexity.highTotal} function(s) reach complexity ≥ ${complexity.threshold}; see status.complexity.`)
@@ -840,6 +850,755 @@ function unresolvedImportWarning(unresolved) {
     : []
 }
 
+const STATUS_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    root: { type: 'string' },
+    assetDir: { type: 'string' },
+    locale: { type: 'string' },
+    localeRequested: { type: 'string', description: 'Locale requested by the caller or inferred from the session.' },
+    localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'], description: 'How the inspected locale was chosen; fallback means it has assets while the requested locale has none.' },
+    availableLocales: { type: 'array', items: { type: 'string' }, description: 'Locales that contain at least one card, wiki page, or memory entry.' },
+    index: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        exists: { type: 'boolean' },
+        schemaVersion: { type: 'integer' },
+        parserVersion: { type: 'integer', description: 'Extractor rule version that produced the cached symbols/imports. A mismatch with the running version means the next rebuild re-parses every file.' },
+        compatible: { type: 'boolean' },
+        files: { type: 'integer' },
+        symbols: { type: 'integer' },
+        modules: { type: 'integer' },
+        languages: { type: 'object', additionalProperties: true, description: 'Indexed file count per language; values are integers.' },
+        skipped: { type: 'integer', description: 'Source files skipped during indexing (unreadable or above the per-file size limit).' },
+        untrusted: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'Entries dropped from a tampered index: absolute/escaping file paths and the edges pointing at them.',
+          properties: {
+            files: { type: 'integer' },
+            edges: { type: 'integer' },
+          },
+          required: ['files', 'edges'],
+        },
+        callGraph: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'Function-level call coverage from index.stats. available=false means the index predates the calls array; counts are zero and must not be read as complete coverage.',
+          properties: {
+            available: { type: 'boolean' },
+            calls: { type: 'integer', description: 'Attributed call edges kept in the index (bounded).' },
+            external: { type: 'integer', description: 'Known external API calls; correctly no edge, not a recall gap.' },
+            ambiguous: { type: 'integer', description: 'Same-name candidates left unresolved; no edge is guessed.' },
+            unresolved: { type: 'integer', description: 'Call sites with no local definition and no known external API.' },
+            truncated: { type: 'boolean', description: 'The global call-edge budget was reached.' },
+          },
+          required: ['available', 'calls', 'external', 'ambiguous', 'unresolved', 'truncated'],
+        },
+        callInsights: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'Deterministic function-level call insights computed on demand from index.calls (no index change): call hubs (functions with 2+ calling functions) and mutually recursive cycle groups (SCC size 2+). available=false means the index has no calls array. Counts are exact; displayed lists are bounded and flagged.',
+          properties: {
+            available: { type: 'boolean' },
+            functions: { type: 'integer', description: 'Function/method symbols appearing in the call array (callers and callees).' },
+            hubs: {
+              type: 'array',
+              description: 'Most-called functions, sorted by distinct caller functions then call sites.',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  path: { type: 'string' },
+                  symbol: { type: 'string' },
+                  callers: { type: 'integer', description: 'Distinct calling functions.' },
+                  callSites: { type: 'integer', description: 'Resolved call sites, including module top level.' },
+                  sampleCallers: { type: 'array', items: { type: 'string' }, description: 'Bounded path#symbol samples.' },
+                },
+                required: ['path', 'symbol', 'callers', 'callSites', 'sampleCallers'],
+              },
+            },
+            hubsTruncated: { type: 'boolean' },
+            cycles: {
+              type: 'array',
+              description: 'Mutually recursive function groups (strongly connected components of size 2+); each row carries a deterministic representative cycle path.',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  size: { type: 'integer', description: 'Exact number of functions in the group.' },
+                  members: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+                      required: ['path', 'symbol'],
+                    },
+                  },
+                  membersTruncated: { type: 'boolean' },
+                  path: {
+                    type: 'array',
+                    description: 'Shortest deterministic cycle from the lexicographically smallest member; first and last entries are the same function.',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: { path: { type: 'string' }, symbol: { type: 'string' } },
+                      required: ['path', 'symbol'],
+                    },
+                  },
+                },
+                required: ['size', 'members', 'membersTruncated', 'path'],
+              },
+            },
+            cyclesTruncated: { type: 'boolean' },
+            cycleTotal: { type: 'integer', description: 'Exact number of cycle groups (not capped by the display limit).' },
+            recursive: {
+              type: 'array',
+              description: 'Self-recursive functions (a direct self call), listed separately from cycle groups.',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  path: { type: 'string' },
+                  symbol: { type: 'string' },
+                  callSites: { type: 'integer' },
+                },
+                required: ['path', 'symbol', 'callSites'],
+              },
+            },
+            recursiveTotal: { type: 'integer' },
+            recursiveTruncated: { type: 'boolean' },
+            moduleCallSites: { type: 'integer', description: 'Call sites at module top level; counted but not cycle members.' },
+          },
+          required: ['available'],
+        },
+        generatedAt: { type: 'string' },
+      },
+      required: ['exists', 'compatible', 'files', 'symbols', 'modules', 'callGraph', 'generatedAt'],
+    },
+    git: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'Branch/commit read from .git/HEAD (no git command is executed).',
+      properties: {
+        branch: { type: 'string' },
+        commit: { type: 'string' },
+        shortCommit: { type: 'string' },
+      },
+      required: ['branch', 'commit', 'shortCommit'],
+    },
+    lastExtract: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'Snapshot of the most recent extract run for this locale (from knowledge/<locale>/_index.json v2).',
+      properties: {
+        generatedAt: { type: 'string' },
+        extracted: { type: 'integer' },
+        skippedExisting: { type: 'integer' },
+        skippedManual: { type: 'integer' },
+        skippedSimple: { type: 'integer' },
+        orphaned: { type: 'integer' },
+        failed: { type: 'integer' },
+        retried: { type: 'integer' },
+        capped: { type: 'boolean' },
+        concurrency: { type: 'integer' },
+        attempts: { type: 'integer' },
+        durationMs: { type: 'integer' },
+      },
+      required: [
+        'generatedAt', 'extracted', 'skippedExisting', 'skippedManual', 'skippedSimple',
+        'orphaned', 'failed', 'retried', 'capped', 'concurrency', 'attempts', 'durationMs',
+      ],
+    },
+    cards: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        count: { type: 'integer' },
+        stale: { type: 'integer' },
+        orphaned: { type: 'integer' },
+      },
+      required: ['count', 'stale', 'orphaned'],
+    },
+    wiki: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        count: { type: 'integer' },
+        manifest: { type: 'boolean' },
+        stale: { type: 'integer' },
+        staleReasons: {
+          type: 'array',
+          items: { type: 'string', enum: ['cards', 'graph', 'memory'] },
+          description: 'Why the wiki is stale, using the same values and order as verify:wiki (page input digests, dependency graph, accepted memory). Omitted when fresh.',
+        },
+        failed: { type: 'integer', description: 'Pages that failed to write during the last generation.' },
+        failedPages: { type: 'array', items: { type: 'string' } },
+        missing: { type: 'integer', description: 'Manifest pages whose file is missing on disk.' },
+        missingPages: { type: 'array', items: { type: 'string' } },
+        invalid: { type: 'integer', description: 'Manifest pages whose path is invalid or does not match the file location.' },
+        invalidPages: { type: 'array', items: { type: 'string' } },
+        duplicate: { type: 'integer', description: 'Duplicate page slugs (on disk or in the manifest) plus duplicate manifest paths.' },
+        duplicateSlugs: { type: 'array', items: { type: 'string' } },
+        duplicatePaths: { type: 'array', items: { type: 'string' } },
+        orphaned: { type: 'integer' },
+      },
+      required: [
+        'count', 'manifest', 'stale', 'failed', 'failedPages',
+        'missing', 'missingPages', 'invalid', 'invalidPages',
+        'duplicate', 'duplicateSlugs', 'duplicatePaths', 'orphaned',
+      ],
+    },
+    brokenCitations: {
+      type: 'object',
+      description: 'Wiki citations whose normalized source path does not exist in the index or on disk. Present only when a manifest exists.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Distinct missing source paths.' },
+        references: { type: 'integer', description: 'Citation occurrences (page-level and section-level counted separately).' },
+        pages: {
+          type: 'array',
+          description: 'Affected pages (up to 10) with up to 10 missing sources each.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              slug: { type: 'string' },
+              title: { type: 'string' },
+              sources: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['slug', 'title', 'sources'],
+          },
+        },
+        truncated: { type: 'boolean' },
+      },
+      required: ['total', 'references', 'pages', 'truncated'],
+    },
+    citationRangeIssues: {
+      type: 'object',
+      description: 'Wiki #Lx-Ly citations whose range is invalid or exceeds the indexed file line count. Present only when a manifest exists.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Out-of-range citation occurrences.' },
+        unchecked: { type: 'integer', description: 'Ranged citations whose file line count is unknown (non-indexed file or an older index).' },
+        pages: {
+          type: 'array',
+          description: 'Affected pages (up to 10) with up to 10 issues each.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              slug: { type: 'string' },
+              title: { type: 'string' },
+              issues: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    path: { type: 'string' },
+                    start: { type: 'integer' },
+                    end: { type: 'integer' },
+                    lines: { type: 'integer' },
+                  },
+                  required: ['path', 'start', 'end', 'lines'],
+                },
+              },
+            },
+            required: ['slug', 'title', 'issues'],
+          },
+        },
+        truncated: { type: 'boolean' },
+      },
+      required: ['total', 'unchecked', 'pages', 'truncated'],
+    },
+    citationDrift: {
+      type: 'object',
+      description: 'Wiki citations whose content digest (recorded by manifest v3) no longer matches the current source. Present only when the manifest carries citation digests.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Citations whose current content digest differs from the recorded one.' },
+        checked: { type: 'integer', description: 'Citations whose digest could be verified.' },
+        unchecked: { type: 'integer', description: 'Citations that could not be verified (unreadable file, invalid range or the read cap).' },
+        pages: {
+          type: 'array',
+          description: 'Affected pages (up to 10) with up to 10 issues each.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              slug: { type: 'string' },
+              title: { type: 'string' },
+              issues: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    source: { type: 'string', description: 'Original citation string, e.g. src/a.ts#L3-L9.' },
+                    path: { type: 'string' },
+                    start: { type: 'integer', description: '0 when the citation has no line range.' },
+                    end: { type: 'integer', description: '0 when the citation has no line range.' },
+                  },
+                  required: ['source', 'path', 'start', 'end'],
+                },
+              },
+            },
+            required: ['slug', 'title', 'issues'],
+          },
+        },
+        truncated: { type: 'boolean' },
+      },
+      required: ['total', 'checked', 'unchecked', 'pages', 'truncated'],
+    },
+    citationCoverage: {
+      type: 'object',
+      description: 'How many manifest citations have content digests and why the rest do not. Untracked citations (unreadable file, invalid line range or generation read cap) cannot be checked for drift; hasDigests is false for legacy manifests.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer' },
+        tracked: { type: 'integer' },
+        untracked: { type: 'integer' },
+        hasDigests: { type: 'boolean' },
+        reasons: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'Untracked citation reasons; unknown means the manifest predates reason recording.',
+          properties: {
+            unreadable: { type: 'integer' },
+            range: { type: 'integer' },
+            cap: { type: 'integer' },
+            unknown: { type: 'integer' },
+          },
+          required: ['unreadable', 'range', 'cap', 'unknown'],
+        },
+      },
+      required: ['total', 'tracked', 'untracked', 'hasDigests', 'reasons'],
+    },
+    citationCoveragePages: {
+      type: 'object',
+      description: 'Pages with citations lacking content digests (bounded, most affected first), so callers know which pages to regenerate.',
+      additionalProperties: false,
+      properties: {
+        pages: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              slug: { type: 'string' },
+              title: { type: 'string' },
+              total: { type: 'integer' },
+              tracked: { type: 'integer' },
+              untracked: { type: 'integer' },
+              reasons: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  unreadable: { type: 'integer' },
+                  range: { type: 'integer' },
+                  cap: { type: 'integer' },
+                  unknown: { type: 'integer' },
+                },
+                required: ['unreadable', 'range', 'cap', 'unknown'],
+              },
+            },
+            required: ['slug', 'title', 'total', 'tracked', 'untracked', 'reasons'],
+          },
+        },
+        truncated: { type: 'boolean' },
+      },
+      required: ['pages', 'truncated'],
+    },
+    coverage: {
+      type: 'object',
+      description: 'Documentation coverage over files that meet the card-complexity threshold (plan-aware).',
+      additionalProperties: false,
+      properties: {
+        eligible: { type: 'integer', description: 'Files eligible for a knowledge card under the project plan.' },
+        documented: { type: 'integer' },
+        fresh: { type: 'integer' },
+        stale: { type: 'integer' },
+        percent: { type: 'integer' },
+        gaps: {
+          type: 'array',
+          description: 'Modules with the most eligible files missing cards (up to 5).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              module: { type: 'string' },
+              eligible: { type: 'integer' },
+              documented: { type: 'integer' },
+            },
+            required: ['module', 'eligible', 'documented'],
+          },
+        },
+      },
+      required: ['eligible', 'documented', 'fresh', 'stale', 'percent', 'gaps'],
+    },
+    health: {
+      type: 'object',
+      description: 'Weighted knowledge-base health score with explainable components and top issues. Missing citation paths, out-of-range citation lines and citation content drift lower the wiki component.',
+      additionalProperties: false,
+      properties: {
+        score: { type: 'integer' },
+        grade: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+        components: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              key: { type: 'string' },
+              score: { type: 'integer' },
+              weight: { type: 'integer' },
+              detail: { type: 'string' },
+            },
+            required: ['key', 'score', 'weight', 'detail'],
+          },
+        },
+        issues: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['score', 'grade', 'components', 'issues'],
+    },
+    memory: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        pending: { type: 'integer' },
+        accepted: { type: 'integer' },
+        rejected: { type: 'integer' },
+        total: { type: 'integer' },
+      },
+      required: ['pending', 'accepted', 'rejected', 'total'],
+    },
+    plan: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        source: { type: 'string' },
+        error: { type: 'string' },
+      },
+      required: ['source'],
+    },
+    lock: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { pending: { type: 'integer' } },
+      required: ['pending'],
+    },
+    moduleDependencies: {
+      type: 'array',
+      description: 'Top cross-module import edges (module → module counts), capped at 10.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          from: { type: 'string' },
+          to: { type: 'string' },
+          count: { type: 'integer' },
+        },
+        required: ['from', 'to', 'count'],
+      },
+    },
+    moduleCoupling: {
+      type: 'object',
+      description: 'Module-level afferent (Ca) / efferent (Ce) coupling and instability = Ce/(Ca+Ce), from cross-module static imports only.',
+      additionalProperties: false,
+      properties: {
+        modules: {
+          type: 'array',
+          description: 'Modules ordered by instability (desc), then total coupling, then name; capped at 10.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              module: { type: 'string' },
+              ca: { type: 'integer', description: 'Distinct modules importing this one.' },
+              ce: { type: 'integer', description: 'Distinct modules this one imports.' },
+              instability: { type: 'number', description: 'Ce/(Ca+Ce), rounded to 3 decimals; 0 when uncoupled.' },
+            },
+            required: ['module', 'ca', 'ce', 'instability'],
+          },
+        },
+        truncated: { type: 'boolean' },
+      },
+      required: ['modules', 'truncated'],
+    },
+    cycles: {
+      type: 'array',
+      description: 'File-level import cycles as strongly connected components (size ≥ 2), largest first, capped at 10 groups; each group lists at most 30 files.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          files: { type: 'array', items: { type: 'string' } },
+          size: { type: 'integer' },
+          truncated: { type: 'boolean', description: 'True when the group holds more files than the listed ones.' },
+          sample: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'One shortest cycle starting and ending at the same file (e.g. [a, b, a]); empty when the shortest cycle exceeds 12 files.',
+          },
+        },
+        required: ['files', 'size', 'truncated', 'sample'],
+      },
+    },
+    topDependents: {
+      type: 'array',
+      description: 'Files with the most distinct importers (fan-in hubs), highest first, capped at 10; use them to gauge change risk.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          dependents: { type: 'integer', description: 'Number of distinct files importing this one.' },
+        },
+        required: ['path', 'dependents'],
+      },
+    },
+    coreFiles: {
+      type: 'array',
+      description: 'PageRank over the static import graph (highest first, capped at 10): weights indirect importance, unlike fan-in which counts only direct importers. Empty when the index has no edges.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          score: { type: 'number', description: 'PageRank score (rounded to 6 decimals; sums to ~1 across all indexed nodes).' },
+          inDegree: { type: 'integer', description: 'Distinct files importing this one.' },
+          outDegree: { type: 'integer', description: 'Distinct files this one imports.' },
+        },
+        required: ['path', 'score', 'inDegree', 'outDegree'],
+      },
+    },
+    unusedExports: {
+      type: 'object',
+      description: 'Conservative export audit: exported symbols without named-import evidence. Only files whose inbound edges all carry named symbols are assessed; files with no inbound edges or any unnamed import are counted as skipped, not as unused.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Exported symbols without named-import evidence (exact, even when detail is truncated).' },
+        exportedTotal: { type: 'integer', description: 'Exported symbols in assessed files.' },
+        skippedFiles: { type: 'integer', description: 'Files with exports that could not be assessed (no inbound edge or an unnamed inbound import).' },
+        files: {
+          type: 'array',
+          description: 'Assessed files with candidates (up to 10 files, 10 symbols each).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              path: { type: 'string' },
+              symbols: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    name: { type: 'string' },
+                    kind: { type: 'string' },
+                    line: { type: 'integer' },
+                  },
+                  required: ['name', 'kind', 'line'],
+                },
+              },
+              hidden: { type: 'integer', description: 'Candidates in this file not listed because of the per-file cap.' },
+            },
+            required: ['path', 'symbols', 'hidden'],
+          },
+        },
+        truncated: { type: 'boolean' },
+      },
+      required: ['total', 'exportedTotal', 'skippedFiles', 'files', 'truncated'],
+    },
+    layers: {
+      type: 'object',
+      description: 'Architecture layer check from plan layers: cross-layer import edges not allowed by mayDependOn. Same-layer edges are always allowed; files outside every layer are ignored. Present only when the plan declares layers and a compatible index exists.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Cross-layer edges violating the rules (exact, even when detail is truncated).' },
+        truncated: { type: 'boolean' },
+        checkedEdges: { type: 'integer', description: 'Edges whose both ends belong to a declared layer.' },
+        unknownRefs: {
+          type: 'array',
+          description: 'mayDependOn entries naming a layer that is not declared.',
+          items: { type: 'string' },
+        },
+        violations: {
+          type: 'array',
+          description: 'Violating edges (up to 50 entries).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              from: { type: 'string' },
+              fromLayer: { type: 'string' },
+              to: { type: 'string' },
+              toLayer: { type: 'string' },
+              line: { type: 'integer', description: 'Import line (0 when the index predates line numbers).' },
+            },
+            required: ['from', 'fromLayer', 'to', 'toLayer', 'line'],
+          },
+        },
+        layers: {
+          type: 'array',
+          description: 'Declared layers with their path prefixes, allowed dependencies and indexed file counts.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              name: { type: 'string' },
+              paths: { type: 'array', items: { type: 'string' } },
+              mayDependOn: { type: 'array', items: { type: 'string' } },
+              files: { type: 'integer' },
+            },
+            required: ['name', 'paths', 'mayDependOn', 'files'],
+          },
+        },
+        pairs: {
+          type: 'array',
+          description: 'Exact violating-edge counts per from→to layer pair, sorted by layer names. Unlike violations this is never truncated, so baselines and ratchets compare exact numbers.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              from: { type: 'string' },
+              to: { type: 'string' },
+              count: { type: 'integer' },
+            },
+            required: ['from', 'to', 'count'],
+          },
+        },
+      },
+      required: ['total', 'truncated', 'checkedEdges', 'unknownRefs', 'violations', 'layers', 'pairs'],
+    },
+    duplicates: {
+      type: 'object',
+      description: 'Cross-file duplicate code candidates from normalized line-window fingerprints. Present when at least two indexed files were readable; totals are exact and groups are bounded. A candidate is a review lead, not a semantic clone verdict.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Merged duplicate block groups (exact, even when detail is truncated).' },
+        windowLines: { type: 'integer', description: 'Fingerprint window size in lines.' },
+        filesScanned: { type: 'integer' },
+        filesSkipped: { type: 'integer', description: 'Files skipped by the count or line caps.' },
+        groups: {
+          type: 'array',
+          description: 'Duplicate blocks (up to 20 groups, 5 locations each).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              lines: { type: 'integer' },
+              occurrences: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    path: { type: 'string' },
+                    start: { type: 'integer' },
+                    end: { type: 'integer' },
+                  },
+                  required: ['path', 'start', 'end'],
+                },
+              },
+            },
+            required: ['lines', 'occurrences'],
+          },
+        },
+      },
+      required: ['total', 'windowLines', 'filesScanned', 'filesSkipped', 'groups'],
+    },
+    complexity: {
+      type: 'object',
+      description: 'Function-level cyclomatic complexity estimate from line-prefixed branch keywords and &&/|| operators inside each indexed symbol range. Comments and strings are not masked, so it is a review heuristic rather than an exact McCabe value. Present when at least one indexed source was readable.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Functions scored.' },
+        threshold: { type: 'integer', description: 'Complexity at which a function enters high (default 15).' },
+        average: { type: 'number', description: 'Mean complexity (2 decimals).' },
+        max: { type: 'integer' },
+        highTotal: { type: 'integer', description: 'Functions at or above the threshold (exact, even when the detail list is capped).' },
+        burden: { type: 'integer', description: 'Complexity burden: sum of each function’s excess over the threshold. Never increases when a function splits (subadditive) and grows linearly with new complexity, complementing highTotal (a refactor can raise the count while cutting the burden).' },
+        high: {
+          type: 'array',
+          description: 'Functions at or above the threshold (up to 10, highest first).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              path: { type: 'string' },
+              name: { type: 'string' },
+              line: { type: 'integer' },
+              endLine: { type: 'integer' },
+              complexity: { type: 'integer' },
+            },
+            required: ['path', 'name', 'line', 'endLine', 'complexity'],
+          },
+        },
+      },
+      required: ['total', 'threshold', 'average', 'max', 'highTotal', 'burden', 'high'],
+    },
+    archBaseline: {
+      type: 'object',
+      description: 'Comparison of the current architecture facts against .dsh-repowiki/arch-baseline.json (written by verify:arch --update). Only new regressions fail; a missing baseline is reported, not treated as an error. Facts use the same architectureFactsSnapshot path as the CI gate.',
+      additionalProperties: false,
+      properties: {
+        exists: { type: 'boolean' },
+        schemaVersion: { type: 'integer' },
+        ok: { type: 'boolean', description: 'True when no new regression exists. Omitted when the baseline is missing or unusable.' },
+        error: { type: 'string', description: 'Why the baseline cannot be compared (invalid JSON or unsupported schemaVersion).' },
+        regressionTotal: { type: 'integer', description: 'New regressions (exact, even when the detail list is capped).' },
+        improvements: { type: 'integer', description: 'Findings that disappeared or decreased; run verify:arch --update to tighten the baseline.' },
+        regressions: {
+          type: 'array',
+          description: 'Up to 10 new regressions with stable kinds: cycle, layer, unresolved, ceiling, score.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              kind: { type: 'string', enum: ['cycle', 'layer', 'unresolved', 'ceiling', 'score'] },
+              message: { type: 'string' },
+            },
+            required: ['kind', 'message'],
+          },
+        },
+      },
+      required: ['exists'],
+    },
+    unresolved: {
+      type: 'object',
+      description: 'Relative imports (specifiers starting with ".") that produced no dependency edge. Usually a wrong path, an excluded target or an unsupported extension; bare package imports are out of scope. Present when a compatible index exists.',
+      additionalProperties: false,
+      properties: {
+        total: { type: 'integer', description: 'Unresolved relative imports (exact).' },
+        checked: { type: 'integer', description: 'Relative imports considered.' },
+        details: {
+          type: 'array',
+          description: 'Unresolved entries (up to 50).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              path: { type: 'string' },
+              line: { type: 'integer' },
+              specifier: { type: 'string' },
+            },
+            required: ['path', 'line', 'specifier'],
+          },
+        },
+      },
+      required: ['total', 'checked', 'details'],
+    },
+    warnings: { type: 'array', items: { type: 'string' } },
+    durationMs: { type: 'integer' },
+  },
+  required: ['root', 'assetDir', 'locale', 'index', 'cards', 'wiki', 'coverage', 'memory', 'plan', 'lock', 'archBaseline', 'warnings', 'durationMs'],
+}
+
 /**
  * 构造 repowiki-status 工具定义。
  * @param {PluginContext} ctx - 插件上下文（提供 ctx.fs）。
@@ -861,754 +1620,7 @@ export function repowikiStatusTool(ctx) {
       },
     },
     output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          root: { type: 'string' },
-          assetDir: { type: 'string' },
-          locale: { type: 'string' },
-          localeRequested: { type: 'string', description: 'Locale requested by the caller or inferred from the session.' },
-          localeSource: { type: 'string', enum: ['explicit', 'preferred', 'fallback', 'default'], description: 'How the inspected locale was chosen; fallback means it has assets while the requested locale has none.' },
-          availableLocales: { type: 'array', items: { type: 'string' }, description: 'Locales that contain at least one card, wiki page, or memory entry.' },
-          index: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              exists: { type: 'boolean' },
-              schemaVersion: { type: 'integer' },
-              parserVersion: { type: 'integer', description: 'Extractor rule version that produced the cached symbols/imports. A mismatch with the running version means the next rebuild re-parses every file.' },
-              compatible: { type: 'boolean' },
-              files: { type: 'integer' },
-              symbols: { type: 'integer' },
-              modules: { type: 'integer' },
-              languages: { type: 'object', additionalProperties: true, description: 'Indexed file count per language; values are integers.' },
-              skipped: { type: 'integer', description: 'Source files skipped during indexing (unreadable or above the per-file size limit).' },
-              untrusted: {
-                type: 'object',
-                additionalProperties: false,
-                description: 'Entries dropped from a tampered index: absolute/escaping file paths and the edges pointing at them.',
-                properties: {
-                  files: { type: 'integer' },
-                  edges: { type: 'integer' },
-                },
-                required: ['files', 'edges'],
-              },
-              callGraph: {
-                type: 'object',
-                additionalProperties: false,
-                description: 'Function-level call coverage from index.stats. available=false means the index predates the calls array; counts are zero and must not be read as complete coverage.',
-                properties: {
-                  available: { type: 'boolean' },
-                  calls: { type: 'integer', description: 'Attributed call edges kept in the index (bounded).' },
-                  external: { type: 'integer', description: 'Known external API calls; correctly no edge, not a recall gap.' },
-                  ambiguous: { type: 'integer', description: 'Same-name candidates left unresolved; no edge is guessed.' },
-                  unresolved: { type: 'integer', description: 'Call sites with no local definition and no known external API.' },
-                  truncated: { type: 'boolean', description: 'The global call-edge budget was reached.' },
-                },
-                required: ['available', 'calls', 'external', 'ambiguous', 'unresolved', 'truncated'],
-              },
-              callInsights: {
-                type: 'object',
-                additionalProperties: false,
-                description: 'Deterministic function-level call insights computed on demand from index.calls (no index change): call hubs (functions with 2+ calling functions) and mutually recursive cycle groups (SCC size 2+). available=false means the index has no calls array. Counts are exact; displayed lists are bounded and flagged.',
-                properties: {
-                  available: { type: 'boolean' },
-                  functions: { type: 'integer', description: 'Function/method symbols appearing in the call array (callers and callees).' },
-                  hubs: {
-                    type: 'array',
-                    description: 'Most-called functions, sorted by distinct caller functions then call sites.',
-                    items: {
-                      type: 'object',
-                      additionalProperties: false,
-                      properties: {
-                        path: { type: 'string' },
-                        symbol: { type: 'string' },
-                        callers: { type: 'integer', description: 'Distinct calling functions.' },
-                        callSites: { type: 'integer', description: 'Resolved call sites, including module top level.' },
-                        sampleCallers: { type: 'array', items: { type: 'string' }, description: 'Bounded path#symbol samples.' },
-                      },
-                      required: ['path', 'symbol', 'callers', 'callSites', 'sampleCallers'],
-                    },
-                  },
-                  hubsTruncated: { type: 'boolean' },
-                  cycles: {
-                    type: 'array',
-                    description: 'Mutually recursive function groups (strongly connected components of size 2+); each row carries a deterministic representative cycle path.',
-                    items: {
-                      type: 'object',
-                      additionalProperties: false,
-                      properties: {
-                        size: { type: 'integer', description: 'Exact number of functions in the group.' },
-                        members: {
-                          type: 'array',
-                          items: {
-                            type: 'object',
-                            additionalProperties: false,
-                            properties: { path: { type: 'string' }, symbol: { type: 'string' } },
-                            required: ['path', 'symbol'],
-                          },
-                        },
-                        membersTruncated: { type: 'boolean' },
-                        path: {
-                          type: 'array',
-                          description: 'Shortest deterministic cycle from the lexicographically smallest member; first and last entries are the same function.',
-                          items: {
-                            type: 'object',
-                            additionalProperties: false,
-                            properties: { path: { type: 'string' }, symbol: { type: 'string' } },
-                            required: ['path', 'symbol'],
-                          },
-                        },
-                      },
-                      required: ['size', 'members', 'membersTruncated', 'path'],
-                    },
-                  },
-                  cyclesTruncated: { type: 'boolean' },
-                  cycleTotal: { type: 'integer', description: 'Exact number of cycle groups (not capped by the display limit).' },
-                  recursive: {
-                    type: 'array',
-                    description: 'Self-recursive functions (a direct self call), listed separately from cycle groups.',
-                    items: {
-                      type: 'object',
-                      additionalProperties: false,
-                      properties: {
-                        path: { type: 'string' },
-                        symbol: { type: 'string' },
-                        callSites: { type: 'integer' },
-                      },
-                      required: ['path', 'symbol', 'callSites'],
-                    },
-                  },
-                  recursiveTotal: { type: 'integer' },
-                  recursiveTruncated: { type: 'boolean' },
-                  moduleCallSites: { type: 'integer', description: 'Call sites at module top level; counted but not cycle members.' },
-                },
-                required: ['available'],
-              },
-              generatedAt: { type: 'string' },
-            },
-            required: ['exists', 'compatible', 'files', 'symbols', 'modules', 'callGraph', 'generatedAt'],
-          },
-          git: {
-            type: 'object',
-            additionalProperties: false,
-            description: 'Branch/commit read from .git/HEAD (no git command is executed).',
-            properties: {
-              branch: { type: 'string' },
-              commit: { type: 'string' },
-              shortCommit: { type: 'string' },
-            },
-            required: ['branch', 'commit', 'shortCommit'],
-          },
-          lastExtract: {
-            type: 'object',
-            additionalProperties: false,
-            description: 'Snapshot of the most recent extract run for this locale (from knowledge/<locale>/_index.json v2).',
-            properties: {
-              generatedAt: { type: 'string' },
-              extracted: { type: 'integer' },
-              skippedExisting: { type: 'integer' },
-              skippedManual: { type: 'integer' },
-              skippedSimple: { type: 'integer' },
-              orphaned: { type: 'integer' },
-              failed: { type: 'integer' },
-              retried: { type: 'integer' },
-              capped: { type: 'boolean' },
-              concurrency: { type: 'integer' },
-              attempts: { type: 'integer' },
-              durationMs: { type: 'integer' },
-            },
-            required: [
-              'generatedAt', 'extracted', 'skippedExisting', 'skippedManual', 'skippedSimple',
-              'orphaned', 'failed', 'retried', 'capped', 'concurrency', 'attempts', 'durationMs',
-            ],
-          },
-          cards: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              count: { type: 'integer' },
-              stale: { type: 'integer' },
-              orphaned: { type: 'integer' },
-            },
-            required: ['count', 'stale', 'orphaned'],
-          },
-          wiki: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              count: { type: 'integer' },
-              manifest: { type: 'boolean' },
-              stale: { type: 'integer' },
-              staleReasons: {
-                type: 'array',
-                items: { type: 'string', enum: ['cards', 'graph', 'memory'] },
-                description: 'Why the wiki is stale, using the same values and order as verify:wiki (page input digests, dependency graph, accepted memory). Omitted when fresh.',
-              },
-              failed: { type: 'integer', description: 'Pages that failed to write during the last generation.' },
-              failedPages: { type: 'array', items: { type: 'string' } },
-              missing: { type: 'integer', description: 'Manifest pages whose file is missing on disk.' },
-              missingPages: { type: 'array', items: { type: 'string' } },
-              invalid: { type: 'integer', description: 'Manifest pages whose path is invalid or does not match the file location.' },
-              invalidPages: { type: 'array', items: { type: 'string' } },
-              duplicate: { type: 'integer', description: 'Duplicate page slugs (on disk or in the manifest) plus duplicate manifest paths.' },
-              duplicateSlugs: { type: 'array', items: { type: 'string' } },
-              duplicatePaths: { type: 'array', items: { type: 'string' } },
-              orphaned: { type: 'integer' },
-            },
-            required: [
-              'count', 'manifest', 'stale', 'failed', 'failedPages',
-              'missing', 'missingPages', 'invalid', 'invalidPages',
-              'duplicate', 'duplicateSlugs', 'duplicatePaths', 'orphaned',
-            ],
-          },
-          brokenCitations: {
-            type: 'object',
-            description: 'Wiki citations whose normalized source path does not exist in the index or on disk. Present only when a manifest exists.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Distinct missing source paths.' },
-              references: { type: 'integer', description: 'Citation occurrences (page-level and section-level counted separately).' },
-              pages: {
-                type: 'array',
-                description: 'Affected pages (up to 10) with up to 10 missing sources each.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    slug: { type: 'string' },
-                    title: { type: 'string' },
-                    sources: { type: 'array', items: { type: 'string' } },
-                  },
-                  required: ['slug', 'title', 'sources'],
-                },
-              },
-              truncated: { type: 'boolean' },
-            },
-            required: ['total', 'references', 'pages', 'truncated'],
-          },
-          citationRangeIssues: {
-            type: 'object',
-            description: 'Wiki #Lx-Ly citations whose range is invalid or exceeds the indexed file line count. Present only when a manifest exists.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Out-of-range citation occurrences.' },
-              unchecked: { type: 'integer', description: 'Ranged citations whose file line count is unknown (non-indexed file or an older index).' },
-              pages: {
-                type: 'array',
-                description: 'Affected pages (up to 10) with up to 10 issues each.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    slug: { type: 'string' },
-                    title: { type: 'string' },
-                    issues: {
-                      type: 'array',
-                      items: {
-                        type: 'object',
-                        additionalProperties: false,
-                        properties: {
-                          path: { type: 'string' },
-                          start: { type: 'integer' },
-                          end: { type: 'integer' },
-                          lines: { type: 'integer' },
-                        },
-                        required: ['path', 'start', 'end', 'lines'],
-                      },
-                    },
-                  },
-                  required: ['slug', 'title', 'issues'],
-                },
-              },
-              truncated: { type: 'boolean' },
-            },
-            required: ['total', 'unchecked', 'pages', 'truncated'],
-          },
-          citationDrift: {
-            type: 'object',
-            description: 'Wiki citations whose content digest (recorded by manifest v3) no longer matches the current source. Present only when the manifest carries citation digests.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Citations whose current content digest differs from the recorded one.' },
-              checked: { type: 'integer', description: 'Citations whose digest could be verified.' },
-              unchecked: { type: 'integer', description: 'Citations that could not be verified (unreadable file, invalid range or the read cap).' },
-              pages: {
-                type: 'array',
-                description: 'Affected pages (up to 10) with up to 10 issues each.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    slug: { type: 'string' },
-                    title: { type: 'string' },
-                    issues: {
-                      type: 'array',
-                      items: {
-                        type: 'object',
-                        additionalProperties: false,
-                        properties: {
-                          source: { type: 'string', description: 'Original citation string, e.g. src/a.ts#L3-L9.' },
-                          path: { type: 'string' },
-                          start: { type: 'integer', description: '0 when the citation has no line range.' },
-                          end: { type: 'integer', description: '0 when the citation has no line range.' },
-                        },
-                        required: ['source', 'path', 'start', 'end'],
-                      },
-                    },
-                  },
-                  required: ['slug', 'title', 'issues'],
-                },
-              },
-              truncated: { type: 'boolean' },
-            },
-            required: ['total', 'checked', 'unchecked', 'pages', 'truncated'],
-          },
-          citationCoverage: {
-            type: 'object',
-            description: 'How many manifest citations have content digests and why the rest do not. Untracked citations (unreadable file, invalid line range or generation read cap) cannot be checked for drift; hasDigests is false for legacy manifests.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer' },
-              tracked: { type: 'integer' },
-              untracked: { type: 'integer' },
-              hasDigests: { type: 'boolean' },
-              reasons: {
-                type: 'object',
-                additionalProperties: false,
-                description: 'Untracked citation reasons; unknown means the manifest predates reason recording.',
-                properties: {
-                  unreadable: { type: 'integer' },
-                  range: { type: 'integer' },
-                  cap: { type: 'integer' },
-                  unknown: { type: 'integer' },
-                },
-                required: ['unreadable', 'range', 'cap', 'unknown'],
-              },
-            },
-            required: ['total', 'tracked', 'untracked', 'hasDigests', 'reasons'],
-          },
-          citationCoveragePages: {
-            type: 'object',
-            description: 'Pages with citations lacking content digests (bounded, most affected first), so callers know which pages to regenerate.',
-            additionalProperties: false,
-            properties: {
-              pages: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    slug: { type: 'string' },
-                    title: { type: 'string' },
-                    total: { type: 'integer' },
-                    tracked: { type: 'integer' },
-                    untracked: { type: 'integer' },
-                    reasons: {
-                      type: 'object',
-                      additionalProperties: false,
-                      properties: {
-                        unreadable: { type: 'integer' },
-                        range: { type: 'integer' },
-                        cap: { type: 'integer' },
-                        unknown: { type: 'integer' },
-                      },
-                      required: ['unreadable', 'range', 'cap', 'unknown'],
-                    },
-                  },
-                  required: ['slug', 'title', 'total', 'tracked', 'untracked', 'reasons'],
-                },
-              },
-              truncated: { type: 'boolean' },
-            },
-            required: ['pages', 'truncated'],
-          },
-          coverage: {
-            type: 'object',
-            description: 'Documentation coverage over files that meet the card-complexity threshold (plan-aware).',
-            additionalProperties: false,
-            properties: {
-              eligible: { type: 'integer', description: 'Files eligible for a knowledge card under the project plan.' },
-              documented: { type: 'integer' },
-              fresh: { type: 'integer' },
-              stale: { type: 'integer' },
-              percent: { type: 'integer' },
-              gaps: {
-                type: 'array',
-                description: 'Modules with the most eligible files missing cards (up to 5).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    module: { type: 'string' },
-                    eligible: { type: 'integer' },
-                    documented: { type: 'integer' },
-                  },
-                  required: ['module', 'eligible', 'documented'],
-                },
-              },
-            },
-            required: ['eligible', 'documented', 'fresh', 'stale', 'percent', 'gaps'],
-          },
-          health: {
-            type: 'object',
-            description: 'Weighted knowledge-base health score with explainable components and top issues. Missing citation paths, out-of-range citation lines and citation content drift lower the wiki component.',
-            additionalProperties: false,
-            properties: {
-              score: { type: 'integer' },
-              grade: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-              components: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    key: { type: 'string' },
-                    score: { type: 'integer' },
-                    weight: { type: 'integer' },
-                    detail: { type: 'string' },
-                  },
-                  required: ['key', 'score', 'weight', 'detail'],
-                },
-              },
-              issues: { type: 'array', items: { type: 'string' } },
-            },
-            required: ['score', 'grade', 'components', 'issues'],
-          },
-          memory: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              pending: { type: 'integer' },
-              accepted: { type: 'integer' },
-              rejected: { type: 'integer' },
-              total: { type: 'integer' },
-            },
-            required: ['pending', 'accepted', 'rejected', 'total'],
-          },
-          plan: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              source: { type: 'string' },
-              error: { type: 'string' },
-            },
-            required: ['source'],
-          },
-          lock: {
-            type: 'object',
-            additionalProperties: false,
-            properties: { pending: { type: 'integer' } },
-            required: ['pending'],
-          },
-          moduleDependencies: {
-            type: 'array',
-            description: 'Top cross-module import edges (module → module counts), capped at 10.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                from: { type: 'string' },
-                to: { type: 'string' },
-                count: { type: 'integer' },
-              },
-              required: ['from', 'to', 'count'],
-            },
-          },
-          moduleCoupling: {
-            type: 'object',
-            description: 'Module-level afferent (Ca) / efferent (Ce) coupling and instability = Ce/(Ca+Ce), from cross-module static imports only.',
-            additionalProperties: false,
-            properties: {
-              modules: {
-                type: 'array',
-                description: 'Modules ordered by instability (desc), then total coupling, then name; capped at 10.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    module: { type: 'string' },
-                    ca: { type: 'integer', description: 'Distinct modules importing this one.' },
-                    ce: { type: 'integer', description: 'Distinct modules this one imports.' },
-                    instability: { type: 'number', description: 'Ce/(Ca+Ce), rounded to 3 decimals; 0 when uncoupled.' },
-                  },
-                  required: ['module', 'ca', 'ce', 'instability'],
-                },
-              },
-              truncated: { type: 'boolean' },
-            },
-            required: ['modules', 'truncated'],
-          },
-          cycles: {
-            type: 'array',
-            description: 'File-level import cycles as strongly connected components (size ≥ 2), largest first, capped at 10 groups; each group lists at most 30 files.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                files: { type: 'array', items: { type: 'string' } },
-                size: { type: 'integer' },
-                truncated: { type: 'boolean', description: 'True when the group holds more files than the listed ones.' },
-                sample: {
-                  type: 'array',
-                  items: { type: 'string' },
-                  description: 'One shortest cycle starting and ending at the same file (e.g. [a, b, a]); empty when the shortest cycle exceeds 12 files.',
-                },
-              },
-              required: ['files', 'size', 'truncated', 'sample'],
-            },
-          },
-          topDependents: {
-            type: 'array',
-            description: 'Files with the most distinct importers (fan-in hubs), highest first, capped at 10; use them to gauge change risk.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                dependents: { type: 'integer', description: 'Number of distinct files importing this one.' },
-              },
-              required: ['path', 'dependents'],
-            },
-          },
-          coreFiles: {
-            type: 'array',
-            description: 'PageRank over the static import graph (highest first, capped at 10): weights indirect importance, unlike fan-in which counts only direct importers. Empty when the index has no edges.',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string' },
-                score: { type: 'number', description: 'PageRank score (rounded to 6 decimals; sums to ~1 across all indexed nodes).' },
-                inDegree: { type: 'integer', description: 'Distinct files importing this one.' },
-                outDegree: { type: 'integer', description: 'Distinct files this one imports.' },
-              },
-              required: ['path', 'score', 'inDegree', 'outDegree'],
-            },
-          },
-          unusedExports: {
-            type: 'object',
-            description: 'Conservative export audit: exported symbols without named-import evidence. Only files whose inbound edges all carry named symbols are assessed; files with no inbound edges or any unnamed import are counted as skipped, not as unused.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Exported symbols without named-import evidence (exact, even when detail is truncated).' },
-              exportedTotal: { type: 'integer', description: 'Exported symbols in assessed files.' },
-              skippedFiles: { type: 'integer', description: 'Files with exports that could not be assessed (no inbound edge or an unnamed inbound import).' },
-              files: {
-                type: 'array',
-                description: 'Assessed files with candidates (up to 10 files, 10 symbols each).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    path: { type: 'string' },
-                    symbols: {
-                      type: 'array',
-                      items: {
-                        type: 'object',
-                        additionalProperties: false,
-                        properties: {
-                          name: { type: 'string' },
-                          kind: { type: 'string' },
-                          line: { type: 'integer' },
-                        },
-                        required: ['name', 'kind', 'line'],
-                      },
-                    },
-                    hidden: { type: 'integer', description: 'Candidates in this file not listed because of the per-file cap.' },
-                  },
-                  required: ['path', 'symbols', 'hidden'],
-                },
-              },
-              truncated: { type: 'boolean' },
-            },
-            required: ['total', 'exportedTotal', 'skippedFiles', 'files', 'truncated'],
-          },
-          layers: {
-            type: 'object',
-            description: 'Architecture layer check from plan layers: cross-layer import edges not allowed by mayDependOn. Same-layer edges are always allowed; files outside every layer are ignored. Present only when the plan declares layers and a compatible index exists.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Cross-layer edges violating the rules (exact, even when detail is truncated).' },
-              truncated: { type: 'boolean' },
-              checkedEdges: { type: 'integer', description: 'Edges whose both ends belong to a declared layer.' },
-              unknownRefs: {
-                type: 'array',
-                description: 'mayDependOn entries naming a layer that is not declared.',
-                items: { type: 'string' },
-              },
-              violations: {
-                type: 'array',
-                description: 'Violating edges (up to 50 entries).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    from: { type: 'string' },
-                    fromLayer: { type: 'string' },
-                    to: { type: 'string' },
-                    toLayer: { type: 'string' },
-                    line: { type: 'integer', description: 'Import line (0 when the index predates line numbers).' },
-                  },
-                  required: ['from', 'fromLayer', 'to', 'toLayer', 'line'],
-                },
-              },
-              layers: {
-                type: 'array',
-                description: 'Declared layers with their path prefixes, allowed dependencies and indexed file counts.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    name: { type: 'string' },
-                    paths: { type: 'array', items: { type: 'string' } },
-                    mayDependOn: { type: 'array', items: { type: 'string' } },
-                    files: { type: 'integer' },
-                  },
-                  required: ['name', 'paths', 'mayDependOn', 'files'],
-                },
-              },
-              pairs: {
-                type: 'array',
-                description: 'Exact violating-edge counts per from→to layer pair, sorted by layer names. Unlike violations this is never truncated, so baselines and ratchets compare exact numbers.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    from: { type: 'string' },
-                    to: { type: 'string' },
-                    count: { type: 'integer' },
-                  },
-                  required: ['from', 'to', 'count'],
-                },
-              },
-            },
-            required: ['total', 'truncated', 'checkedEdges', 'unknownRefs', 'violations', 'layers', 'pairs'],
-          },
-          duplicates: {
-            type: 'object',
-            description: 'Cross-file duplicate code candidates from normalized line-window fingerprints. Present when at least two indexed files were readable; totals are exact and groups are bounded. A candidate is a review lead, not a semantic clone verdict.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Merged duplicate block groups (exact, even when detail is truncated).' },
-              windowLines: { type: 'integer', description: 'Fingerprint window size in lines.' },
-              filesScanned: { type: 'integer' },
-              filesSkipped: { type: 'integer', description: 'Files skipped by the count or line caps.' },
-              groups: {
-                type: 'array',
-                description: 'Duplicate blocks (up to 20 groups, 5 locations each).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    lines: { type: 'integer' },
-                    occurrences: {
-                      type: 'array',
-                      items: {
-                        type: 'object',
-                        additionalProperties: false,
-                        properties: {
-                          path: { type: 'string' },
-                          start: { type: 'integer' },
-                          end: { type: 'integer' },
-                        },
-                        required: ['path', 'start', 'end'],
-                      },
-                    },
-                  },
-                  required: ['lines', 'occurrences'],
-                },
-              },
-            },
-            required: ['total', 'windowLines', 'filesScanned', 'filesSkipped', 'groups'],
-          },
-          complexity: {
-            type: 'object',
-            description: 'Function-level cyclomatic complexity estimate from line-prefixed branch keywords and &&/|| operators inside each indexed symbol range. Comments and strings are not masked, so it is a review heuristic rather than an exact McCabe value. Present when at least one indexed source was readable.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Functions scored.' },
-              threshold: { type: 'integer', description: 'Complexity at which a function enters high (default 15).' },
-              average: { type: 'number', description: 'Mean complexity (2 decimals).' },
-              max: { type: 'integer' },
-              highTotal: { type: 'integer', description: 'Functions at or above the threshold (exact, even when the detail list is capped).' },
-              burden: { type: 'integer', description: 'Complexity burden: sum of each function’s excess over the threshold. Never increases when a function splits (subadditive) and grows linearly with new complexity, complementing highTotal (a refactor can raise the count while cutting the burden).' },
-              high: {
-                type: 'array',
-                description: 'Functions at or above the threshold (up to 10, highest first).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    path: { type: 'string' },
-                    name: { type: 'string' },
-                    line: { type: 'integer' },
-                    endLine: { type: 'integer' },
-                    complexity: { type: 'integer' },
-                  },
-                  required: ['path', 'name', 'line', 'endLine', 'complexity'],
-                },
-              },
-            },
-            required: ['total', 'threshold', 'average', 'max', 'highTotal', 'burden', 'high'],
-          },
-          archBaseline: {
-            type: 'object',
-            description: 'Comparison of the current architecture facts against .dsh-repowiki/arch-baseline.json (written by verify:arch --update). Only new regressions fail; a missing baseline is reported, not treated as an error. Facts use the same architectureFactsSnapshot path as the CI gate.',
-            additionalProperties: false,
-            properties: {
-              exists: { type: 'boolean' },
-              schemaVersion: { type: 'integer' },
-              ok: { type: 'boolean', description: 'True when no new regression exists. Omitted when the baseline is missing or unusable.' },
-              error: { type: 'string', description: 'Why the baseline cannot be compared (invalid JSON or unsupported schemaVersion).' },
-              regressionTotal: { type: 'integer', description: 'New regressions (exact, even when the detail list is capped).' },
-              improvements: { type: 'integer', description: 'Findings that disappeared or decreased; run verify:arch --update to tighten the baseline.' },
-              regressions: {
-                type: 'array',
-                description: 'Up to 10 new regressions with stable kinds: cycle, layer, unresolved, ceiling, score.',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    kind: { type: 'string', enum: ['cycle', 'layer', 'unresolved', 'ceiling', 'score'] },
-                    message: { type: 'string' },
-                  },
-                  required: ['kind', 'message'],
-                },
-              },
-            },
-            required: ['exists'],
-          },
-          unresolved: {
-            type: 'object',
-            description: 'Relative imports (specifiers starting with ".") that produced no dependency edge. Usually a wrong path, an excluded target or an unsupported extension; bare package imports are out of scope. Present when a compatible index exists.',
-            additionalProperties: false,
-            properties: {
-              total: { type: 'integer', description: 'Unresolved relative imports (exact).' },
-              checked: { type: 'integer', description: 'Relative imports considered.' },
-              details: {
-                type: 'array',
-                description: 'Unresolved entries (up to 50).',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    path: { type: 'string' },
-                    line: { type: 'integer' },
-                    specifier: { type: 'string' },
-                  },
-                  required: ['path', 'line', 'specifier'],
-                },
-              },
-            },
-            required: ['total', 'checked', 'details'],
-          },
-          warnings: { type: 'array', items: { type: 'string' } },
-          durationMs: { type: 'integer' },
-        },
-        required: ['root', 'assetDir', 'locale', 'index', 'cards', 'wiki', 'coverage', 'memory', 'plan', 'lock', 'archBaseline', 'warnings', 'durationMs'],
-      },
+      schema: STATUS_OUTPUT_SCHEMA,
       render: (_args, value) => [{
         type: 'text',
         text: [
@@ -1708,8 +1720,14 @@ export function repowikiStatusTool(ctx) {
       } catch {
         // 缺失/损坏：保持 null
       }
-      const index = await readIndex(fs, root)
-      pushIndexWarnings(warnings, { rawIndex, index })
+      const indexRead = await readIndexDetailed(fs, root)
+      const index = indexRead.doc
+      pushIndexWarnings(warnings, {
+        rawIndex,
+        index,
+        indexReason: indexRead.reason,
+        indexError: indexRead.error,
+      })
 
       // 卡片：陈旧 = digest 与索引不一致；孤儿 = 源文件已不在索引
       const cardsMap = await readExistingCards(fs, root, locale)

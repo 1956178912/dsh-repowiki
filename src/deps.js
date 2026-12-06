@@ -11,7 +11,7 @@ import { astroBlockText, scriptBlockText } from './sfc.js'
 import {
   shellScan, juliaScan, nimScan, ocamlScan, haskellScan, erlangScan, solidityScan,
   clojureScan, hclScan, groovyScan, powershellScan, fortranScan, perlScan, pascalScan,
-  nixScan, vbnetScan, tclScan, fsharpScan, adaScan, verilogScan, objcScan,
+  nixScan, vbnetScan, tclScan, fsharpScan, adaScan, verilogScan, objcScan, gdscriptMask,
 } from './symbols.js'
 
 /**
@@ -2169,53 +2169,14 @@ function extractObjcImports(lines) {
 
 /**
  * 去除 GDScript 行注释（字符串感知，含三引号），保留字符串内容。
+ *
+ * 状态机与符号扫描共用 symbols.js 的 gdscriptMask：导入提取要保留字符串
+ * 原文（`preload("res://x.gd")` 的路径），符号扫描则把内容替换为空格。
  * @param {string[]} lines - 源码行。
  * @returns {string[]} 去注释后的行。
  */
 function stripGdscriptComments(lines) {
-  const out = []
-  /** @type {string|null} 当前字符串定界符。 */
-  let quote = null
-  for (const raw of lines) {
-    let line = ''
-    let i = 0
-    while (i < raw.length) {
-      if (quote) {
-        if (raw.startsWith(quote, i)) {
-          line += quote
-          i += quote.length
-          quote = null
-          continue
-        }
-        if (quote.length === 1 && raw[i] === '\\') {
-          line += raw.slice(i, i + 2)
-          i += 2
-          continue
-        }
-        line += raw[i]
-        i++
-        continue
-      }
-      if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) {
-        quote = raw.slice(i, i + 3)
-        line += quote
-        i += 3
-        continue
-      }
-      const ch = raw[i]
-      if (ch === '#') break
-      if (ch === '"' || ch === "'") {
-        quote = ch
-        line += ch
-        i++
-        continue
-      }
-      line += ch
-      i++
-    }
-    out.push(line)
-  }
-  return out
+  return gdscriptMask(lines, { blankStrings: false })
 }
 
 /**

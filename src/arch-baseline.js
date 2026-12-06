@@ -220,9 +220,11 @@ function pairCountsFrom(violations) {
  * @param {Array<{name:string, paths:string[], mayDependOn:string[]}>} [input.layers]
  *   - 已归一化的分层配置（repowiki-plan.json 的 layers）。
  * @param {Array<{path:string, text:string}>} [input.sources] - 已读取的源码
- *   （重复代码与复杂度的输入；调用方负责有界读取）。
- * @param {{duplicateMinLines?:number, complexityThreshold?:number}} [input.opts]
- *   - 与 status 一致的分析阈值。
+ *   （重复代码与复杂度的输入；调用方负责有界读取，并自行排除测试文件）。
+ * @param {{duplicateMinLines?:number, complexityThreshold?:number,
+ *   duplicateMaxFiles?:number, duplicateMaxLinesPerFile?:number}} [input.opts]
+ *   - 与 status 一致的分析阈值；后两项用于放宽门禁扫描范围（status 展示走
+ *   展示预算，门禁需覆盖大文件，见 verify-arch.mjs）。
  * @returns {ArchitectureSnapshot} 基线快照（含 schemaVersion，可直接序列化为 JSON）。
  */
 export function snapshotArchitecture(input = {}) {
@@ -241,7 +243,16 @@ export function snapshotArchitecture(input = {}) {
   const cycleResult = findImportCycles(edges, { limit: MAX_BASELINE_CYCLES })
   const unresolvedResult = findUnresolvedImports(files, edges, { limit: MAX_BASELINE_UNRESOLVED })
   const duplicates = sources.length >= 2
-    ? findDuplicates(sources, { windowLines })
+    ? findDuplicates(sources, {
+      windowLines,
+      // 门禁扫描范围可放宽；不传时沿用 duplicates.js 的展示预算
+      ...(Number.isInteger(input.opts?.duplicateMaxFiles)
+        ? { maxFiles: /** @type {number} */ (input.opts?.duplicateMaxFiles) }
+        : {}),
+      ...(Number.isInteger(input.opts?.duplicateMaxLinesPerFile)
+        ? { maxLinesPerFile: /** @type {number} */ (input.opts?.duplicateMaxLinesPerFile) }
+        : {}),
+    })
     : { total: 0 }
   const complexity = sources.length > 0
     ? computeComplexity(files, sources, { threshold })

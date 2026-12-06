@@ -10,10 +10,12 @@ test('budgetBreaches：预算内返回空', () => {
 })
 
 test('budgetBreaches：逐项超阈值即列出', () => {
-  const breaches = budgetBreaches({ coldMs: 150, warmMs: 30, rssMiB: 90 })
+  // 显式预算，避免用例随默认校准值变化而失效（默认值按机器校准滚动）
+  const budget = { coldMs: 120, warmMs: 60, rssMiB: 140 }
+  const breaches = budgetBreaches({ coldMs: 150, warmMs: 30, rssMiB: 90 }, budget)
   assert.equal(breaches.length, 1)
   assert.equal(breaches[0].name, 'cold')
-  const all = budgetBreaches({ coldMs: 200, warmMs: 80, rssMiB: 200 })
+  const all = budgetBreaches({ coldMs: 200, warmMs: 80, rssMiB: 200 }, budget)
   assert.equal(all.length, 3, '三项全超时全部列出')
   for (const breach of all) {
     assert.ok(breach.value > breach.budget, '只列超阈值的项')
@@ -49,7 +51,10 @@ test('main：小规模跑通且输出 PASS', async () => {
   console.log = (...args) => logs.push(args.join(' '))
   console.error = (...args) => errors.push(args.join(' '))
   try {
-    await main(30, 4)
+    // 注入宽松预算：本用例只验证 PASS 通路与输出格式。用默认预算时，
+    // 全量测试并发会把 30 个文件的索引拖过阈值，main 直接 process.exit(1)
+    // 杀掉整个测试文件（表现为文件级失败、无子用例明细）。
+    await main(30, 4, { coldMs: 600000, warmMs: 600000, rssMiB: 600000 })
   } finally {
     console.log = origLog
     console.error = origErr

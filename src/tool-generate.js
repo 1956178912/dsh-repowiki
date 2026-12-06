@@ -14,6 +14,7 @@ import {
   resolveAssetRoot, readIndex,
 } from './assets.js'
 import { wikiOutputSchema } from './card-schema.js'
+import { failedSlugItems } from './tool-schema.js'
 import { generatePrompt } from './prompts.js'
 import { renderWikiMarkdown } from './render.js'
 import {
@@ -870,7 +871,7 @@ export function repowikiGenerateTool(ctx) {
                 memoriesRead: { type: 'integer' },
                 cardsTruncated: { type: 'integer' },
                 memoriesTruncated: { type: 'integer' },
-                failed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { slug: { type: 'string' }, reason: { type: 'string' } }, required: ['slug', 'reason'] } },
+                failed: failedSlugItems(),
                 orphaned: { type: 'array', items: { type: 'string' } },
                 renamed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { from: { type: 'string' }, to: { type: 'string' } }, required: ['from', 'to'] } },
                 aborted: { type: 'boolean' },
@@ -891,7 +892,7 @@ export function repowikiGenerateTool(ctx) {
           memoriesRead: { type: 'integer' },
           cardsTruncated: { type: 'integer', description: 'Cards omitted from the synthesis prompt because of MAX_CARDS_IN_PROMPT.' },
           memoriesTruncated: { type: 'integer', description: 'Accepted memories omitted from the synthesis prompt.' },
-          failed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { slug: { type: 'string' }, reason: { type: 'string' } }, required: ['slug', 'reason'] } },
+          failed: failedSlugItems(),
           orphaned: { type: 'array', items: { type: 'string' }, description: 'Existing wiki page slugs not produced by this run; reported, never deleted.' },
           renamed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { from: { type: 'string' }, to: { type: 'string' } }, required: ['from', 'to'] } },
           aborted: { type: 'boolean' },

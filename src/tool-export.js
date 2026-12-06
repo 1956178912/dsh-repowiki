@@ -11,6 +11,7 @@ import {
   copyTree, dirHasContent, SNAPSHOT_MANIFEST, writeSnapshotManifest,
 } from './transfer.js'
 import { cwdOf, toAbsPath } from './util.js'
+import { failedPathItems } from './tool-schema.js'
 
 /** 工具描述。 */
 const DESCRIPTION = [
@@ -57,7 +58,7 @@ export function repowikiExportTool(ctx) {
           files: { type: 'integer' },
           dirs: { type: 'integer' },
           skipped: { type: 'integer' },
-          failed: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { path: { type: 'string' }, reason: { type: 'string' } }, required: ['path', 'reason'] }, description: 'Bounded list (first 20) of items that could not be copied.' },
+          failed: failedPathItems('Bounded list (first 20) of items that could not be copied.'),
           aborted: { type: 'boolean', description: 'True when the caller cancelled; the snapshot may be partial.' },
           snapshot: { type: 'string', description: `Path of the written snapshot manifest (${SNAPSHOT_MANIFEST}); empty when it could not be written.` },
           snapshotFiles: { type: 'integer', description: 'Number of files recorded in the snapshot manifest.' },

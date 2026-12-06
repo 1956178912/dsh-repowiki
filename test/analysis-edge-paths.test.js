@@ -188,7 +188,19 @@ test('scripts：bench / verify-bench 的直接执行入口（子进程）跑通'
   const bench = spawnSync(process.execPath, [path.join(scripts, 'bench.mjs')], { encoding: 'utf8' })
   assert.equal(bench.status, 0, 'bench.mjs 直接执行成功退出')
   assert.match(bench.stdout, /(?:cold|files)/, 'bench 输出对照表')
-  const verify = spawnSync(process.execPath, [path.join(scripts, 'verify-bench.mjs'), '200', '4'], { encoding: 'utf8' })
+  // 预算经环境变量放宽：本用例验证"直接执行入口 + PASS 输出"的通路，
+  // 不断言机器速度。绝对墙钟断言在并行测试套件里必然随负载抖动
+  // （单跑 200 文件 cold 64ms / warm 20ms，全量并发时会超 120/60ms）。
+  // 真实性能门禁由 npm run verify:bench 独立执行。
+  const verify = spawnSync(process.execPath, [path.join(scripts, 'verify-bench.mjs'), '200', '4'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      VERIFY_BENCH_COLD_MS: '600000',
+      VERIFY_BENCH_WARM_MS: '600000',
+      VERIFY_BENCH_RSS_MIB: '600000',
+    },
+  })
   assert.equal(verify.status, 0, 'verify-bench.mjs 直接执行成功退出')
   assert.match(verify.stdout, /Result: PASS/, 'verify-bench 输出 PASS')
 })
