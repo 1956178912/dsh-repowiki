@@ -3122,3 +3122,87 @@ test('端到端：类属性静态方法的跨文件调用归因（v85）', async
   ], 'ExecutorAgent._extract_x(...) 归因到 impl.fn')
   assert.equal(doc.stats.callsUnresolved, 0)
 })
+
+test('extractReceiverOrigins：重名嵌套函数的闭包搬运（兄弟绑定一致，v86）', () => {
+  // 各测试方法里各自定义同名嵌套函数 _patched_init，内部调用
+  // orig_init(...)——闭包搬运此前要求作用域名唯一，重名被整体跳过；
+  // 现在兄弟实例的生产者链一致才搬运
+  const code = [
+    'class TestCase:',
+    '    def test_a(self):',
+    '        orig = Target.__init__',
+    '        def _patched(self_inner, *args):',
+    '            return orig(self_inner, *args)',
+    '        return _patched',
+    '',
+    '    def test_b(self):',
+    '        orig = Target.__init__',
+    '        def _patched(self_inner, *args):',
+    '            return orig(self_inner, *args)',
+    '        return _patched',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['orig']), new Map([['_patched', new Set(['orig'])]]))
+  const closure = origins.filter(o => o.owner === '_patched')
+  assert.equal(closure.length, 2, '两个重名实例各搬运一条闭包来源')
+  assert.ok(closure.every(o => o.producer === 'Target.__init__' && o.ref === true))
+})
+
+test('extractReceiverOrigins：重名嵌套函数兄弟绑定不同时保守不搬（v86）', () => {
+  // 兄弟实例绑定的生产者链不同：合并记录会错误归因——保守跳过
+  const code = [
+    'class TestCase:',
+    '    def test_a(self):',
+    '        orig = Target.__init__',
+    '        def _patched(self_inner, *args):',
+    '            return orig(self_inner, *args)',
+    '',
+    '    def test_b(self):',
+    '        orig = Other.fn',
+    '        def _patched(self_inner, *args):',
+    '            return orig(self_inner, *args)',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['orig']), new Map([['_patched', new Set(['orig'])]]))
+  assert.equal(origins.filter(o => o.owner === '_patched').length, 0, '兄弟绑定不同不搬运')
+})
+
+test('buildCallEdges：重名闭包搬运的 bare 调用归因（v86）', () => {
+  // 真实归因链：_patched_init 内的 orig_init(...)（bare）按闭包搬运的
+  // 纯引用来源归因到 Target.__init__ 方法
+  const files = [
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'TestCase', kind: 'class', line: 1, endLine: 16 },
+        { name: 'test_a', kind: 'method', parent: 'TestCase', line: 2, endLine: 7 },
+        { name: 'test_b', kind: 'method', parent: 'TestCase', line: 9, endLine: 14 },
+        { name: '_patched', kind: 'method', parent: 'TestCase', line: 4, endLine: 6 },
+        { name: '_patched', kind: 'method', parent: 'TestCase', line: 11, endLine: 13 },
+        { name: 'go', kind: 'function', line: 18, endLine: 20 },
+      ],
+      receiverOrigins: [
+        { name: 'orig', producer: 'Target.__init__', line: 3, owner: 'test_a', ref: true },
+        { name: 'orig', producer: 'Target.__init__', line: 10, owner: 'test_b', ref: true },
+        { name: 'orig', producer: 'Target.__init__', line: 4, owner: '_patched', ref: true },
+        { name: 'orig', producer: 'Target.__init__', line: 11, owner: '_patched', ref: true },
+      ],
+      callSites: [
+        { name: 'orig', line: 5, owner: '_patched', ownerParent: 'TestCase', receiver: '' },
+        { name: 'orig', line: 12, owner: '_patched', ownerParent: 'TestCase', receiver: '' },
+      ],
+    },
+    {
+      path: 'target.py', lang: 'python',
+      symbols: [
+        { name: 'Target', kind: 'class', line: 1, endLine: 4 },
+        { name: '__init__', kind: 'method', parent: 'Target', line: 2, endLine: 3 },
+      ],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.equal(calls.length, 2, '两个重名闭包站点都归因')
+  assert.ok(calls.every(c => c.to === 'target.py' && c.toSymbol === '__init__'))
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})

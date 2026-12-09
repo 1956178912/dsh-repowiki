@@ -1177,22 +1177,6 @@ function emitScopeOrigins({ byScope, scopeParams, anyParam, bindingCount, origin
 }
 
 /**
- * 统计函数/方法作用域名的出现次数（同名作用域无法安全搬运）。
- * @param {object[]} scopes - 文件作用域列表。
- * @returns {Map<string, number>} 作用域名 → 次数。
- */
-function countFunctionScopes(scopes) {
-  /** @type {Map<string, number>} */
-  const scopeNameCount = new Map()
-  for (const scope of scopes) {
-    if (scope.kind === 'function' || scope.kind === 'method') {
-      scopeNameCount.set(scope.name, (scopeNameCount.get(scope.name) ?? 0) + 1)
-    }
-  }
-  return scopeNameCount
-}
-
-/**
  * 自内层函数沿词法父链查找名字的外层可见绑定：外层形参同名则停止
  * 上溯；外层自己绑定了该名字时，可判定才采用，否则不继续往上猜。
  * @param {string} name - 待搬运的名字。
@@ -1249,16 +1233,56 @@ function emitClosureForScope(scope, { scopes, byScope, scopeParams, wanted, rece
  * 闭包捕获：内层函数没有自己的绑定、也没有同名形参时，把外层函数里可见的
  * 绑定搬进内层作用域（`owner` 记为内层函数名），使
  * `start = threading.Event()` 之后内层线程函数里的 `start.wait()` 可判定。
- * 只搬运**本文件真正用作 receiver** 的名字，且要求内层作用域名在文件内唯一。
+ * 只搬运**本文件真正用作 receiver** 的名字。单名作用域直接搬运；重名作用域
+ * （多个同层函数同名，如各测试方法里各自的 `_patched_init` 嵌套函数）要求
+ * 各实例对同一名字的闭包来源完全一致才搬运——结果表按（作用域名，名字）建
+ * 键，实例共享键，任一实例捕获不同绑定都会错误归因到兄弟的绑定。
  * @param {object} opts - { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }。
  * @returns {void} 就地写入 origins。
  */
 function emitClosureOrigins({ scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }) {
-  const scopeNameCount = countFunctionScopes(scopes)
+  // 按作用域名分组（同名实例共享结果表键）
+  /** @type {Map<string, object[]>} */
+  const groups = new Map()
   for (const scope of scopes) {
     if (scope.kind !== 'function' && scope.kind !== 'method') continue
-    if ((scopeNameCount.get(scope.name) ?? 0) !== 1) continue
-    emitClosureForScope(scope, { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins })
+    const list = groups.get(scope.name) ?? []
+    list.push(scope)
+    groups.set(scope.name, list)
+  }
+  for (const instances of groups.values()) {
+    if (instances.length === 1) {
+      emitClosureForScope(instances[0], { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins })
+      continue
+    }
+    // 重名作用域：收集各实例用作 receiver/调用的名字并集，逐名字比较闭包来源
+    const used = new Set()
+    for (const scope of instances) {
+      const names = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
+      for (const name of names ?? wanted ?? []) used.add(name)
+    }
+    for (const name of used) {
+      // 任一实例自有形参或自有绑定即跳过（与单实例口径一致）
+      const blocked = instances.some(scope => {
+        const ownParams = scopeParams.get(scope.name)
+        return (ownParams && ownParams.has(name)) || byScope.has(`${scope.name}\u0000${name}`)
+      })
+      if (blocked) continue
+      // 各实例都必须解析出来源且生产者链完全一致——归属的方法名与
+      // 绑定行号本就因实例而异，归因目标由生产者链决定
+      const sources = instances.map(scope =>
+        closureSourceForName(name, scope, scopes, byScope, scopeParams))
+      const resolvable = sources.filter(source => source !== null)
+      if (resolvable.length !== sources.length) continue
+      const firstProducers = JSON.stringify(resolvable[0].producers)
+      const same = resolvable.every(source =>
+        JSON.stringify(source.producers) === firstProducers)
+      if (!same) continue
+      for (const scope of instances) {
+        const source = closureSourceForName(name, scope, scopes, byScope, scopeParams)
+        if (source) pushOriginEntry(origins, source, scope.name)
+      }
+    }
   }
 }
 

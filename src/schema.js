@@ -120,7 +120,11 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      _extract_x(...)`）按调用方对 receiver 的导入绑定定位声明文件，
  *      跨文件查类属性来源记录归因（多文件声明不给证据）；类属性绑定
  *      不受调用点范围限制（无调用点的文件同样登记）。索引字段不变、
- *      重建索引后生效。 */
+ *      重建索引后生效。解析器 v86 起重名函数作用域的闭包搬运放宽——
+ *      各实例对同一名字的闭包来源（生产者链）完全一致时才搬运（此前
+ *      要求作用域名唯一，多名实例如各测试方法里各自的 _patched_init
+ *      嵌套函数被整体跳过，monkey-patch 模式的 bare 调用保持未解析）。
+ *      索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -287,8 +291,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v85：类名 receiver 的跨文件类属性归因（`ExecutorAgent._extract_x(...)`
  *       按调用方导入绑定定位声明文件、跨文件查类属性来源记录）+
  *       类属性绑定不受调用点范围限制（无调用点的文件同样登记）。旧
- *       缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 85
+ *       缓存需重提取。
+ *  v86：重名函数作用域的闭包搬运放宽（各实例闭包来源一致才搬运——
+ *       monkey-patch 模式的 _patched_init 嵌套函数可搬运）。旧缓存
+ *       需重提取。 */
+export const INDEX_PARSER_VERSION = 86
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

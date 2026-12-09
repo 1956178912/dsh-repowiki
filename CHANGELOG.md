@@ -5,6 +5,32 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.412.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: closure capture for same-named nested functions
+  (parser v86)**: skillspector's monkey-patch pattern
+  `orig_init = LLMAnalyzerBase.__init__` + a nested `_patched_init`
+  defined *separately inside each test method* had its calls unresolved —
+  closure capture required the inner scope name to be unique in the file,
+  and `_patched_init` recurs in every test method, so the whole family
+  was skipped. The two closures are safe to merge when every instance
+  resolves the same producer chain for the captured name (the attribution
+  target is determined by the producer, not by the enclosing method or
+  binding line); instances with differing or unresolvable sources stay
+  skipped. Quantified (diag:calls, v85 → v86; calls/unresolved/ambiguous/
+  external): skillspector 5,195/137/229/8,265 → **5,217**/**113**/229/
+  8,267 — **+22 true edges** (22 monkey-patch sites → LLMAnalyzerBase.
+  __init__ in llm_analyzer_base.py, sampled and verified), the largest
+  skillspector delta in six parser rounds; AITester 30,643/394/3,511/
+  58,191 → **30,643**/**394**/3,511/58,191 (+2 edges from its own
+  same-name closures). Index fields unchanged; parser v86, rebuild
+  required for effect.
+- `test/callgraph.test.js` (+3, v86): same-name nested closures carry
+  when sibling bindings agree; differing sibling bindings stay skipped;
+  bare calls through the carried closure attribute.
+
 ## [0.411.0] - 2026-12-09
 
 ### Added
