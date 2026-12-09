@@ -110,7 +110,13 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      进再导出表（`edges[].namespace` 随 export-from 边落盘）——下游
  *      具名导入 ns 的绑定经 resolveReexportOrigins 解析到真实模块
  *      文件，`ns.fn()` 按 v79 模块分支归因到该文件的模块级同名定义；
- *      多来源命名空间再导出判歧义。索引字段不变、重建索引后生效。 */
+ *      多来源命名空间再导出判歧义。索引字段不变、重建索引后生效。
+ *      解析器 v84 起模块级类属性绑定（`ExecutorAgent._x = fn`、
+ *      `X.attr = staticmethod(fn)` 包装解包）登记来源记录（owner 为被
+ *      赋值的类名），self.attr(...) 的类层来源查询据此归因；self/this/
+ *      cls 属性赋值支持可选类型注解（`self.x: T = …`）；函数内的
+ *      `obj.attr = …`（局部对象变更）不登记。索引字段不变、重建索引
+ *      后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -269,8 +275,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       （deps.js 记录 namespace、reexports.js 建 namespaces 表、
  *       resolveReexportOrigins 解析到真实模块文件）——下游具名导入 ns
  *       的绑定延伸到真实模块，ns.fn() 归因到该文件的模块级同名定义；
- *       多来源判歧义。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 83
+ *       多来源判歧义。旧缓存需重提取。
+ *  v84：模块级类属性绑定登记来源（`ExecutorAgent._x = fn`——owner 为
+ *       被赋值的类名，self.attr(...) 的类层来源查询命中；staticmethod/
+ *       classmethod 包装解包取参数本体）、self/this/cls 属性赋值支持
+ *       可选类型注解。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 84
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

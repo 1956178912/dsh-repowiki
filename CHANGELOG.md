@@ -5,6 +5,47 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.410.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: module-level class-attribute bindings attribute
+  `self.attr(...)` calls (parser v84)**: AITester's executor pattern
+  `ExecutorAgent._execute_docker = execute_docker` (module-bottom
+  runtime class-attribute assignment) followed by `self._execute_docker(...)`
+  had no evidence — `self.` attribute assignments only recorded origins
+  inside methods (owner = the enclosing class), so a module-bottom
+  `Class.attr = fn` binding never entered `receiverOrigins`, and the call
+  fell back to name matching (unresolved, since `_execute_docker` has no
+  definition of its own). The binding now records an origin with owner =
+  the assigned class, `lookupOrigin`'s class-layer query hits it from any
+  method of that class, and the v80 self-reference branch attributes
+  `self.attr(...)` through the v78 reference rules. `X.attr =
+  staticmethod(fn)` / `classmethod(fn)` wrappers unwrap to the argument
+  (the real reference); targets not visible in the binding's file stay
+  unresolved (conservative, same as bare-identifier references).
+  `self.x: T = …` annotated attribute assignments also record origins
+  now (the colon previously broke the regex). Quantified (diag:calls,
+  v83 → v84; calls/unresolved/ambiguous/external): AITester
+  30,611/428/3,511/58,189 → **30,613**/**426**/3,511/58,189 — **+2
+  true edges** (`_execute_docker`/`_execute_sandboxed` → executor_modes),
+  the first non-zero corpus delta in four parser rounds; skillspector
+  unchanged. Index fields unchanged; parser v84, rebuild required for
+  effect.
+- `test/callgraph.test.js` (+5, v84): module-level class-attribute
+  origins (owner = class, `ref` for plain references, staticmethod
+  unwrap); `self.attr(...)` attributes cross-file; invisible wrapper
+  targets stay unresolved; annotated `self.x: T = …` records origins;
+  end-to-end through `buildIndex` (executor.py shape).
+- **Architecture debt paydown**: `parseBindings` (v84's class-attribute
+  branch) had pushed the function to cyclomatic complexity 17 — the
+  architecture gate's baseline ratchet flags any new high-complexity
+  function. The Python and JS family bindings are now extracted into
+  `pythonBindings` / `jsBindings` helpers (the class-attribute binding
+  into a shared `classAttrBinding`), bringing max complexity back to 14
+  with zero high-complexity functions; behavior is unchanged (the v84
+  test suite pins it).
+
 ## [0.409.0] - 2026-12-09
 
 ### Added

@@ -3,6 +3,29 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.410.0] - 2026-12-09
+
+- **调用图召回：模块级类属性绑定归因 self.attr(...) 调用（解析器
+  v84）**：AITester executor 模式 `ExecutorAgent._execute_docker =
+  execute_docker`（模块底部运行期类属性赋值）后的
+  `self._execute_docker(...)` 此前无证据——self. 属性赋值只在方法内
+  记录来源（owner 为所属类），模块底部的 `Class.attr = fn` 绑定不进
+  receiverOrigins，调用回落按变量名匹配（未解析——_execute_docker
+  本身无定义）。现在绑定以 owner = 被赋值的类登记来源，lookupOrigin
+  的类层查询从该类的任意方法命中，v80 self 分支按 v78 引用规则归因。
+  `X.attr = staticmethod(fn)` 包装解包取参数（真实引用）；包装目标在
+  绑定文件内不可见时保守不猜（与裸标识符引用同口径）。`self.x: T = …`
+  注解形态也登记来源（此前冒号隔断正则）。量化（v83→v84，调用/未解析/
+  歧义/外部）：AITester 30,611/428/3,511/58,189→**30,613**/**426**/
+  3,511/58,189——**+2 真边**（_execute_docker/_execute_sandboxed →
+  executor_modes），四轮解析器迭代以来的首个非零语料增量；
+  skillspector 不变。索引字段不变，重建索引后生效。
+- **架构债务偿还**：`parseBindings`（v84 的类属性分支）把函数推到
+  圈复杂度 17——架构门禁的基线棘轮对任何新高复杂度函数报警。Python
+  与 JS 家族绑定抽为 `pythonBindings` / `jsBindings` helper（类属性
+  绑定抽为共享的 `classAttrBinding`），复杂度回到 14、高复杂度函数
+  归零；行为不变（v84 测试套件钉住）。
+
 ## [0.409.0] - 2026-12-09
 
 - **调用图召回：`export * as ns` 再导出解析到真实模块（解析器 v83）**：

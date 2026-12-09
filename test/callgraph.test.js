@@ -2881,3 +2881,128 @@ test('端到端：export * as ns 再导出的命名空间调用归因（v83）',
   ], 'ns.fn() 经命名空间再导出归因到 impl.fn')
   assert.equal(doc.stats.callsUnresolved, 0)
 })
+
+test('extractReceiverOrigins：模块级类属性绑定记来源（v84）', () => {
+  // `ExecutorAgent._execute_docker = execute_docker`（模块底部类属性
+  // 运行期绑定）：owner 记为被赋值的类名，self._execute_docker(...) 的
+  // 类层来源查询命中；staticmethod 包装解包取参数本体
+  const code = [
+    'class ExecutorAgent:',
+    '    def run(self):',
+    '        return self._execute_docker("x")',
+    '',
+    'def execute_docker(code):',
+    '    return code',
+    '',
+    'ExecutorAgent._execute_docker = execute_docker',
+    'ExecutorAgent._wrapped = staticmethod(execute_docker)',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['_execute_docker', '_wrapped']))
+  const byName = new Map(origins.map(o => [o.name, o]))
+  assert.equal(byName.get('_execute_docker')?.owner, 'ExecutorAgent', '类属性绑定归属被赋值的类')
+  assert.equal(byName.get('_execute_docker')?.producer, 'execute_docker')
+  assert.equal(byName.get('_execute_docker')?.ref, true, '纯引用带 ref')
+  assert.equal(byName.get('_wrapped')?.producer, 'execute_docker', 'staticmethod 包装解包取参数本体')
+  assert.equal(byName.get('_wrapped')?.ref, true)
+})
+
+test('buildCallEdges：类属性绑定的 self.attr(...) 归因到跨文件函数（v84）', () => {
+  // `ExecutorAgent._execute_docker = execute_docker`（execute_docker 经
+  // 导入绑定唯一解析到 impl.py）后的 self._execute_docker(...) 归因到
+  // impl.py 的模块级函数
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'execute_docker', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'agent.py', lang: 'python',
+      symbols: [
+        { name: 'ExecutorAgent', kind: 'class', line: 1, endLine: 8 },
+        { name: 'run', kind: 'method', parent: 'ExecutorAgent', line: 5, endLine: 7 },
+      ],
+      receiverOrigins: [
+        { name: '_execute_docker', producer: 'execute_docker', line: 10, owner: 'ExecutorAgent', ref: true },
+      ],
+      callSites: [
+        { name: '_execute_docker', line: 6, owner: 'run', ownerParent: 'ExecutorAgent', receiver: 'self' },
+      ],
+    },
+  ]
+  const edges = [{ from: 'agent.py', to: 'impl.py', kind: 'mod', symbols: ['execute_docker'] }]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'agent.py', fromSymbol: 'run', line: 6, to: 'impl.py', toSymbol: 'execute_docker' },
+  ], 'self._execute_docker(...) 归因到 impl.execute_docker')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：staticmethod 包装的目标在文件内不可见时保守不猜（v84）', () => {
+  // `X.attr = staticmethod(fn)` 解包后 fn 无本文件定义/导入绑定——
+  // 不跨文件猜（与裸标识符引用同口径）
+  const files = [
+    {
+      path: 'agent.py', lang: 'python',
+      symbols: [
+        { name: 'W', kind: 'class', line: 1, endLine: 8 },
+        { name: 'run', kind: 'method', parent: 'W', line: 5, endLine: 7 },
+      ],
+      receiverOrigins: [
+        { name: '_wrapped', producer: 'fn', line: 10, owner: 'W', ref: true },
+      ],
+      callSites: [
+        { name: '_wrapped', line: 6, owner: 'run', ownerParent: 'W', receiver: 'self' },
+      ],
+    },
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '不可见的包装目标不建边')
+  assert.equal(unresolved, 1)
+})
+
+test('extractReceiverOrigins：带类型注解的 self 属性赋值记来源（v84）', () => {
+  // `self._clock: Callable = clock or time.perf_counter`：注解形态此前
+  // 不匹配属性赋值正则（冒号隔断），rhs 含条件时保守不记——注解本身
+  // 不阻断纯引用登记
+  const code = [
+    'class StageTimer:',
+    '    def __init__(self, clock):',
+    '        self._clock: Callable = clock',
+    '',
+    '    def start(self):',
+    '        return self._clock()',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['_clock']))
+  const origin = origins.find(o => o.name === '_clock')
+  assert.equal(origin?.owner, 'StageTimer', '注解属性赋值归属所属类')
+  assert.equal(origin?.producer, 'clock')
+  assert.equal(origin?.ref, true, '纯引用带 ref')
+})
+
+test('端到端：类属性运行期绑定的 self.attr(...) 归因（v84）', async () => {
+  // 真实管线（executor.py 形态）：agent.py 底部
+  // `ExecutorAgent._execute_docker = execute_docker`，execute_docker 经
+  // `from modes import execute_docker` 绑定唯一解析到 impl.py——
+  // self._execute_docker(...) 归因到 impl.execute_docker
+  const dir = makeProject({
+    'impl.py': 'def execute_docker(code):\n    return code\n',
+    'modes.py': 'from impl import execute_docker\n',
+    'agent.py': [
+      'from modes import execute_docker',
+      '',
+      'class ExecutorAgent:',
+      '    def run(self, code):',
+      '        return self._execute_docker(code)',
+      '',
+      'ExecutorAgent._execute_docker = execute_docker',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.filter(c => c.from === 'agent.py'), [
+    { from: 'agent.py', fromSymbol: 'run', line: 5, to: 'impl.py', toSymbol: 'execute_docker' },
+  ], 'self._execute_docker(...) 归因到 impl.execute_docker')
+  assert.equal(doc.stats.callsUnresolved, 0)
+})

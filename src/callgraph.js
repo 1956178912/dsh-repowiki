@@ -870,39 +870,49 @@ function jsObjectDestructuring(line) {
   return out
 }
 
+/** 自引用根名（self/this/cls/super）：类属性绑定不登记为类属性定义。 */
+const SELF_ROOTS = new Set(['self', 'this', 'cls', 'super'])
+
 /**
- * 解析一行里可能出现的绑定：赋值、`for x in …`、`with … as x`，以及
- * `self.x`/`this.x` 属性赋值。只取简单名目标与单一右侧表达式；元组解包、
- * 链式/增强赋值与属性链右侧不取，保证来源证据来自显式绑定。
+ * Python 家族绑定：self/cls 属性赋值（可选类型注解）、普通赋值、
+ * 海象赋值、for x in …、with … as x。
  * @param {string} line - 遮蔽后的单行源码。
- * @param {string} lang - 语言 id。
- * @returns {Array<{name:string, rhs:string, attr?:boolean}>} 绑定候选。
+ * @param {Array<object>} out - 绑定候选（就地追加）。
+ * @returns {void}
  */
-function parseBindings(line, lang) {
-  const out = []
-  if (typeof line !== 'string' || line === '') return out
-  if (lang === 'python') {
-    // self.x = … / cls.x = …：receiver 会在方法里以 x 出现，归属到所属类
-    const attr = /^\s*(?:self|cls)\.([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$/.exec(line)
-    if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
-    const assign = /^\s*([A-Za-z_]\w*)(?:\s*:\s*[^=]+?)?\s*=(?!=)\s*(.+)$/.exec(line)
-    if (assign) out.push({ name: assign[1], rhs: assign[2].trim() })
-    // 海象赋值 `(m := re.search(...))`：绑定作用域与所在函数相同
-    const walrus = /\(\s*([A-Za-z_]\w*)\s*:=\s*(.+?)\s*\)/.exec(line)
-    if (walrus) out.push({ name: walrus[1], rhs: walrus[2].trim() })
-    // for x in expr:（元组目标不取）
-    const forIn = /^\s*(?:async\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:\s*$/.exec(line)
-    if (forIn) out.push({ name: forIn[1], rhs: forIn[2].trim() })
-    // with expr as x[, expr as y]:（按顶层逗号拆分，支持括号内逗号）
-    const withHead = /^\s*(?:async\s+)?with\s+(.+?)\s*:\s*$/.exec(line)
-    if (withHead) {
-      for (const part of splitTopLevel(withHead[1], ',')) {
-        const pair = /^(.+?)\s+as\s+([A-Za-z_]\w*)$/.exec(part.trim())
-        if (pair) out.push({ name: pair[2], rhs: pair[1].trim() })
-      }
+function pythonBindings(line, out) {
+  // self.x = … / cls.x = …（可选类型注解 `self.x: T = …`）：receiver
+  // 会在方法里以 x 出现，归属到所属类
+  const attr = /^\s*(?:self|cls)\.([A-Za-z_]\w*)(?:\s*:\s*[^=]+?)?\s*=(?!=)\s*(.+)$/.exec(line)
+  if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
+  const assign = /^\s*([A-Za-z_]\w*)(?:\s*:\s*[^=]+?)?\s*=(?!=)\s*(.+)$/.exec(line)
+  if (assign) out.push({ name: assign[1], rhs: assign[2].trim() })
+  // 海象赋值 `(m := re.search(...))`：绑定作用域与所在函数相同
+  const walrus = /\(\s*([A-Za-z_]\w*)\s*:=\s*(.+?)\s*\)/.exec(line)
+  if (walrus) out.push({ name: walrus[1], rhs: walrus[2].trim() })
+  // for x in expr:（元组目标不取）
+  const forIn = /^\s*(?:async\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:\s*$/.exec(line)
+  if (forIn) out.push({ name: forIn[1], rhs: forIn[2].trim() })
+  // with expr as x[, expr as y]:（按顶层逗号拆分，支持括号内逗号）
+  const withHead = /^\s*(?:async\s+)?with\s+(.+?)\s*:\s*$/.exec(line)
+  if (withHead) {
+    for (const part of splitTopLevel(withHead[1], ',')) {
+      const pair = /^(.+?)\s+as\s+([A-Za-z_]\w*)$/.exec(part.trim())
+      if (pair) out.push({ name: pair[2], rhs: pair[1].trim() })
     }
-    return out
   }
+}
+
+/**
+ * JS 家族绑定：this 属性赋值、const/let/var 声明、对象解构、
+ * for…of/in，以及模块级类属性绑定（`X.attr = fn`——owner 记为被
+ * 赋值的类名，供 self.attr(...) 的类层来源查询命中；staticmethod/
+ * classmethod 包装解包取参数本体）。
+ * @param {string} line - 遮蔽后的单行源码。
+ * @param {Array<object>} out - 绑定候选（就地追加）。
+ * @returns {void}
+ */
+function jsBindings(line, out) {
   const attr = /^\s*this\.([A-Za-z_$][\w$]*)\s*=(?!=)\s*(.+)$/.exec(line)
   if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
   const decl = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(.+)$/.exec(line)
@@ -912,6 +922,43 @@ function parseBindings(line, lang) {
   out.push(...jsObjectDestructuring(line))
   const forOf = /^\s*for\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+(?:of|in)\s+(.+?)\s*\)\s*\{?\s*$/.exec(line)
   if (forOf) out.push({ name: forOf[1], rhs: forOf[2].trim() })
+}
+
+/**
+ * 模块级类属性绑定（`ExecutorAgent._execute_docker = execute_docker`、
+ * JS `Svc.handler = mod.fn`）：owner 记为被赋值的类名，供 self.attr(...)
+ * 的类层来源查询命中（v84）；仅简单名接收者，self/this/cls/super 根
+ * 由语言分支处理，函数内的 `obj.attr = …`（局部对象变更）不登记；
+ * staticmethod/classmethod/property 包装解包取参数本体。
+ * @param {string} line - 遮蔽后的单行源码。
+ * @param {Array<object>} out - 绑定候选（就地追加）。
+ * @returns {void}
+ */
+function classAttrBinding(line, out) {
+  const classAttr = /^\s*([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$/.exec(line)
+  if (!classAttr || SELF_ROOTS.has(classAttr[1])) return
+  // `X.attr = staticmethod(fn)` / `classmethod(fn)`：包装调用的参数
+  // 才是真实引用（fn 本体），包装器本身不是符号——解包取参数
+  let rhs = classAttr[3].trim()
+  const wrapper = /^(?:staticmethod|classmethod|property)\s*\(\s*(.+?)\s*\)$/.exec(rhs)
+  if (wrapper) rhs = wrapper[1]
+  out.push({ name: classAttr[2], rhs, attr: true, root: classAttr[1] })
+}
+
+/**
+ * 解析一行里可能出现的绑定：赋值、`for x in …`、`with … as x`，以及
+ * `self.x`/`this.x`/`X.x` 属性赋值。只取简单名目标与单一右侧表达式；
+ * 元组解包、链式/增强赋值与属性链右侧不取，保证来源证据来自显式绑定。
+ * @param {string} line - 遮蔽后的单行源码。
+ * @param {string} lang - 语言 id。
+ * @returns {Array<{name:string, rhs:string, attr?:boolean, root?:string}>} 绑定候选。
+ */
+function parseBindings(line, lang) {
+  const out = []
+  if (typeof line !== 'string' || line === '') return out
+  if (lang === 'python') pythonBindings(line, out)
+  else jsBindings(line, out)
+  classAttrBinding(line, out)
   return out
 }
 
@@ -1036,10 +1083,20 @@ function collectScopeBindings(lines, scopes, lang, wanted) {
       let owner = scope ? scope.name : ''
       let kind = scope ? scope.kind : 'module'
       if (binding.attr) {
-        // self.x = … / cls.x = …：归属到所属类；不在方法内（无 parent）时无法定位类
-        if (!scope || scope.kind !== 'method' || typeof scope.parent !== 'string' || !scope.parent) continue
-        owner = scope.parent
-        kind = 'class'
+        if (binding.root) {
+          // 模块级类属性绑定（`ExecutorAgent._x = fn`）：只在模块顶层
+          // 登记（函数内的 obj.attr = … 是局部对象变更，不是类属性定义）；
+          // owner 记为被赋值的类名，self.attr(...) 的类层来源查询命中
+          if (kind !== 'module') continue
+          owner = binding.root
+          kind = 'class'
+        } else {
+          // self.x = … / cls.x = … / this.x = …：归属到所属类；不在方法内
+          // （无 parent）时无法定位类
+          if (!scope || scope.kind !== 'method' || typeof scope.parent !== 'string' || !scope.parent) continue
+          owner = scope.parent
+          kind = 'class'
+        }
       }
       bindingCount.set(binding.name, (bindingCount.get(binding.name) ?? 0) + 1)
       const key = `${owner}\u0000${binding.name}`
