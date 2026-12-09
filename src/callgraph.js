@@ -2636,6 +2636,42 @@ function externalByCrossFileBinding(name, ctx) {
 }
 
 /**
+ * 从 receiver 的来源绑定推断 receiverType（`x = ClassName(...)` 构造结果
+ * receiver 的类型即该类）：来源 producer 是仓库类名时返回类名，否则空串。
+ * 供 narrowByParent 的 receiverType 路径收窄同名方法候选。
+ * @param {{receiver?:string}} site - 调用点。
+ * @param {{path:string, lang?:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（receiverOrigins/classPaths）。
+ * @returns {string} 推断的类型名（空串=无证据）。
+ */
+function inferredReceiverType(site, file, ctx) {
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  if (!receiver || !ctx.classPaths) return ''
+  const fileOrigins = ctx.receiverOrigins?.get(file.path)
+  if (!fileOrigins) return ''
+  const origin = receiverOriginFor(fileOrigins, site)
+  if (!origin) return ''
+  const parsed = parseProducerChain(origin.producer)
+  if (!parsed || parsed.ctor) return ''
+  // producer 是仓库类名（`x = ClassName(...)` / `x = new ClassName(...)`）
+  if (ctx.classPaths.has(parsed.chain)) return parsed.chain
+  return ''
+}
+
+/**
+ * 准备收窄用的调用点副本：推断 receiverType（`x = ClassName(...)` 构造
+ * 结果 receiver 的类型即该类），有推断时返回带 receiverType 的浅拷贝。
+ * @param {{receiver?:string, receiverType?:string}} site - 原始调用点。
+ * @param {{path:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（receiverOrigins/classPaths）。
+ * @returns {object} 收窄用调用点（可能带推断的 receiverType）。
+ */
+function siteForNarrowing(site, file, ctx) {
+  const inferred = inferredReceiverType(site, file, ctx)
+  return inferred ? { ...site, receiverType: inferred } : site
+}
+
+/**
  * receiver 形态的两种外部证明合并判定（从 resolveCallSite 裁剪）：
  * ① 赋值来源是索引外生产者（`_TOKEN_RE = re.compile(...)`、
  * `loader = SourceFileLoader(...)`），其方法调用不可能指向本仓库；
@@ -2713,12 +2749,14 @@ function resolveCallSite(site, file, ctx) {
   widenCandidatesByBinding(candidates, binding, site, ctx.definitions)
   // bare 调用的纯引用来源归因（`orig = Class.method` 后的 orig(...)）
   applyReferenceOriginCandidates(candidates, site, file, ctx)
+  // 构造结果 receiver 的类型推断（`x = ClassName(...)` 后的 x.method(...)）：
+  // 来源 producer 是仓库类名时收窄候选到该类的同名方法
   const local = candidates.filter(candidate => candidate.path === file.path)
   // 本地定义优先；但 super.method() 必须跳过本类的同名定义，
   // 从父类链解析，因此该情形直接用全局候选交给 narrowByParent
   const isSuper = site.receiver === 'super'
   let pool = (!isSuper && local.length > 0) ? local : candidates
-  pool = narrowCandidatePool(pool, site, ctx)
+  pool = narrowCandidatePool(pool, siteForNarrowing(site, file, ctx), ctx)
   let target = pool.length === 1 ? pool[0] : null
   if (!target) {
     const ctor = resolveCtorTarget(candidates, receiverScope, site, binding, ctx.classPaths, file)

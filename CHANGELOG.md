@@ -5,6 +5,36 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.414.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: receiver type inference for constructed receivers
+  (parser v88)**: `analyzer = GapFillAnalyzer(...)` followed by
+  `analyzer.parse_response(...)` had no type evidence — the origin
+  record's producer is the constructor call `GapFillAnalyzer`, and
+  `narrowByParent` only consumed an *annotated* `receiverType`, so
+  receiver calls on constructed objects fell into the pool of all
+  same-named methods (ambiguous; AITester's oracle_quality_replay
+  alone had 460). Now the origin's producer chain that names a
+  repository class infers `receiverType` for the receiver — candidates
+  narrow to that class's same-named methods (the inheritance chain's
+  nearest concrete class wins, matching the v57 annotated-type
+  semantics). Producers that are not repository class names
+  (`re.compile`, call results) infer nothing. Quantified (diag:calls,
+  v87 → v88; calls/unresolved/ambiguous/external): AITester
+  30,645/392/3,511/58,191 → **30,867**/**392**/**3,289**/58,191 —
+  **+222 true edges, −222 ambiguous** (constructed receivers:
+  `manager.get_status()`, `analyzer.parse_response()`, …); skillspector
+  5,217/113/229/8,267 → **5,286**/**113**/**160**/8,267 — **+69 true
+  edges, −69 ambiguous**. Largest single recall gain of the iteration
+  campaign. Index fields unchanged; parser v88, rebuild required for
+  effect.
+- `test/callgraph.test.js` (+4, v88): constructed-receiver inference
+  attributes to the class method; non-class producers infer nothing;
+  narrowing picks the nearest concrete class on the inheritance chain;
+  end-to-end through `buildIndex`.
+
 ## [0.413.0] - 2026-12-09
 
 ### Added

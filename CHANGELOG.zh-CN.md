@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.414.0] - 2026-12-09
+
+- **调用图召回：构造结果 receiver 的类型推断（解析器 v88）**：
+  `analyzer = GapFillAnalyzer(...)` 后的 `analyzer.parse_response(...)`
+  此前无类型证据——来源记录的 producer 是构造调用 GapFillAnalyzer，
+  而 narrowByParent 只消费**标注**的 receiverType，构造对象上的
+  receiver 调用落入全仓库同名方法的歧义池（AITester 的
+  oracle_quality_replay 单一文件即 460 处）。现在来源 producer 链
+  命中的仓库类名推断 receiverType——候选收窄到该类的同名方法
+  （继承链上最近的具体类胜出，与 v57 标注类型语义一致）。producer
+  非仓库类名（`re.compile`、调用结果）不推断。量化（v87→v88，
+  调用/未解析/歧义/外部）：AITester 30,645/392/3,511/58,191→
+  **30,867**/**392**/**3,289**/58,191——**+222 真边、−222 歧义**
+  （构造 receiver：`manager.get_status()`、`analyzer.parse_response()`
+  等）；skillspector 5,217/113/229/8,267→**5,286**/**113**/**160**/
+  8,267——**+69 真边、−69 歧义**。迭代 campaign 以来单次最大召回增益。
+  索引字段不变，重建索引后生效。
+
 ## [0.413.0] - 2026-12-09
 
 - **调用图召回：纯引用三段链归因（`mod.Class.method`，解析器 v87）**：

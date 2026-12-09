@@ -128,7 +128,11 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      （`mod.Class.method`——链根经唯一导入绑定解析到仓库文件、中段是
  *      该文件声明的类）归因到该类在绑定文件中的同名方法（此前两段链
  *      封顶，更长链无逐段证据不归因）；绑定多来源、类不在绑定文件或无
- *      同名方法时保持未解析。索引字段不变、重建索引后生效。 */
+ *      同名方法时保持未解析。索引字段不变、重建索引后生效。解析器
+ *      v88 起构造结果 receiver 的类型推断（`x = ClassName(...)` 后的
+ *      x.method(...)）：来源 producer 是仓库类名时 receiver 的类型即
+ *      该类，收窄候选到该类的同名方法（producer 非仓库类名不推断）。
+ *      索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -301,8 +305,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       需重提取。
  *  v87：纯引用三段链（`mod.Class.method`——链根经唯一导入绑定解析到
  *       仓库文件、中段是该文件声明的类）归因到该类在绑定文件中的同名
- *       方法。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 87
+ *       方法。旧缓存需重提取。
+ *  v88：构造结果 receiver 的类型推断（`x = ClassName(...)` 后的
+ *       x.method(...)——来源 producer 是仓库类名时收窄到该类的同名
+ *       方法）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 88
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

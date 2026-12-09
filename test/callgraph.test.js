@@ -3296,3 +3296,106 @@ test('端到端：exec_mod.ExecutorAgent.execute 的三段链归因（v87）', a
   ], 'original_execute(...) 归因到 executor.py 的 ExecutorAgent.execute')
   assert.equal(doc.stats.callsUnresolved, 0)
 })
+
+test('buildCallEdges：构造结果 receiver 的类型推断归因（v88）', () => {
+  // `analyzer = GapFillAnalyzer(...)`（producer 是仓库类名）后的
+  // analyzer.parse_response(...)：收窄到 GapFillAnalyzer 的同名方法
+  const files = [
+    {
+      path: 'analyzer.py', lang: 'python',
+      symbols: [
+        { name: 'GapFillAnalyzer', kind: 'class', line: 1, endLine: 4 },
+        { name: 'parse_response', kind: 'method', parent: 'GapFillAnalyzer', line: 2, endLine: 3 },
+        { name: 'parse_response', kind: 'function', line: 10, endLine: 11 }, // 同名巧合
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      receiverOrigins: [
+        { name: 'analyzer', producer: 'GapFillAnalyzer', line: 2, owner: 'test_x' },
+      ],
+      callSites: [{ name: 'parse_response', line: 3, owner: 'test_x', receiver: 'analyzer' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 3, to: 'analyzer.py', toSymbol: 'parse_response' },
+  ], 'analyzer.parse_response(...) 归因到 GapFillAnalyzer 的方法')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：producer 非仓库类名时不推断（v88 回归保险）', () => {
+  // `x = re.compile(...)`（外部 producer）的 x.group(...)：producer 不是
+  // 仓库类名——不推断 receiverType，保持原口径（外部判定或歧义）
+  const files = [
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      receiverOrigins: [
+        { name: 'pattern', producer: 're.compile', line: 2, owner: 'test_x' },
+      ],
+      callSites: [{ name: 'group', line: 3, owner: 'test_x', receiver: 'pattern' }],
+    },
+  ]
+  const { calls, external } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '外部 producer 不推断类型')
+  assert.equal(external, 1, 're.compile 的 group 计外部')
+})
+
+test('buildCallEdges：推断 receiverType 收窄到最具体类（v88）', () => {
+  // `analyzer = Sub(...)`（producer 是 Sub）后的 analyzer.parse_response(...)：
+  // receiverType=Sub 收窄到 Sub 的同名方法（继承链上最近的具体类）
+  const files = [
+    {
+      path: 'analyzer.py', lang: 'python',
+      symbols: [
+        { name: 'Base', kind: 'class', line: 1, endLine: 2 },
+        { name: 'parse_response', kind: 'method', parent: 'Base', line: 2, endLine: 3 },
+        { name: 'Sub', kind: 'class', line: 5, endLine: 8 },
+        { name: 'parse_response', kind: 'method', parent: 'Sub', line: 6, endLine: 7 },
+      ],
+      classInheritance: [{ name: 'Sub', base: 'Base' }],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      receiverOrigins: [
+        { name: 'analyzer', producer: 'Sub', line: 2, owner: 'test_x' },
+      ],
+      callSites: [{ name: 'parse_response', line: 3, owner: 'test_x', receiver: 'analyzer' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 3, to: 'analyzer.py', toSymbol: 'parse_response' },
+  ], '收窄到 Sub 的同名方法（继承链最近的具体类）')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('端到端：构造结果 receiver 的类型推断归因（v88）', async () => {
+  // 真实管线（test_gap_fill.py 形态）：
+  // `analyzer = GapFillAnalyzer(language="zh")` 后的
+  // `analyzer.parse_response(...)` 归因到 analyzer.py 的同名方法
+  const dir = makeProject({
+    'analyzer.py': [
+      'class GapFillAnalyzer:',
+      '    def parse_response(self, text):',
+      '        return text',
+    ].join('\n'),
+    'tests/t.py': [
+      'from analyzer import GapFillAnalyzer',
+      '',
+      'def test_x():',
+      '    analyzer = GapFillAnalyzer(language="zh")',
+      '    return analyzer.parse_response("x")',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.filter(c => c.toSymbol === 'parse_response'), [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 5, to: 'analyzer.py', toSymbol: 'parse_response' },
+  ], 'analyzer.parse_response(...) 归因到 GapFillAnalyzer 的方法')
+  assert.equal(doc.stats.callsAmbiguous, 0)
+})
