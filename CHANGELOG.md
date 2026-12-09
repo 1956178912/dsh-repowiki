@@ -5,6 +5,42 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.411.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: class-name receivers attribute through cross-file
+  class-attribute bindings (parser v85)**: `ExecutorAgent._extract_x(...)`
+  (tests calling a class's staticmethod-bound attribute from another file)
+  had no evidence — v84 recorded the class-attribute origin
+  (`ExecutorAgent._extract_x = staticmethod(fn)`) in the *declaring*
+  file's origin table, but the reference attribution only looked up the
+  *calling* file's table, so the call stayed unresolved. The receiver
+  being a repository class name now locates the declaring file via the
+  caller's import binding (multi-file class declarations give no
+  evidence) and looks up the class-attribute record there, attributing
+  through the v78 reference rules with the declaring file's bindings.
+  Also, class-attribute bindings are definitional (the referenced `fn`
+  is visible module-wide) — they now record even in files with no call
+  sites, which the call-site-scoped origin extraction previously skipped
+  entirely. Quantified (diag:calls, v84 → v85; calls/unresolved/ambiguous/
+  external): AITester 30,613/426/3,511/58,189 → **30,643**/**396**/
+  3,511/58,189 — **+30 true edges** (tests → executor_imports/
+  executor_output/executor_runtime staticmethod targets, executor_modes
+  internals), the largest corpus delta in five parser rounds; skillspector
+  unchanged. Index fields unchanged; parser v85, rebuild required for
+  effect.
+- `test/callgraph.test.js` (+4, v85): class-name receiver attributes
+  cross-file; multi-file class declarations stay unresolved (regression
+  guard); constructor calls unaffected; end-to-end through `buildIndex`.
+- **Architecture debt paydown (×2)**: v85's class-name branch pushed
+  `applyReferenceOriginCandidates` to complexity 15 and the wanted-scope
+  exemption pushed `collectScopeBindings` to 15 — the architecture gate's
+  baseline ratchet flags any new high-complexity function. Both branches
+  are now extracted (`classReceiverReferenceOrigin`, `wantedAllows`),
+  bringing max complexity back to 14 with zero high-complexity functions;
+  behavior is unchanged (the v85 test suite pins it).
+
 ## [0.410.0] - 2026-12-09
 
 ### Added

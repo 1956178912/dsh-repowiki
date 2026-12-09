@@ -116,7 +116,11 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      赋值的类名），self.attr(...) 的类层来源查询据此归因；self/this/
  *      cls 属性赋值支持可选类型注解（`self.x: T = …`）；函数内的
  *      `obj.attr = …`（局部对象变更）不登记。索引字段不变、重建索引
- *      后生效。 */
+ *      后生效。解析器 v85 起 receiver 为仓库类名的调用（`ExecutorAgent.
+ *      _extract_x(...)`）按调用方对 receiver 的导入绑定定位声明文件，
+ *      跨文件查类属性来源记录归因（多文件声明不给证据）；类属性绑定
+ *      不受调用点范围限制（无调用点的文件同样登记）。索引字段不变、
+ *      重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -279,8 +283,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v84：模块级类属性绑定登记来源（`ExecutorAgent._x = fn`——owner 为
  *       被赋值的类名，self.attr(...) 的类层来源查询命中；staticmethod/
  *       classmethod 包装解包取参数本体）、self/this/cls 属性赋值支持
- *       可选类型注解。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 84
+ *       可选类型注解。旧缓存需重提取。
+ *  v85：类名 receiver 的跨文件类属性归因（`ExecutorAgent._extract_x(...)`
+ *       按调用方导入绑定定位声明文件、跨文件查类属性来源记录）+
+ *       类属性绑定不受调用点范围限制（无调用点的文件同样登记）。旧
+ *       缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 85
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

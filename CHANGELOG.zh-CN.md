@@ -3,6 +3,28 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.411.0] - 2026-12-09
+
+- **调用图召回：类名 receiver 经跨文件类属性绑定归因（解析器 v85）**：
+  `ExecutorAgent._extract_x(...)`（tests 从另一文件调用类的 staticmethod
+  绑定属性）此前无证据——v84 把类属性来源记录（`ExecutorAgent._extract_x =
+  staticmethod(fn)`）登记在**声明文件**的来源表里，引用归因只查**调用
+  文件**的来源表，调用保持未解析。现在 receiver 为仓库类名时按调用方
+  的导入绑定定位声明文件（多文件类声明不给证据），跨文件查类属性记录，
+  用声明文件的绑定按 v78 引用规则归因。另：类属性绑定是定义性记录
+  （被引用的 fn 在模块级可见）——无调用点的文件同样登记（此前的来源
+  提取按调用点范围跳过整个文件）。量化（v84→v85，调用/未解析/歧义/
+  外部）：AITester 30,613/426/3,511/58,189→**30,643**/**396**/3,511/
+  58,189——**+30 真边**（tests → executor_imports/executor_output/
+  executor_runtime 的 staticmethod 目标、executor_modes 内部），五个
+  解析器迭代以来最大的语料增量；skillspector 不变。索引字段不变，
+  重建索引后生效。
+- **架构债务偿还（×2）**：v85 的类名分支把 `applyReferenceOrigin-
+  Candidates` 推到复杂度 15、wanted 豁免把 `collectScopeBindings` 推到
+  15——架构门禁的基线棘轮对任何新高复杂度函数报警。两支抽为
+  `classReceiverReferenceOrigin` / `wantedAllows`，复杂度回到 14、
+  高复杂度函数归零；行为不变（v85 测试套件钉住）。
+
 ## [0.410.0] - 2026-12-09
 
 - **调用图召回：模块级类属性绑定归因 self.attr(...) 调用（解析器

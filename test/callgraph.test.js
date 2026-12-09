@@ -3006,3 +3006,119 @@ test('端到端：类属性运行期绑定的 self.attr(...) 归因（v84）', a
   ], 'self._execute_docker(...) 归因到 impl.execute_docker')
   assert.equal(doc.stats.callsUnresolved, 0)
 })
+
+test('buildCallEdges：类名 receiver 的跨文件类属性归因（v85）', () => {
+  // `ExecutorAgent._extract_x = staticmethod(fn)`（executor.py 底部，
+  // v84 登记类属性来源）后的 `ExecutorAgent._extract_x(...)`（tests/
+  // test_executor.py 调用）：按调用方对 receiver 的导入绑定定位声明文件，
+  // 跨文件查类属性记录，fn 经声明文件的导入绑定归因到 impl.py
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'agent.py', lang: 'python',
+      symbols: [{ name: 'ExecutorAgent', kind: 'class', line: 1, endLine: 4 }],
+      receiverOrigins: [
+        { name: '_extract_x', producer: 'fn', line: 6, owner: 'ExecutorAgent', ref: true },
+      ],
+    },
+    {
+      path: 'tests/test_agent.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      callSites: [{ name: '_extract_x', line: 3, owner: 'test_x', receiver: 'ExecutorAgent' }],
+    },
+  ]
+  const edges = [
+    { from: 'agent.py', to: 'impl.py', kind: 'mod', symbols: ['fn'] },
+    { from: 'tests/test_agent.py', to: 'agent.py', kind: 'import', symbols: ['ExecutorAgent'] },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'tests/test_agent.py', fromSymbol: 'test_x', line: 3, to: 'impl.py', toSymbol: 'fn' },
+  ], '类名 receiver 的类属性归因到 impl.fn')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：类声明多文件时保守不猜（v85 回归保险）', () => {
+  // receiver 的导入绑定多来源（类在多个文件声明）：不给跨文件证据
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    { path: 'agent-a.py', lang: 'python',
+      symbols: [{ name: 'W', kind: 'class', line: 1 }],
+      receiverOrigins: [{ name: '_x', producer: 'fn', line: 3, owner: 'W', ref: true }] },
+    { path: 'agent-b.py', lang: 'python',
+      symbols: [{ name: 'W', kind: 'class', line: 1 }] },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      callSites: [{ name: '_x', line: 3, owner: 'test_x', receiver: 'W' }],
+    },
+  ]
+  const edges = [
+    { from: 'tests/t.py', to: 'agent-a.py', kind: 'import', symbols: ['W'] },
+    { from: 'tests/t.py', to: 'agent-b.py', kind: 'import', symbols: ['W'] },
+    { from: 'agent-a.py', to: 'impl.py', kind: 'mod', symbols: ['fn'] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.equal(calls.length, 0, '多文件类声明不跨文件猜')
+  assert.equal(unresolved, 1)
+})
+
+test('buildCallEdges：类名 receiver 的构造调用不受引用归因影响（v85）', () => {
+  // `W(...)` 构造调用：类属性记录按属性名登记（_x），W 本身无记录——
+  // 回落构造归因（唯一类符号），不误判
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    {
+      path: 'agent.py', lang: 'python',
+      symbols: [{ name: 'W', kind: 'class', line: 1 }],
+      receiverOrigins: [{ name: '_x', producer: 'fn', line: 3, owner: 'W', ref: true }],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      callSites: [{ name: 'W', line: 3, owner: 'test_x', receiver: 'W' }],
+    },
+  ]
+  const edges = [
+    { from: 'agent.py', to: 'impl.py', kind: 'mod', symbols: ['fn'] },
+    { from: 'tests/t.py', to: 'agent.py', kind: 'import', symbols: ['W'] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 3, to: 'agent.py', toSymbol: 'W' },
+  ], 'W(...) 构造归因到类符号')
+  assert.equal(unresolved, 0)
+})
+
+test('端到端：类属性静态方法的跨文件调用归因（v85）', async () => {
+  // 真实管线（executor.py 形态）：agent.py 底部
+  // `ExecutorAgent._extract_x = staticmethod(fn)`，fn 经 agent.py 的
+  // 导入绑定解析到 impl.py——tests/test_agent.py 的
+  // `ExecutorAgent._extract_x(...)` 归因到 impl.fn
+  const dir = makeProject({
+    'impl.py': 'def fn():\n    return 1\n',
+    'agent.py': [
+      'from impl import fn',
+      '',
+      'class ExecutorAgent:',
+      '    pass',
+      '',
+      'ExecutorAgent._extract_x = staticmethod(fn)',
+    ].join('\n'),
+    'tests/test_agent.py': [
+      'from agent import ExecutorAgent',
+      '',
+      'def test_x():',
+      '    return ExecutorAgent._extract_x()',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.filter(c => c.from === 'tests/test_agent.py'), [
+    { from: 'tests/test_agent.py', fromSymbol: 'test_x', line: 4, to: 'impl.py', toSymbol: 'fn' },
+  ], 'ExecutorAgent._extract_x(...) 归因到 impl.fn')
+  assert.equal(doc.stats.callsUnresolved, 0)
+})

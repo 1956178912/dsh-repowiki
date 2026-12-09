@@ -1062,6 +1062,17 @@ function enclosingParent(scopes, scope) {
 }
 
 /**
+ * wanted 范围过滤：类属性绑定（root 非空）是定义性记录，不受调用点
+ * 范围限制——无调用点的文件同样登记；其余绑定按 wanted 集限定。
+ * @param {{root?:string}} binding - 绑定候选。
+ * @param {Set<string>|null} wanted - 调用点 receiver/调用名范围（null=全量）。
+ * @returns {boolean} 允许登记为 true。
+ */
+function wantedAllows(binding, wanted) {
+  return !wanted || binding.root || wanted.has(binding.name)
+}
+
+/**
  * 逐行收集绑定：按所属作用域（或类体属性归属）聚合生产者，并统计每个
  * 名字在整个文件里的绑定次数（模块/类体来源的唯一性判据）。
  * @param {string[]} lines - 遮蔽后的源码行数组。
@@ -1079,7 +1090,9 @@ function collectScopeBindings(lines, scopes, lang, wanted) {
   for (let i = 0; i < lines.length; i += 1) {
     const scope = enclosingScope(scopes, i + 1)
     for (const binding of parseBindings(lines[i], lang)) {
-      if (wanted && !wanted.has(binding.name)) continue
+      // 类属性绑定（root 非空）是定义性记录（`X.attr = fn` 的 fn 在
+      // 整个文件可见），不受调用点范围限制——无调用点的文件同样登记
+      if (!wantedAllows(binding, wanted)) continue
       let owner = scope ? scope.name : ''
       let kind = scope ? scope.kind : 'module'
       if (binding.attr) {
@@ -2383,43 +2396,79 @@ function attributeViaReferenceOrigin(candidates, origin, file, ctx) {
 }
 
 /**
- * bare 调用与 self/this/cls 属性调用的**纯引用来源**归因：
+ * 类名 receiver 的跨文件类属性归因：`ExecutorAgent._extract_x(...)`
+ * 的类属性绑定记录（v84）落在**声明文件**的来源表里——按调用方对
+ * receiver 的导入绑定定位声明文件（多文件声明不给证据），跨文件查
+ * 类属性记录，归因上下文用声明文件的来源表与导入绑定（引用在声明
+ * 文件作用域内可见）。
+ * @param {Array<{path:string, parent?:string, name:string}>} candidates
+ *   候选数组（引用传递）。
+ * @param {{name:string, receiver:string}} site - 调用点。
+ * @param {object} ctx - 解析上下文（fileBindings/receiverOrigins/importBindings）。
+ * @returns {void}
+ */
+function classReceiverReferenceOrigin(candidates, site, ctx) {
+  const binding = ctx.fileBindings?.get(site.receiver)
+  if (!binding || binding.paths.size !== 1) return
+  const declaring = [...binding.paths][0]
+  const declaringOrigins = ctx.receiverOrigins?.get(declaring)
+  if (!declaringOrigins) return
+  attributeViaReferenceOrigin(candidates,
+    lookupOrigin(declaringOrigins, site.name, site.receiver, ''),
+    { path: declaring }, { ...ctx, fileBindings: ctx.importBindings?.get(declaring) })
+}
+
+/**
+ * bare 调用、self/this/cls 属性调用与**仓库类名 receiver** 调用的
+ * **纯引用来源**归因：
  * `orig = Class.method`（无调用括号的纯引用）后 `orig(...)` 直接调用该方法/
  * 函数本体；`self.handler = mod.fn` 后的 `self.handler(...)` 同理由属性名
  * （调用名）的纯引用来源归因（属性名按调用点作用域查：方法内局部绑定
- * 优先，其次所属类的属性记录，最后模块顶层）。
+ * 优先，其次所属类的属性记录，最后模块顶层）；`ExecutorAgent._extract_x(...)`
+ * 的类名 receiver：类属性绑定记录（v84）落在声明文件的来源表，按调用方
+ * 对 receiver 的导入绑定定位声明文件后跨文件查（归因上下文用声明文件的
+ * 来源表与导入绑定——引用在声明文件作用域内可见）。
  * ① 链根是仓库类（`LLMAnalyzerBase.__init__` → 该类声明文件里的
  * __init__ 方法）；② 链根经唯一导入绑定解析到仓库模块
  * （`cli_app._doctor_run_probe_matrix` → 该文件的模块级函数）；③ 裸标识符
  * 引用（`cb = handler` → 本文件定义或导入绑定指向的符号）。
  * `orig = Class.method()`（调用结果）不带 ref 标记，仍走原口径（orig 调的
- * 是返回值，语义不同）。非 self/this/cls receiver
+ * 是返回值，语义不同）。非 self/this/cls receiver 且非仓库类名
  * （含 `self.a.b.handler` 这类嵌套属性链 receiver 是中间段的形态）
  * 保持原口径。
  * @param {Array<{path:string, parent?:string, name:string}>} candidates
  *   候选数组（引用传递：找到引用目标时整体替换）。
  * @param {{name:string, receiver?:string, owner?:string, ownerParent?:string,
- *   receiverChain?:string}} site - 调用点（bare 或 self/this/cls 属性调用）。
+ *   receiverChain?:string}} site - 调用点（bare / self/this/cls / 类名 receiver）。
  * @param {{path:string}} file - 所属文件条目。
  * @param {object} ctx - 解析上下文（receiverOrigins/classPaths/fileBindings/definitions）。
  * @returns {void}
  */
+
 function applyReferenceOriginCandidates(candidates, site, file, ctx) {
   const fileOrigins = ctx.receiverOrigins?.get(file.path)
-  if (!fileOrigins) return
+  if (!fileOrigins && !ctx.classPaths) return
   const owner = typeof site.owner === 'string' ? site.owner : ''
   const parent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
-  // receiver 为 self/this/cls（单段自引用 receiver，`self.handler = mod.fn`
-  // 后的 self.handler(...)）：属性名是调用名，按调用点作用域查纯引用来源，
-  // 归因到被引用的符号本体（属性绑定记录的 owner 是所属类，
-  // lookupOrigin 的类层查询正好命中）
-  const name = receiver === 'self' || receiver === 'this' || receiver === 'cls'
-    ? site.name
-    : (receiver ? '' : site.name)
-  if (!name) return
+  if (receiver === 'self' || receiver === 'this' || receiver === 'cls') {
+    // receiver 为 self/this/cls（单段自引用 receiver，`self.handler = mod.fn`
+    // 后的 self.handler(...)）：属性名是调用名，按调用点作用域查纯引用来源，
+    // 归因到被引用的符号本体（属性绑定记录的 owner 是所属类，
+    // lookupOrigin 的类层查询正好命中）
+    attributeViaReferenceOrigin(candidates,
+      lookupOrigin(fileOrigins, site.name, owner, parent), file, ctx)
+    return
+  }
+  if (receiver && ctx.classPaths?.has(receiver)) {
+    // receiver 为仓库类名：跨文件查声明文件的类属性来源记录
+    classReceiverReferenceOrigin(candidates, site, ctx)
+    return
+  }
+  if (receiver) return
+  // bare 调用：按调用名 + 所属作用域查来源（与 bareCallOriginIsExternal 同口径）
   attributeViaReferenceOrigin(candidates,
-    lookupOrigin(fileOrigins, name, owner, parent), file, ctx)
+    lookupOrigin(fileOrigins, site.name, owner, parent), file, ctx)
 }
 
 /**
