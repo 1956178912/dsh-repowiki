@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.413.0] - 2026-12-09
+
+- **调用图召回：纯引用三段链归因（`mod.Class.method`，解析器 v87）**：
+  `original_execute = exec_mod.ExecutorAgent.execute`（导入别名模块绑定 →
+  类 → 方法，monkey-patch 保存/恢复模式）后的 `original_execute(...)`
+  此前未解析——引用归因两段链封顶（`Class.method` / `mod.fn`），三段
+  及以上无逐段证据。现在链根经唯一导入绑定解析到仓库文件、中段是
+  **该文件内声明的类**时，归因到该类在绑定文件中的同名方法。保守边界：
+  绑定多来源、类不在绑定文件（包代表文件与定义文件分离）、无同名方法
+  均保持未解析；四段及以上与嵌套类（`Class.Inner.method`）仍无逐段
+  证据。量化（v86→v87，调用/未解析/歧义/外部）：AITester 30,643/394/
+  3,511/58,191→**30,645**/**392**/3,511/58,191——**+2 真边**（run_b8_
+  injection.py 的 monkey-patch 保存/恢复站点 → executor.py 的
+  ExecutorAgent.execute，抽查验证）；skillspector 不变。索引字段不变，
+  重建索引后生效。
+
 ## [0.412.0] - 2026-12-09
 
 - **调用图召回：重名嵌套函数的闭包搬运（解析器 v86）**：skillspector

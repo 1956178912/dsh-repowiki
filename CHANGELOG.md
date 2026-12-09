@@ -5,6 +5,35 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.413.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: three-segment pure reference chains attribute
+  (`mod.Class.method`, parser v87)**: `original_execute =
+  exec_mod.ExecutorAgent.execute` (import-alias module binding →
+  class → method, the monkey-patch save/restore pattern) followed by
+  `original_execute(...)` stayed unresolved — reference attribution
+  capped at two-segment chains (`Class.method` / `mod.fn`), and three
+  or more segments had no per-segment evidence. Now a three-segment
+  chain attributes when the root resolves through a unique import
+  binding to a repo file and the middle segment is a class declared
+  *in that file* — candidates narrow to same-named methods of the
+  class in the bound file. Guards: multi-source bindings, classes
+  not declared in the bound file (package representative vs defining
+  file), and missing methods all stay unresolved. Four-or-more
+  segments and nested classes (`Class.Inner.method`) remain
+  evidence-free. Quantified (diag:calls, v86 → v87; calls/unresolved/
+  ambiguous/external): AITester 30,643/394/3,511/58,191 → **30,645**/
+  **392**/3,511/58,191 — **+2 true edges** (run_b8_injection.py's
+  monkey-patch save/restore sites → executor.py's ExecutorAgent.execute,
+  sampled and verified); skillspector unchanged. Index fields unchanged;
+  parser v87, rebuild required for effect.
+- `test/callgraph.test.js` (+3, v87): three-segment chain attributes
+  to the class method in the bound file; conservative guards (multi-source
+  binding / class not in bound file / missing method); end-to-end through
+  `buildIndex`.
+
 ## [0.412.0] - 2026-12-09
 
 ### Added

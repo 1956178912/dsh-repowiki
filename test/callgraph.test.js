@@ -3206,3 +3206,93 @@ test('buildCallEdges：重名闭包搬运的 bare 调用归因（v86）', () => 
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('referenceTargetCandidates：mod.Class.method 三段链归因（v87）', () => {
+  // `import executor as exec_mod` 后的 `exec_mod.ExecutorAgent.execute`
+  // （纯引用三段链）：链根经唯一导入绑定解析到 executor.py，中段是
+  // 该文件声明的类——归因该类在绑定文件中的同名方法
+  const files = [
+    {
+      path: 'executor.py', lang: 'python',
+      symbols: [
+        { name: 'ExecutorAgent', kind: 'class', line: 1, endLine: 4 },
+        { name: 'execute', kind: 'method', parent: 'ExecutorAgent', line: 2, endLine: 3 },
+      ],
+    },
+    {
+      path: 'run.py', lang: 'python',
+      symbols: [{ name: 'go', kind: 'function', line: 10, endLine: 12 }],
+      receiverOrigins: [
+        { name: 'original_execute', producer: 'exec_mod.ExecutorAgent.execute', line: 5, owner: 'go', ref: true },
+      ],
+      callSites: [{ name: 'original_execute', line: 11, owner: 'go', receiver: '' }],
+    },
+  ]
+  const edges = [
+    { from: 'run.py', to: 'executor.py', kind: 'mod', symbols: ['exec_mod'] },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'run.py', fromSymbol: 'go', line: 11, to: 'executor.py', toSymbol: 'execute' },
+  ], 'original_execute(...) 归因到 executor.py 的 ExecutorAgent.execute')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('referenceTargetCandidates：三类段链保守边界（v87 回归保险）', () => {
+  // ① 绑定多来源（mod 解析多文件）：不归因；② 类不在绑定文件（包代表
+  // 文件与定义文件分离）：不归因；③ 无同名方法：不归因
+  const files = [
+    { path: 'executor.py', lang: 'python',
+      symbols: [{ name: 'ExecutorAgent', kind: 'class', line: 1 }] },
+    { path: 'other.py', lang: 'python',
+      symbols: [{ name: 'ExecutorAgent', kind: 'class', line: 1 }] },
+    {
+      path: 'run.py', lang: 'python',
+      symbols: [{ name: 'go', kind: 'function', line: 10, endLine: 12 }],
+      receiverOrigins: [
+        { name: 'x', producer: 'mod.ExecutorAgent.execute', line: 5, owner: 'go', ref: true },
+        { name: 'y', producer: 'mod.Widget.run', line: 6, owner: 'go', ref: true },
+        { name: 'z', producer: 'mod.ExecutorAgent.missing', line: 7, owner: 'go', ref: true },
+      ],
+      callSites: [
+        { name: 'x', line: 11, owner: 'go', receiver: '' },
+        { name: 'y', line: 12, owner: 'go', receiver: '' },
+        { name: 'z', line: 13, owner: 'go', receiver: '' },
+      ],
+    },
+  ]
+  const edges = [
+    { from: 'run.py', to: 'executor.py', kind: 'mod', symbols: ['mod'] },
+    { from: 'run.py', to: 'other.py', kind: 'mod', symbols: ['mod'] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.equal(calls.length, 0, '多来源绑定/类不在绑定文件/无同名方法均不建边')
+  assert.equal(unresolved, 3)
+})
+
+test('端到端：exec_mod.ExecutorAgent.execute 的三段链归因（v87）', async () => {
+  // 真实管线（run_b8_injection.py 形态）：
+  // `import src.agents.executor as exec_mod` →
+  // `original_execute = exec_mod.ExecutorAgent.execute`（同作用域纯引用）→
+  // `original_execute(agent_self, ...)` 归因到 executor.py 的 execute 方法
+  const dir = makeProject({
+    'executor.py': [
+      'class ExecutorAgent:',
+      '    def execute(self, code):',
+      '        return code',
+    ].join('\n'),
+    'run.py': [
+      'import executor as exec_mod',
+      '',
+      'def install():',
+      '    original_execute = exec_mod.ExecutorAgent.execute',
+      '    return original_execute(agent_self=None, code="x")',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.filter(c => c.from === 'run.py' && c.toSymbol === 'execute'), [
+    { from: 'run.py', fromSymbol: 'install', line: 5, to: 'executor.py', toSymbol: 'execute' },
+  ], 'original_execute(...) 归因到 executor.py 的 ExecutorAgent.execute')
+  assert.equal(doc.stats.callsUnresolved, 0)
+})

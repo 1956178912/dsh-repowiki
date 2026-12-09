@@ -124,7 +124,11 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      各实例对同一名字的闭包来源（生产者链）完全一致时才搬运（此前
  *      要求作用域名唯一，多名实例如各测试方法里各自的 _patched_init
  *      嵌套函数被整体跳过，monkey-patch 模式的 bare 调用保持未解析）。
- *      索引字段不变、重建索引后生效。 */
+ *      索引字段不变、重建索引后生效。解析器 v87 起纯引用三段链
+ *      （`mod.Class.method`——链根经唯一导入绑定解析到仓库文件、中段是
+ *      该文件声明的类）归因到该类在绑定文件中的同名方法（此前两段链
+ *      封顶，更长链无逐段证据不归因）；绑定多来源、类不在绑定文件或无
+ *      同名方法时保持未解析。索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -294,8 +298,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       缓存需重提取。
  *  v86：重名函数作用域的闭包搬运放宽（各实例闭包来源一致才搬运——
  *       monkey-patch 模式的 _patched_init 嵌套函数可搬运）。旧缓存
- *       需重提取。 */
-export const INDEX_PARSER_VERSION = 86
+ *       需重提取。
+ *  v87：纯引用三段链（`mod.Class.method`——链根经唯一导入绑定解析到
+ *       仓库文件、中段是该文件声明的类）归因到该类在绑定文件中的同名
+ *       方法。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 87
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

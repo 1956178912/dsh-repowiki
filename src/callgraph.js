@@ -2369,9 +2369,11 @@ function bareReferenceCandidates(name, file, ctx) {
 }
 
 /**
- * 单个纯引用生产者 → 被引用的仓库符号候选。只处理裸标识符与两段链
- * （`Class.method` / `mod.fn`）：更长的链没有逐段证据，按末段猜会在
- * 同名文件里建假边。
+ * 单个纯引用生产者 → 被引用的仓库符号候选。裸标识符、两段链
+ * （`Class.method` / `mod.fn`）与三段链（`mod.Class.method`——链根经
+ * 唯一导入绑定解析到仓库文件、中段是该文件声明的类，v87）。更长的链
+ * 与嵌套类形态（`Class.Inner.method`、`pkg.mod.fn`）没有逐段证据，
+ * 按末段猜会在同名文件里建假边。
  * @param {string} producer - 纯引用生产者链。
  * @param {{path:string}} file - 引用所在文件。
  * @param {object} ctx - 解析上下文（classPaths/fileBindings/definitions）。
@@ -2382,9 +2384,23 @@ function referenceTargetCandidates(producer, file, ctx) {
   if (!parsed || parsed.ctor) return []
   const segments = parsed.chain.split('.')
   if (segments.length === 1) return bareReferenceCandidates(segments[0], file, ctx)
-  if (segments.length > 2) return []
-  const methods = classMethodCandidates(parsed.root, segments[1], ctx)
-  return methods.length > 0 ? methods : moduleMemberCandidates(parsed.root, segments[1], ctx)
+  if (segments.length === 2) {
+    const methods = classMethodCandidates(parsed.root, segments[1], ctx)
+    return methods.length > 0 ? methods : moduleMemberCandidates(parsed.root, segments[1], ctx)
+  }
+  // `mod.Class.method`（v87）：链根经唯一导入绑定解析到仓库文件，中段是
+  // 该文件声明的类——归因该类在绑定文件中的同名方法；绑定多来源、类不在
+  // 绑定文件（包代表文件与定义文件分离）或无同名方法时保持未解析
+  if (segments.length === 3) {
+    const binding = ctx.fileBindings?.get(segments[0])
+    if (!binding || binding.paths.size !== 1) return []
+    const target = [...binding.paths][0]
+    const classFiles = ctx.classPaths?.get(segments[1])
+    if (!classFiles || !classFiles.has(target)) return []
+    return (ctx.definitions.get(segments[2]) ?? [])
+      .filter(candidate => candidate.parent === segments[1] && candidate.path === target)
+  }
+  return []
 }
 
 /**
