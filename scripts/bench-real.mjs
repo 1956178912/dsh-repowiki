@@ -35,9 +35,11 @@ async function benchmark(dir) {
   const inheritancePairs = doc.files.reduce((n, file) => n + (file.classInheritance ?? []).length, 0)
   // 三组对照使用同一批调用点：完整归因 / 清空继承声明 / 不提供导入绑定。
   // 继承与导入两组各自独立，避免把导入收益误记到继承收益上。
-  const withInheritance = buildCallEdges(doc.files, doc.edges)
-  const stripped = buildCallEdges(doc.files.map(file => ({ ...file, classInheritance: [] })), doc.edges)
-  const noImports = buildCallEdges(doc.files, [])
+  const withInheritance = buildCallEdges(doc.files, doc.edges, null, null, doc.stack?.externalNpmSpecifiers)
+  const stripped = buildCallEdges(doc.files.map(file => ({ ...file, classInheritance: [] })), doc.edges, null, null, doc.stack?.externalNpmSpecifiers)
+  const noImports = buildCallEdges(doc.files, [], null, null, doc.stack?.externalNpmSpecifiers)
+  // 口径必须与索引一致（含 externalNpmSpecifiers——indexer 用该口径裁决，
+  // 裸 buildCallEdges 会让 React.createElement 等外部 npm 引用多出假边）
   if (doc.stats.calls !== withInheritance.calls.length) {
     throw new Error(`index/callgraph drift: ${doc.stats.calls} → ${withInheritance.calls.length}`)
   }

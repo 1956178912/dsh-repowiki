@@ -5,6 +5,42 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.406.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: self/this/cls attribute calls through pure reference
+  bindings attribute to the referenced callee (parser v80)**: after
+  `self.handler = mod.fn`, `self.handler(...)` calls the referenced function
+  itself — the attribute binding record (owner = the class) already carried a
+  pure-reference `ref` marker since v78, but the reference-origin attribution
+  only handled bare calls, so the site fell back to name matching (unresolved,
+  or claimed by an unrelated same-named function). Calls whose receiver is
+  self/this/cls now look up the attribute name's pure-reference origin by
+  call-site scope (method-local binding, then the class's attribute record,
+  then module top level) and attribute via the v78 three-target rules (class
+  method in the class's declaring files / module member via a unique import
+  binding / bare identifier), with the multi-binding "every producer must
+  resolve, union replaces the pool, incomplete evidence abandons attribution"
+  semantics. Conservative guards: call results (no `ref`) and nested attribute
+  chains (`self.a.b.handler`, receiver is the middle segment) keep the
+  original behavior; `cls.x = …` attribute assignments now record origins
+  symmetrically with `self.x`; attribute names enter the origin-extraction
+  scope for self/this/cls receivers. Quantified (diag:calls, v79 → v80;
+  calls/unresolved/ambiguous/external): AITester 30,611/428/3,511/58,189 →
+  **30,611**/428/**3,511**/58,189 and skillspector 5,195/137/229/8,265 →
+  **5,195**/137/**229**/8,265 — zero delta on the two real corpora (the
+  pattern has no samples there; recall gain is covered by the new tests,
+  including an end-to-end case through the real `buildIndex` pipeline).
+  Index fields unchanged; parser v80, rebuild required for effect.
+- `test/callgraph.test.js` (+8, v80): `cls.x` attribute assignment records
+  origins; `self.handler = mod.fn` attributes to the module function;
+  `self.orig = Class.method` attributes to the class method; call results
+  don't attribute; nested attribute chains don't attribute; JS
+  `this.handler` parity; a builtin-named attribute (`self.get = mod.fn`)
+  attributes by reference instead of counting external; end-to-end through
+  `buildIndex` with a real `import pkg.mod as mod` binding.
+
 ## [0.405.0] - 2026-12-05
 
 ### Added

@@ -2471,3 +2471,215 @@ test('buildCallEdges：裸标识符引用只在作用域可见时归因（v78）
   assert.equal(calls.length, 0, '不可见的同名定义不建边')
   assert.equal(unresolved, 1)
 })
+
+test('extractReceiverOrigins：cls.x 属性赋值记录来源（v80）', () => {
+  // cls.x = … 与 self.x 对称：归属到所属类，供 cls.x(...) 的引用归因
+  const code = [
+    'class Base:',
+    '    def setup(cls):',
+    '        cls.handler = static_fn',
+    '        return cls',
+    '',
+    'def static_fn():',
+    '    pass',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['handler']))
+  assert.equal(origins.length, 1)
+  assert.equal(origins[0].name, 'handler')
+  assert.equal(origins[0].owner, 'Base', 'cls 属性归属到所属类')
+  assert.equal(origins[0].producer, 'static_fn')
+  assert.equal(origins[0].ref, true, '纯引用带 ref 标记')
+})
+
+test('buildCallEdges：self.handler = mod.fn 后 self.handler(...) 归因到模块函数（v80）', () => {
+  // `self.handler = mod.fn`（纯引用赋值，属性记录归属所属类）后的
+  // self.handler(...) 直接调用 mod.fn 本体：归因到 impl.py 的模块级函数，
+  // 同名仓库候选（巧合）被替换
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'target', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'app.py', lang: 'python',
+      symbols: [
+        { name: 'Svc', kind: 'class', line: 1, endLine: 8 },
+        { name: '__init__', kind: 'method', parent: 'Svc', line: 2, endLine: 3 },
+        { name: 'go', kind: 'method', parent: 'Svc', line: 5, endLine: 6 },
+        { name: 'handler', kind: 'function', line: 10, endLine: 11 }, // 同名巧合
+      ],
+      receiverOrigins: [
+        { name: 'handler', producer: 'mod.target', line: 3, owner: 'Svc', ref: true },
+      ],
+      callSites: [
+        { name: 'handler', line: 6, owner: 'go', ownerParent: 'Svc', receiver: 'self' },
+      ],
+    },
+  ]
+  const edges = [{ from: 'app.py', to: 'impl.py', kind: 'mod', symbols: ['mod'] }]
+  const { calls, unresolved, ambiguous, external } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [{ from: 'app.py', fromSymbol: 'go', line: 6, to: 'impl.py', toSymbol: 'target' }],
+    '归因到 impl.py 的模块级函数 target')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+  assert.equal(external, 0)
+})
+
+test('buildCallEdges：self.orig = Class.method 后 self.orig(...) 归因到类方法（v80）', () => {
+  // 属性别名指向仓库类方法：`self.orig = Base.run` 后的 self.orig(...)
+  // 直接调用 Base.run，同名自由函数（巧合）不掺入
+  const files = [
+    {
+      path: 'a.py', lang: 'python',
+      symbols: [
+        { name: 'Base', kind: 'class', line: 1, endLine: 4 },
+        { name: 'run', kind: 'method', parent: 'Base', line: 2, endLine: 3 },
+        { name: 'W', kind: 'class', line: 6, endLine: 12 },
+        { name: '__init__', kind: 'method', parent: 'W', line: 7, endLine: 8 },
+        { name: 'go', kind: 'method', parent: 'W', line: 10, endLine: 11 },
+        { name: 'orig', kind: 'function', line: 14, endLine: 15 }, // 同名巧合
+      ],
+      receiverOrigins: [
+        { name: 'orig', producer: 'Base.run', line: 8, owner: 'W', ref: true },
+      ],
+      callSites: [
+        { name: 'orig', line: 11, owner: 'go', ownerParent: 'W', receiver: 'self' },
+      ],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [{ from: 'a.py', fromSymbol: 'go', line: 11, to: 'a.py', toSymbol: 'run' }],
+    '归因到 Base.run 而非同名的自由函数')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：self.orig = Class.method()（调用结果）不归因（v80）', () => {
+  // 调用结果的属性赋值不带 ref：self.orig(...) 调的是返回值，不归因到
+  // Base.run，也没有同名定义 → 未解析
+  const files = [
+    {
+      path: 'a.py', lang: 'python',
+      symbols: [
+        { name: 'Base', kind: 'class', line: 1, endLine: 4 },
+        { name: 'run', kind: 'method', parent: 'Base', line: 2, endLine: 3 },
+        { name: 'W', kind: 'class', line: 6, endLine: 11 },
+        { name: '__init__', kind: 'method', parent: 'W', line: 7, endLine: 8 },
+        { name: 'go', kind: 'method', parent: 'W', line: 10, endLine: 11 },
+      ],
+      receiverOrigins: [
+        { name: 'orig', producer: 'Base.run', line: 8, owner: 'W' }, // 无 ref 标记
+      ],
+      callSites: [
+        { name: 'orig', line: 11, owner: 'go', ownerParent: 'W', receiver: 'self' },
+      ],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '调用结果不归因到被调用方法')
+  assert.equal(unresolved, 1)
+})
+
+test('buildCallEdges：self.a.b.handler（嵌套属性链）不归因（v80）', () => {
+  // 三段属性链的 receiver 是中间段（b）：无逐段证据，
+  // self.a.b.handler = mod.fn 形态保持原口径
+  const files = [
+    {
+      path: 'a.py', lang: 'python',
+      symbols: [
+        { name: 'W', kind: 'class', line: 1, endLine: 10 },
+        { name: 'go', kind: 'method', parent: 'W', line: 8, endLine: 9 },
+      ],
+      receiverOrigins: [
+        { name: 'handler', producer: 'mod.fn', line: 3, owner: 'W', ref: true },
+      ],
+      callSites: [
+        { name: 'handler', line: 9, owner: 'go', ownerParent: 'W', receiver: 'b', receiverChain: 'self.a.b' },
+      ],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '嵌套属性链不归因')
+  assert.equal(unresolved, 1)
+})
+
+test('buildCallEdges：JS this.handler = mod.fn 后 this.handler(...) 归因（v80）', () => {
+  // JS 家族同口径：this.handler = mod.fn（纯引用）后的 this.handler(...)
+  // 归因到 impl.js 的模块级函数
+  const files = [
+    { path: 'impl.js', lang: 'javascript',
+      symbols: [{ name: 'target', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    {
+      path: 'app.js', lang: 'javascript',
+      symbols: [
+        { name: 'Svc', kind: 'class', line: 1, endLine: 8 },
+        { name: 'constructor', kind: 'method', parent: 'Svc', line: 2, endLine: 3 },
+        { name: 'go', kind: 'method', parent: 'Svc', line: 5, endLine: 6 },
+      ],
+      receiverOrigins: [
+        { name: 'handler', producer: 'mod.target', line: 3, owner: 'Svc', ref: true },
+      ],
+      callSites: [
+        { name: 'handler', line: 6, owner: 'go', ownerParent: 'Svc', receiver: 'this' },
+      ],
+    },
+  ]
+  const edges = [{ from: 'app.js', to: 'impl.js', kind: 'require', symbols: ['mod'] }]
+  const { calls, unresolved, ambiguous, external } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [{ from: 'app.js', fromSymbol: 'go', line: 6, to: 'impl.js', toSymbol: 'target' }])
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+  assert.equal(external, 0)
+})
+
+test('buildCallEdges：self.get = mod.fn 内置名属性按引用归因（v80）', () => {
+  // 属性名恰为内置实例方法名（get）：纯引用证据优先于内置快捷判定，
+  // 归因到仓库模块函数而非 external
+  const files = [
+    { path: 'impl.py', lang: 'python',
+      symbols: [{ name: 'pick', kind: 'function', line: 1, endLine: 2, exported: true }], callSites: [] },
+    {
+      path: 'app.py', lang: 'python',
+      symbols: [
+        { name: 'Svc', kind: 'class', line: 1, endLine: 8 },
+        { name: '__init__', kind: 'method', parent: 'Svc', line: 2, endLine: 3 },
+        { name: 'go', kind: 'method', parent: 'Svc', line: 5, endLine: 6 },
+      ],
+      receiverOrigins: [
+        { name: 'get', producer: 'mod.pick', line: 3, owner: 'Svc', ref: true },
+      ],
+      callSites: [
+        { name: 'get', line: 6, owner: 'go', ownerParent: 'Svc', receiver: 'self' },
+      ],
+    },
+  ]
+  const edges = [{ from: 'app.py', to: 'impl.py', kind: 'mod', symbols: ['mod'] }]
+  const { calls, unresolved, ambiguous, external } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [{ from: 'app.py', fromSymbol: 'go', line: 6, to: 'impl.py', toSymbol: 'pick' }])
+  assert.equal(external, 0, '内置名属性不误判 external')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('端到端：self.handler = mod.fn 的属性引用归因（v80）', async () => {
+  // 真实管线：`import pkg.mod as mod`（dotted 模块别名登记绑定）→
+  // `self.handler = mod.target`（纯引用属性赋值，来源记录归属所属类）→
+  // `self.handler(...)` 归因到 pkg/mod.py 的模块级函数
+  const dir = makeProject({
+    'pkg/__init__.py': '',
+    'pkg/mod.py': 'def target():\n    return 1\n',
+    'app.py': [
+      'import pkg.mod as mod',
+      '',
+      'class Svc:',
+      '    def __init__(self):',
+      '        self.handler = mod.target',
+      '',
+      '    def go(self):',
+      '        return self.handler()',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.map(c => [c.to, c.toSymbol]), [['pkg/mod.py', 'target']],
+    '属性引用归因到 pkg/mod.py 的 target')
+  assert.equal(doc.stats.callsUnresolved, 0)
+})

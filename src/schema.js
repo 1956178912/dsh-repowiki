@@ -87,7 +87,13 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      限定调用按唯一导入文件收窄到该文件的模块级同名定义（此前只有
  *      接收者是仓库类时才按导入绑定收窄，`alias.fn()` 落入全仓库同名
  *      定义的歧义池）；接收者名是仓库类、绑定多来源或目标文件无模块级
- *      同名定义时保持原口径；索引字段不变、重建索引后生效。 */
+ *      同名定义时保持原口径；索引字段不变、重建索引后生效。解析器 v80 起
+ *      self/this/cls 属性调用的纯引用归因（`self.handler = mod.fn` 后的
+ *      `self.handler(...)`）：属性名按调用点作用域查 receiverOrigins 的
+ *      纯引用记录（cls.x 属性赋值与 self.x 对称登记），归因沿用 v78 的
+ *      三种目标（类方法/模块成员/裸标识符）与"多绑定全部解析、解析不全
+ *      放弃"口径；调用结果（无 ref）与嵌套属性链（`self.a.b.handler`）
+ *      保持原口径；索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -226,8 +232,14 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       `void Run();` 此前要求方法体 `{` 而失配：签名不进符号表且
  *       `run(` 成为模块级假调用点（别处唯一同名定义时出假跨文件
  *       边）；登记后与 TS/Kotlin/Scala/PHP 的 interface 方法对齐，
- *       无方法体的签名 endLine 止于本行。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 79
+ *       无方法体的签名 endLine 止于本行。旧缓存需重提取。
+ *  v80：self/this/cls 属性调用的纯引用归因（`self.handler = mod.fn` 后的
+ *       `self.handler(...)` 调的是被引用符号本体）：属性名按调用点作用域
+ *       查 receiverOrigins 的纯引用记录（cls.x 属性赋值与 self.x 对称
+ *       登记、调用点 receiver 为 self/this/cls 时属性名进入来源提取范围），
+ *       归因沿用 v78 的三种目标与多绑定全解析口径；调用结果（无 ref）与
+ *       嵌套属性链（`self.a.b.handler`）保持原口径。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 80
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

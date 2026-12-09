@@ -882,8 +882,8 @@ function parseBindings(line, lang) {
   const out = []
   if (typeof line !== 'string' || line === '') return out
   if (lang === 'python') {
-    // self.x = …：receiver 会在方法里以 x 出现，归属到所属类
-    const attr = /^\s*self\.([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$/.exec(line)
+    // self.x = … / cls.x = …：receiver 会在方法里以 x 出现，归属到所属类
+    const attr = /^\s*(?:self|cls)\.([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$/.exec(line)
     if (attr) out.push({ name: attr[1], rhs: attr[2].trim(), attr: true })
     const assign = /^\s*([A-Za-z_]\w*)(?:\s*:\s*[^=]+?)?\s*=(?!=)\s*(.+)$/.exec(line)
     if (assign) out.push({ name: assign[1], rhs: assign[2].trim() })
@@ -1036,7 +1036,7 @@ function collectScopeBindings(lines, scopes, lang, wanted) {
       let owner = scope ? scope.name : ''
       let kind = scope ? scope.kind : 'module'
       if (binding.attr) {
-        // self.x = …：归属到所属类；不在方法内（无 parent）时无法定位类
+        // self.x = … / cls.x = …：归属到所属类；不在方法内（无 parent）时无法定位类
         if (!scope || scope.kind !== 'method' || typeof scope.parent !== 'string' || !scope.parent) continue
         owner = scope.parent
         kind = 'class'
@@ -1421,6 +1421,11 @@ export function extractCalls(text, symbols, lang = '') {
   const receiversWithCallees = new Set(receivers)
   for (const site of sites) {
     if (site.receiver === '' && site.name) receiversWithCallees.add(site.name)
+    // self/this/cls 单段 receiver 的属性名（`self.handler = mod.fn` 后的
+    // self.handler(...)）：属性绑定的来源提取需要该名进入范围
+    if (site.receiver === 'self' || site.receiver === 'this' || site.receiver === 'cls') {
+      receiversWithCallees.add(site.name)
+    }
   }
   const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receiversWithCallees, receiversByOwner)
   // 单文件截断披露：达到上限时停止收集（collectCallSites 的循环条件与
@@ -2255,8 +2260,11 @@ function referenceTargetCandidates(producer, file, ctx) {
 }
 
 /**
- * bare 调用的**纯引用来源**归因：`orig = Class.method`（无调用括号的
- * 纯引用）后 `orig(...)` 直接调用该方法/函数本体——
+ * bare 调用与 self/this/cls 属性调用的**纯引用来源**归因：
+ * `orig = Class.method`（无调用括号的纯引用）后 `orig(...)` 直接调用该方法/
+ * 函数本体；`self.handler = mod.fn` 后的 `self.handler(...)` 同理由属性名
+ * （调用名）的纯引用来源归因（属性名按调用点作用域查：方法内局部绑定
+ * 优先，其次所属类的属性记录，最后模块顶层）。
  * ① 链根是仓库类（`LLMAnalyzerBase.__init__` → 该类声明文件里的
  * __init__ 方法）；② 链根经唯一导入绑定解析到仓库模块
  * （`cli_app._doctor_run_probe_matrix` → 该文件的模块级函数）；③ 裸标识符
@@ -2264,22 +2272,47 @@ function referenceTargetCandidates(producer, file, ctx) {
  * `orig = Class.method()`（调用结果）不带 ref 标记，仍走原口径（orig 调的
  * 是返回值，语义不同）。多绑定时**每条**生产者都必须解析出目标，全部目标
  * 的并集替换候选池——同名仓库候选是变量名巧合，引用来源的证据更强；
- * 解析不全则放弃归因，不拿半条证据猜。
+ * 解析不全则放弃归因，不拿半条证据猜。非 self/this/cls receiver
+ * （含 `self.a.b.handler` 这类嵌套属性链 receiver 是中间段的形态）
+ * 保持原口径。
  * @param {Array<{path:string, parent?:string, name:string}>} candidates
  *   候选数组（引用传递：找到引用目标时整体替换）。
- * @param {{name:string, receiver?:string, owner?:string, ownerParent?:string}} site
- *   调用点（bare 调用才参与）。
+ * @param {{name:string, receiver?:string, owner?:string, ownerParent?:string,
+ *   receiverChain?:string}} site - 调用点（bare 或 self/this/cls 属性调用）。
  * @param {{path:string}} file - 所属文件条目。
  * @param {object} ctx - 解析上下文（receiverOrigins/classPaths/fileBindings/definitions）。
  * @returns {void}
  */
 function applyReferenceOriginCandidates(candidates, site, file, ctx) {
-  if (site.receiver) return
   const fileOrigins = ctx.receiverOrigins?.get(file.path)
   if (!fileOrigins) return
-  // 按调用名 + 所属作用域查来源（与 bareCallOriginIsExternal 同口径）
   const owner = typeof site.owner === 'string' ? site.owner : ''
   const parent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
+  // receiver 为 self/this/cls（单段自引用 receiver，`self.handler = mod.fn`
+  // 后的 self.handler(...)）：属性名是调用名，按调用点作用域查纯引用来源，
+  // 归因到被引用的符号本体（属性绑定记录的 owner 是所属类，
+  // lookupOrigin 的类层查询正好命中）
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  if (receiver === 'self' || receiver === 'this' || receiver === 'cls') {
+    const origin = lookupOrigin(fileOrigins, site.name, owner, parent)
+    if (!origin?.ref || typeof origin.producer !== 'string') return
+    const producers = Array.isArray(origin.producers) && origin.producers.length > 0
+      ? origin.producers : [origin.producer]
+    const found = []
+    for (const producer of producers) {
+      const targets = referenceTargetCandidates(producer, file, ctx)
+      // 任一绑定解析不到：引用证据链不完整，保持同名候选原口径
+      if (targets.length === 0) return
+      found.push(...targets)
+    }
+    const unique = [...new Map(found.map(item =>
+      [`${item.path}\u0000${item.parent ?? ''}\u0000${item.name}`, item])).values()]
+    if (unique.length === 0) return
+    candidates.length = 0
+    candidates.push(...unique)
+    return
+  }
+  // 按调用名 + 所属作用域查来源（与 bareCallOriginIsExternal 同口径）
   const origin = lookupOrigin(fileOrigins, site.name, owner, parent)
   if (!origin?.ref || typeof origin.producer !== 'string') return
   const producers = Array.isArray(origin.producers) && origin.producers.length > 0
@@ -2678,7 +2711,8 @@ function originPotentiallyRepo(origin, ctx, depth = 0) {
 /**
  * 判定"无类型证据 receiver + 内置实例方法名"的调用：receiver 没有导入
  * 绑定、赋值来源（生产者）、本地类声明或类型标注证据、也不是 self/this/
- * cls/super 自引用时，方法名在该语言的内置实例方法表中即视为内置方法调用
+ * cls/super 自引用时，方法名在该语言的
+ * 内置实例方法表中即视为内置方法调用
  * （external）。任一类型证据存在则返回 false，保持原裁决口径（生产者可能
  * 指向仓库内类的构造，不猜）。注意 receiverType 只在指向**仓库内类**时
  * 算证据：`seen = new Map()` 推断出的 `Map` 是内置类型，局部 Map 的
