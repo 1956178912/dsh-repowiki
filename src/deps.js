@@ -315,6 +315,8 @@ function extractJsImports(lines) {
 
 /**
  * from-import 的圆括号形态（单行或多行）：拼接到闭括号行、剥圆括号。
+ * 头行的行尾注释（`import (  # noqa: E402`）会污染首个符号名——
+ * 拼接前剥离注释段。
  * @param {string} names - 头行 import 后的名称段。
  * @param {string[]} lines - 源码行。
  * @param {number} headLine - 头行索引（0-based）。
@@ -323,9 +325,11 @@ function extractJsImports(lines) {
  */
 function joinParenImportNames(names, lines, headLine) {
   if (!names.trim().startsWith('(')) return null
+  // 头行的行尾注释（`import (  # noqa`）会污染首个符号名——拼接前剥离
+  const head = names.replace(/\s+#.*$/, ' ')
   let lastLine = headLine
-  if (!names.includes(')')) {
-    const parts = [names]
+  if (!head.includes(')')) {
+    const parts = [head]
     while (lastLine + 1 < lines.length) {
       lastLine++
       parts.push(lines[lastLine].trim())
@@ -333,7 +337,7 @@ function joinParenImportNames(names, lines, headLine) {
     }
     return [parts.join(' ').replace(/[()]/g, ' '), lastLine]
   }
-  return [names.replace(/[()]/g, ' '), headLine]
+  return [head.replace(/[()]/g, ' '), headLine]
 }
 
 /**

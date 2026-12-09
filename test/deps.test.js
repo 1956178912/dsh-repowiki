@@ -1321,3 +1321,20 @@ test('Python：from-import 圆括号多行形态的具名列表不丢失（v77�
   // 圆括号后续行已被消费，不重复登记
   assert.equal(refs.filter(r => r.specifier === 'scripts.tools.e2e_probe').length, 1)
 })
+
+test('Python：圆括号头行的行尾注释不吞首个符号（v89）', () => {
+  // `from x import (  # noqa: E402`（lint 豁免注释在开括号行）此前
+  // 污染首个符号名（`# noqa: E402 alpha` 整体被 # 前缀检查丢弃）
+  const code = [
+    'from src.specs.spec_smt import (  # noqa: E402',
+    '    check_postcondition_consistency,',
+    '    check_precondition_vacuity,',
+    '    smt_available,',
+    ')',
+  ].join('\n')
+  const refs = extractImports(code, 'python')
+  const ref = refs.find(r => r.specifier === 'src.specs.spec_smt')
+  assert.deepEqual(ref.imported,
+    ['check_postcondition_consistency', 'check_precondition_vacuity', 'smt_available'],
+    '头行注释不吞首个符号')
+})

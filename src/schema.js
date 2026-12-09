@@ -132,7 +132,10 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      v88 起构造结果 receiver 的类型推断（`x = ClassName(...)` 后的
  *      x.method(...)）：来源 producer 是仓库类名时 receiver 的类型即
  *      该类，收窄候选到该类的同名方法（producer 非仓库类名不推断）。
- *      索引字段不变、重建索引后生效。 */
+ *      索引字段不变、重建索引后生效。解析器 v89 起圆括号多行 from-import
+ *      的头行行尾注释（`import (  # noqa: E402`）不再污染首个符号名——
+ *      此前 `# noqa: E402 alpha` 整体被 # 前缀检查丢弃，导入边缺首个
+ *      符号、调用归因失去绑定。索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -308,8 +311,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       方法。旧缓存需重提取。
  *  v88：构造结果 receiver 的类型推断（`x = ClassName(...)` 后的
  *       x.method(...)——来源 producer 是仓库类名时收窄到该类的同名
- *       方法）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 88
+ *       方法）。旧缓存需重提取。
+ *  v89：圆括号多行 from-import 的头行行尾注释不吞首个符号（`import (
+ *       # noqa` 形态——lint 豁免注释在开括号行）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 89
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

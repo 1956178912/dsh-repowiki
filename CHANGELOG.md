@@ -5,6 +5,30 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.415.0] - 2026-12-09
+
+### Added
+
+- **Import edge fix: a trailing comment on the parenthesized import head
+  line no longer drops the first symbol (parser v89)**: multi-line
+  parenthesized from-imports (`from x import (\n a,\n b,\n)`) are joined
+  since v77, but when the head line carries a trailing comment — the
+  extremely common `# noqa: E402` lint exemption directly after the
+  opening paren — the comment text glued onto the first symbol name
+  (`# noqa: E402 check_postcondition_consistency`), and the `#`-prefix
+  check dropped the whole first symbol. The import edge then missed that
+  symbol, so calls through its binding stayed unresolved (AITester's
+  smt_witness_batch.py: `solver = check_postcondition_consistency` +
+  `solver(...)` → unresolved, plus 14 sibling sites). The comment is now
+  stripped from the head segment before joining. Quantified
+  (diag:calls, v88 → v89; calls/unresolved/ambiguous/external):
+  AITester 30,867/392/3,289/58,191 → **30,882**/**386**/**3,280**/58,191
+  — **+15 true edges, −6 unresolved, −9 ambiguous** (all through restored
+  import bindings); skillspector unchanged. Index fields unchanged;
+  parser v89, rebuild required for effect.
+- `test/deps.test.js` (+1, v89): head-line comment form keeps the first
+  symbol (`from src.specs.spec_smt import (  # noqa: E402`).
+
 ## [0.414.0] - 2026-12-09
 
 ### Added
