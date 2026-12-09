@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.410.0（索引 schema v10，解析器 v84）
+- 版本：v0.411.0（索引 schema v10，解析器 v85）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -56,7 +56,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 69 | 24 | 86 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 67 | 22 | 86 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -108,22 +108,22 @@
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 30617 | 58189 | 3511 | 422 | 140 | 1947 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 5195 | 8265 | 229 | 137 | 129 | 274 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 30643 | 58189 | 3511 | 396 | 140 | 1773 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 5195 | 8265 | 229 | 137 | 129 | 259 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 30617 | 30606 | 422 | 422 |
+| AITester | 30643 | 30632 | 396 | 396 |
 | skillspector | 5195 | 5195 | 137 | 137 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
-| AITester | 1 | 75 | 894 | env_flag(118) | 2x_walk |
+| AITester | 1 | 75 | 895 | env_flag(118) | 2x_walk |
 | skillspector | 4 | 18 | 337 | Batch(95) | 3x_download_file |
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 30617 | 29190 | 3511 | 4662 | 422 | 685 |
+| AITester | 30643 | 29190 | 3511 | 4662 | 396 | 685 |
 | skillspector | 5195 | 4808 | 229 | 605 | 137 | 141 |
 
 ## 语义边界
