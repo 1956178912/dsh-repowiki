@@ -165,8 +165,10 @@ function jsImportFromRecord(im, line, lineNo) {
 function jsExportFromRecord(em, line, lineNo) {
   // `export * from` 再导出目标文件的全部符号；`export * as ns from`
   // 只导出一个命名空间对象（ns 是 barrel 自身的新绑定），不展开目标
-  // 符号，因此不记通配符（避免下游具名导入误归到目标文件）。
-  const starNamespace = /^\s*export\s+\*\s+as\s+[\w$]+\s+from\b/.test(line)
+  // 符号，因此不记通配符（避免下游具名导入误归到目标文件）；ns 名
+  // 单独记录，供再导出表把命名空间再导出解析到真实模块文件（v83）
+  const starNs = /^\s*export\s+\*\s+as\s+(?<ns>[A-Za-z_$][\w$]*)\s+from\b/.exec(line)
+  const starNamespace = !!starNs
   const reexportAll = !starNamespace && /^\s*export\s+\*\s*from\b/.test(line)
   const aliases = reexportAll || starNamespace ? [] : jsBraceAliases(line)
   return {
@@ -176,6 +178,7 @@ function jsExportFromRecord(em, line, lineNo) {
     relative: isJsRelative(em.groups.mod),
     imported: starNamespace ? [] : (reexportAll ? ['*'] : jsImportedNames(line)),
     ...(aliases.length > 0 ? { aliases } : {}),
+    ...(starNs ? { namespace: starNs.groups.ns } : {}),
   }
 }
 

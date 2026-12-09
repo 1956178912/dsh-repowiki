@@ -105,7 +105,12 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      buildImportBindings 登记 ns → 目标文件）——此前 namespace 只
  *      参与外部证明（node: 协议），仓库内目标的 `ns.fn()`/`ns.Foo()`
  *      无绑定可收窄；绑定建立后 v79 模块分支与 receiverScope 自动
- *      对称生效，多文件绑定保守不猜；索引字段不变、重建索引后生效。 */
+ *      对称生效，多文件绑定保守不猜；索引字段不变、重建索引后生效。
+ *      解析器 v83 起 `export * as ns from './m'` 的命名空间再导出登记
+ *      进再导出表（`edges[].namespace` 随 export-from 边落盘）——下游
+ *      具名导入 ns 的绑定经 resolveReexportOrigins 解析到真实模块
+ *      文件，`ns.fn()` 按 v79 模块分支归因到该文件的模块级同名定义；
+ *      多来源命名空间再导出判歧义。索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -259,8 +264,13 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       （edges[].namespace 随边落盘）——此前 namespace 只参与外部证明
  *       （node: 协议），仓库内目标的 ns.fn()/ns.Foo() 无绑定可收窄；
  *       绑定建立后 v79 模块分支与 receiverScope 自动对称生效。旧缓存
- *       需重提取。 */
-export const INDEX_PARSER_VERSION = 82
+ *       需重提取。
+ *  v83：`export * as ns from './m'` 的命名空间再导出登记进再导出表
+ *       （deps.js 记录 namespace、reexports.js 建 namespaces 表、
+ *       resolveReexportOrigins 解析到真实模块文件）——下游具名导入 ns
+ *       的绑定延伸到真实模块，ns.fn() 归因到该文件的模块级同名定义；
+ *       多来源判歧义。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 83
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

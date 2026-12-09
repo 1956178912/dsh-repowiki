@@ -3,6 +3,23 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.409.0] - 2026-12-09
+
+- **调用图召回：`export * as ns` 再导出解析到真实模块（解析器 v83）**：
+  barrel 的 `export * as ns from './impl'` 导出的 ns 命名空间对象此前
+  无从解析——再导出边 symbols 为空（`reexportEdgeNames` 返回 null），
+  再导出表不登记，消费者 `import { ns } from './barrel'` 的绑定止步
+  barrel——`ns.fn()` 在 barrel 无模块级 fn（未解析），或落入全仓库
+  同名定义的歧义池。现在 namespace 名随 export-from 边落盘
+  （`edges[].namespace`，v82 的载体），buildReexportMaps 登记独立的
+  namespaces 表，resolveReexportOrigins 把 ns 解析到真实模块文件——
+  addImportBinding 既有的唯一来源延伸把消费者绑定带到 impl.js，
+  v79 模块分支把 `ns.fn()` 归因到该文件的模块级同名定义；多来源
+  命名空间再导出判歧义。量化（v82→v83，调用/未解析/歧义/外部）：
+  AITester 30,611/428/3,511/58,189、skillspector 5,195/137/229/
+  8,265——两语料均无 `export * as ns`，增量 0；收益由 4 个新测试
+  覆盖（含真实 buildIndex 端到端）。索引字段不变，重建索引后生效。
+
 ## [0.408.0] - 2026-12-09
 
 - **调用图召回：`import * as ns` 命名空间绑定收窄 receiver 调用（解析器

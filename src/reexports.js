@@ -5,7 +5,7 @@ export const MAX_BARREL_DEPTH = 4
 /**
  * 索引边子集（与 references/usages 共用）。
  * @typedef {{from:string, to:string, kind?:string, line?:number, symbols?:string[],
- *   aliases?:Array<{from:string, to:string}>}} ReexportEdge
+ *   aliases?:Array<{from:string, to:string}>, namespace?:string}} ReexportEdge
  */
 
 /**
@@ -219,14 +219,35 @@ function registerReexportNames(edge, names, { stars, named, aliases }) {
 }
 
 /**
+ * 登记命名空间再导出目标（`export * as ns from './m'`：barrel 以 ns 名
+ * 导出目标模块对象；下游具名导入 ns 的绑定可解析到真实模块文件）。
+ * @param {Map<string, Map<string, Set<string>>>} namespaces - 命名空间再导出表（写入侧）。
+ * @param {string} from - 再导出方。
+ * @param {string} name - 命名空间导出名。
+ * @param {string} target - 目标模块文件。
+ * @returns {void}
+ */
+function addNamespaceTarget(namespaces, from, name, target) {
+  let byName = namespaces.get(from)
+  if (!byName) {
+    byName = new Map()
+    namespaces.set(from, byName)
+  }
+  const targets = byName.get(name) ?? new Set()
+  targets.add(target)
+  byName.set(name, targets)
+}
+
+/**
  * 扫描全部边登记再导出关系（part 边、显式再导出边、Python barrel）。
  * @param {ReexportEdge[]} edges - 索引边。
  * @param {{stars:Map<string, string[]>, named:Map<string, Map<string, Set<string>>>,
- *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>, pythonFiles:Set<string>}} ctx
+ *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>,
+ *   namespaces:Map<string, Map<string, Set<string>>>, pythonFiles:Set<string>}} ctx
  *   - 再导出表与 Python 文件集合（表为写入侧）。
  * @returns {void}
  */
-function collectReexportEdges(edges, { stars, named, aliases, pythonFiles }) {
+function collectReexportEdges(edges, { stars, named, aliases, namespaces, pythonFiles }) {
   for (const edge of edges) {
     if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
     if (edge.from === edge.to) continue
@@ -234,6 +255,12 @@ function collectReexportEdges(edges, { stars, named, aliases, pythonFiles }) {
     // 再导出（part 边不声称符号引用，因此不看 symbols）。
     if (edge.kind === 'part') {
       addStarTarget(stars, edge.from, edge.to)
+      continue
+    }
+    // `export * as ns from`（v83）：命名空间再导出——barrel 以 ns 名导出
+    // 目标模块对象，下游具名导入 ns 的绑定解析到真实模块文件
+    if (edge.kind === 'export-from' && typeof edge.namespace === 'string' && edge.namespace) {
+      addNamespaceTarget(namespaces, edge.from, edge.namespace, edge.to)
       continue
     }
     const names = reexportEdgeNames(edge, pythonFiles)
@@ -249,12 +276,15 @@ export function buildReexportMaps(edges = [], files = []) {
   const named = new Map()
   /** @type {Map<string, Map<string, Array<{target:string, local:string}>>>} */
   const aliases = new Map()
+  /** @type {Map<string, Map<string, Set<string>>>} 命名空间再导出表（v83） */
+  const namespaces = new Map()
   const { defaults, pythonFiles } = reexportDefinitions(files)
-  collectReexportEdges(edges, { stars, named, aliases, pythonFiles })
+  collectReexportEdges(edges, { stars, named, aliases, namespaces, pythonFiles })
   return {
     stars,
     named,
     aliases,
+    namespaces,
     defaults,
     starDefinitions: starExportedNamesByFile(files),
   }
@@ -268,6 +298,7 @@ export function buildReexportMaps(edges = [], files = []) {
  * @param {string} name - barrel 导出的符号名。
  * @param {{stars:Map<string, string[]>, named:Map<string, Map<string, Set<string>>>,
  *   aliases:Map<string, Map<string, Array<{target:string, local:string}>>>,
+ *   namespaces?:Map<string, Map<string, Set<string>>>,
  *   defaults:Map<string, string>, starDefinitions?:Map<string, Set<string>>}} maps
  *   再导出映射。
  * @param {Map<string, Set<string>>} definitions - 文件 → 导出符号。
@@ -302,6 +333,14 @@ export function resolveReexportOrigins(barrel, name, maps, definitions) {
         origins.set(`${current.path}\u0000${localDefault}`, { path: current.path, name: localDefault })
         continue
       }
+    }
+    // `export * as ns from`（v83）：barrel 以 ns 名导出目标模块对象——
+    // 解析到真实模块文件（origin 名保留绑定名，下游 widening 语义无害）
+    const nsTargets = maps.namespaces?.get(current.path)?.get(current.name)
+    if (nsTargets && nsTargets.size === 1) {
+      const target = [...nsTargets][0]
+      origins.set(`${target}\u0000${current.name}`, { path: target, name: current.name })
+      continue
     }
     // 经星号到达时按 Python __all__/下划线规则收窄；其它情况用普通导出集
     const starNames = current.star ? maps.starDefinitions?.get(current.path) : null

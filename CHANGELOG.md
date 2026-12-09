@@ -5,6 +5,39 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.409.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: `export * as ns` reexports resolve namespace
+  bindings to the real module (parser v83)**: a barrel's
+  `export * as ns from './impl'` exported a namespace object named `ns`,
+  but the reexport edge carried no symbols (`reexportEdgeNames` returns
+  null for empty symbols), so the reexport maps never recorded it and a
+  consumer's `import { ns } from './barrel'` binding stopped at the
+  barrel — `ns.fn()` found no module-level `fn` there (unresolved), or
+  fell into the pool of all same-named definitions. The namespace name
+  now rides on the export-from edge (`edges[].namespace`, v82's carrier),
+  `buildReexportMaps` registers it in a dedicated `namespaces` table,
+  and `resolveReexportOrigins` resolves `ns` to the real module file —
+  `addImportBinding`'s existing unique-origin extension then carries the
+  consumer's binding through to `impl.js`, where the v79 module branch
+  attributes `ns.fn()` to the module-level definition. Multi-source
+  namespace reexports (two `export * as ns from` targets) stay
+  ambiguous — no unique evidence, no edge. Quantified (diag:calls,
+  v82 → v83; calls/unresolved/ambiguous/external): AITester
+  30,611/428/3,511/58,189 → **30,611**/428/**3,511**/58,189 and
+  skillspector 5,195/137/229/8,265 → **5,195**/137/**229**/8,265 —
+  zero delta (neither corpus uses `export * as ns`); recall gain is
+  covered by the new tests, including an end-to-end case through the
+  real `buildIndex` pipeline. Index fields unchanged; parser v83,
+  rebuild required for effect.
+- `test/callgraph.test.js` (+4, v83): `resolveReexportOrigins` resolves
+  the namespace reexport (and multi-source ambiguity); consumer binding
+  extends to the real module; `ns.fn()` attributes to the module
+  function; multi-source stays ambiguous (regression guard);
+  end-to-end through `buildIndex`.
+
 ## [0.408.0] - 2026-12-09
 
 ### Added

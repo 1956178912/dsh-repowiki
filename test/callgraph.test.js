@@ -16,6 +16,7 @@ import {
   buildCallEdges, buildImportBindings, callersFor, calleesFor,
   collectCallGraph, extractClassInheritance, MAX_CALL_SITES_PER_FILE, MAX_CALL_EDGES_PER_QUERY,
 } from '../src/callgraph.js'
+import { resolveReexportOrigins, buildReexportMaps } from '../src/reexports.js'
 
 /** 构造临时项目目录：相对路径 → 文件内容。 */
 function makeProject(files) {
@@ -2785,5 +2786,98 @@ test('端到端：import * as ns 的命名空间调用归因（v82）', async ()
   assert.deepEqual(doc.calls.filter(c => c.from === 'main.js'), [
     { from: 'main.js', fromSymbol: 'go', line: 4, to: 'impl.js', toSymbol: 'fn' },
   ], 'ns.fn() 经命名空间绑定归因到 impl.fn')
+  assert.equal(doc.stats.callsUnresolved, 0)
+})
+
+test('resolveReexportOrigins：export * as ns 再导出解析到真实模块（v83）', () => {
+  // barrel `export * as ns from './impl.js'`：ns 的来源是 impl.js 的模块
+  // 对象（origin 名保留绑定名）；多来源返回空（歧义）
+  const edges = [
+    { from: 'barrel.js', to: 'impl.js', kind: 'export-from', line: 1, namespace: 'ns' },
+  ]
+  const maps = buildReexportMaps(edges, [])
+  assert.deepEqual(resolveReexportOrigins('barrel.js', 'ns', maps, new Map()), [
+    { path: 'impl.js', name: 'ns' },
+  ], '命名空间再导出解析到 impl.js')
+  const edges2 = [
+    { from: 'barrel.js', to: 'impl-a.js', kind: 'export-from', line: 1, namespace: 'ns' },
+    { from: 'barrel.js', to: 'impl-b.js', kind: 'export-from', line: 2, namespace: 'ns' },
+  ]
+  const maps2 = buildReexportMaps(edges2, [])
+  assert.deepEqual(resolveReexportOrigins('barrel.js', 'ns', maps2, new Map()), [],
+    '多来源命名空间再导出判歧义')
+})
+
+test('buildCallEdges：export * as ns 再导出的 ns.fn() 归因到真实模块（v83）', () => {
+  // barrel.js `export * as ns from './impl.js'`：barrel 以 ns 名导出 impl
+  // 的模块对象；consumer 的具名导入 ns 经再导出表解析到 impl.js——
+  // ns.fn() 归因到 impl.js 的模块级函数（此前绑定止步 barrel，无同名
+  // 定义则未解析）
+  const files = [
+    { path: 'impl.js', lang: 'javascript',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    { path: 'barrel.js', lang: 'javascript', symbols: [], callSites: [] },
+    {
+      path: 'consumer.js', lang: 'javascript',
+      symbols: [{ name: 'go', kind: 'function', line: 5, endLine: 8 }],
+      callSites: [{ name: 'fn', line: 6, owner: 'go', receiver: 'ns' }],
+    },
+  ]
+  const edges = [
+    { from: 'barrel.js', to: 'impl.js', kind: 'export-from', line: 1, namespace: 'ns' },
+    { from: 'consumer.js', to: 'barrel.js', kind: 'import', line: 1, symbols: ['ns'] },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'consumer.js', fromSymbol: 'go', line: 6, to: 'impl.js', toSymbol: 'fn' },
+  ], 'ns.fn() 经命名空间再导出归因到 impl.fn')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：命名空间再导出多来源时保守不猜（v83 回归保险）', () => {
+  // barrel 两处 `export * as ns from` 不同模块：ns 的绑定歧义——
+  // 不解析，保持未解析（与多来源具名再导出同口径）
+  const files = [
+    { path: 'impl-a.js', lang: 'javascript',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    { path: 'impl-b.js', lang: 'javascript',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    { path: 'barrel.js', lang: 'javascript', symbols: [], callSites: [] },
+    {
+      path: 'consumer.js', lang: 'javascript',
+      symbols: [{ name: 'go', kind: 'function', line: 5, endLine: 8 }],
+      callSites: [{ name: 'fn', line: 6, owner: 'go', receiver: 'ns' }],
+    },
+  ]
+  const edges = [
+    { from: 'barrel.js', to: 'impl-a.js', kind: 'export-from', line: 1, namespace: 'ns' },
+    { from: 'barrel.js', to: 'impl-b.js', kind: 'export-from', line: 2, namespace: 'ns' },
+    { from: 'consumer.js', to: 'barrel.js', kind: 'import', line: 1, symbols: ['ns'] },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [], '多来源命名空间再导出不建边')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 1, '两个同名候选、绑定止步 barrel——歧义而非猜测')
+})
+
+test('端到端：export * as ns 再导出的命名空间调用归因（v83）', async () => {
+  // 真实管线：barrel `export * as ns from './impl.js'` → consumer
+  // `import { ns } from './barrel.js'` → ns.fn() 归因到 impl.fn
+  const dir = makeProject({
+    'impl.js': 'export function fn() {\n  return 1\n}\n',
+    'barrel.js': "export * as ns from './impl.js'\n",
+    'consumer.js': [
+      "import { ns } from './barrel.js'",
+      '',
+      'export function go() {',
+      '  return ns.fn()',
+      '}',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.filter(c => c.from === 'consumer.js'), [
+    { from: 'consumer.js', fromSymbol: 'go', line: 4, to: 'impl.js', toSymbol: 'fn' },
+  ], 'ns.fn() 经命名空间再导出归因到 impl.fn')
   assert.equal(doc.stats.callsUnresolved, 0)
 })

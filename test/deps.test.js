@@ -146,7 +146,9 @@ test('JS：`import * as ns` 记录 namespace 本地名，其他导入形态不�
   assert.equal(bySpec.get('./named').namespace, undefined, '具名导入无 namespace')
   assert.equal(bySpec.get('./default').namespace, undefined, '默认导入无 namespace')
   assert.equal(bySpec.get('node:os').namespace, undefined, '裸默认导入无 namespace')
-  assert.equal(bySpec.get('./ns').namespace, undefined, 'export * as ns 是导出侧，不记 namespace')
+  // v83：export * as ns 也记录 namespace——再导出表据此把 ns 解析到
+  // 真实模块文件（下游具名导入 ns 的绑定延伸）
+  assert.equal(bySpec.get('./ns').namespace, 'ns', 'export * as ns 记录 namespace（v83 起参与再导出解析）')
 })
 
 test('JS：多行 import/export-from 保留起始行与具名符号', () => {
