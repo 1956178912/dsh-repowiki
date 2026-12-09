@@ -1,7 +1,7 @@
 # 调用图基准报告
 
-- 版本：v0.405.0（索引 schema v10，解析器 v79）
-- 生成命令：`node scripts/bench-report.mjs /Users/wangchenyu/Workspace/AITester /Users/wangchenyu/Workspace/skillspector`（或 `npm run bench:report -- <目录 ...>`）
+- 版本：v0.406.0（索引 schema v10，解析器 v80）
+- 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
 ## 历史里程碑（趋势参考）
@@ -56,7 +56,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 175 | 138 | 80 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 66 | 22 | 86 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -101,20 +101,20 @@
 
 ## 当前真实仓库基准
 
-索引目录：`/Users/wangchenyu/Workspace/AITester`、`/Users/wangchenyu/Workspace/skillspector`。
+索引目录：`../AITester`、`../skillspector`。
 三组对照分别为完整归因、清空继承声明与不提供导入绑定；
 触顶语料的 calls 受全库边上限约束（解析器 v75 起 50,000，旧 20,000 曾静默丢弃最大语料约三分之一真边且诊断计数不完整——计数模式后另弃
 边数随 stats.callsEdgesDropped 披露），不能据此判断收益。
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 30611 | 58189 | 3511 | 428 | 140 | 1886 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 5195 | 8265 | 229 | 137 | 129 | 294 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 30611 | 58189 | 3511 | 428 | 140 | 1669 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 5195 | 8265 | 229 | 137 | 129 | 227 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
 | AITester | 30611 | 30600 | 428 | 428 |
-| skillspector | 5195 | 5195 | 137 | 153 |
+| skillspector | 5195 | 5195 | 137 | 137 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
@@ -124,7 +124,7 @@
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
 | AITester | 30611 | 29190 | 3511 | 4662 | 428 | 685 |
-| skillspector | 5195 | 4808 | 229 | 605 | 137 | 157 |
+| skillspector | 5195 | 4808 | 229 | 605 | 137 | 141 |
 
 ## 语义边界
 
