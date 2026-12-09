@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.411.0（索引 schema v10，解析器 v85）
+- 版本：v0.412.0（索引 schema v10，解析器 v86）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -108,13 +108,13 @@
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 30643 | 58189 | 3511 | 396 | 140 | 1773 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 5195 | 8265 | 229 | 137 | 129 | 259 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 30643 | 58191 | 3511 | 394 | 140 | 1830 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 5217 | 8267 | 229 | 113 | 129 | 262 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 30643 | 30632 | 396 | 396 |
-| skillspector | 5195 | 5195 | 137 | 137 |
+| AITester | 30643 | 30632 | 394 | 394 |
+| skillspector | 5217 | 5217 | 113 | 113 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
@@ -123,8 +123,8 @@
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 30643 | 29190 | 3511 | 4662 | 396 | 685 |
-| skillspector | 5195 | 4808 | 229 | 605 | 137 | 141 |
+| AITester | 30643 | 29190 | 3511 | 4662 | 394 | 683 |
+| skillspector | 5217 | 4830 | 229 | 605 | 113 | 117 |
 
 ## 语义边界
 
