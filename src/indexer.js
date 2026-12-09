@@ -3974,11 +3974,12 @@ function kotlinWildcardEdge(file, imp, resolveCtx, kotlinTypeNames) {
  * 构造一条依赖边记录（保留引用形态以区分 barrel 的 `export * from` 与
  * 普通命名空间导入；附行号与别名/排除信息）。
  * @param {{path:string}} file - 引用方文件。
- * @param {{kind?:string, line?:number, aliases?:Array, hidden?:Array}} imp - 导入记录。
+ * @param {{kind?:string, line?:number, aliases?:Array, hidden?:Array,
+ *   namespace?:string}} imp - 导入记录。
  * @param {string} resolved - 命中目标文件。
  * @param {string[]} symbols - 引用符号列表。
  * @returns {{from:string, to:string, kind:string, line?:number, symbols:string[],
- *   aliases?:Array, hidden?:Array}} 边记录。
+ *   aliases?:Array, hidden?:Array, namespace?:string}} 边记录。
  */
 function importEdgeRecord(file, imp, resolved, symbols) {
   return {
@@ -3992,6 +3993,9 @@ function importEdgeRecord(file, imp, resolved, symbols) {
     symbols,
     ...(Array.isArray(imp.aliases) && imp.aliases.length > 0 ? { aliases: imp.aliases } : {}),
     ...(Array.isArray(imp.hidden) && imp.hidden.length > 0 ? { hidden: imp.hidden } : {}),
+    // `import * as ns from './m'`（v53 记录 namespace）：ns 绑定整个
+    // 模块对象——仓库内目标时作为模块别名参与 receiver 收窄（v82）
+    ...(typeof imp.namespace === 'string' && imp.namespace ? { namespace: imp.namespace } : {}),
   }
 }
 

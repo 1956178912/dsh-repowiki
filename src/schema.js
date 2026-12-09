@@ -100,7 +100,12 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      缺失使 `mod.fn()` 归因不可用；具名符号别名（边带 symbols：Kotlin
  *      `import Foo as Bar`、PHP `use User as U`、Go `import f "pkg"`）
  *      仍走 collectEdgeSymbols 的具名路径，不进模块别名收窄；索引字段
- *      不变、重建索引后生效。 */
+ *      不变、重建索引后生效。解析器 v82 起 `import * as ns from './m'`
+ *      的命名空间绑定建立模块对象绑定（`edges[].namespace` 随边落盘，
+ *      buildImportBindings 登记 ns → 目标文件）——此前 namespace 只
+ *      参与外部证明（node: 协议），仓库内目标的 `ns.fn()`/`ns.Foo()`
+ *      无绑定可收窄；绑定建立后 v79 模块分支与 receiverScope 自动
+ *      对称生效，多文件绑定保守不猜；索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -249,8 +254,13 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v81：symbols 为空的单段 import-as 边建立模块别名绑定（`import impl as
  *       mod`、Dart `import 'm.dart' as p`、Rust `use m as p`——此前只收
  *       dotted 形态，单段模块绑定缺失使 `mod.fn()` 归因不可用）；具名
- *       符号别名（边带 symbols）仍走具名路径。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 81
+ *       符号别名（边带 symbols）仍走具名路径。旧缓存需重提取。
+ *  v82：`import * as ns from './m'` 的命名空间绑定建立模块对象绑定
+ *       （edges[].namespace 随边落盘）——此前 namespace 只参与外部证明
+ *       （node: 协议），仓库内目标的 ns.fn()/ns.Foo() 无绑定可收窄；
+ *       绑定建立后 v79 模块分支与 receiverScope 自动对称生效。旧缓存
+ *       需重提取。 */
+export const INDEX_PARSER_VERSION = 82
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

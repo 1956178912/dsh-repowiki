@@ -1860,6 +1860,28 @@ function collectModuleAliasBindings(edge, bindings, originsFor) {
 }
 
 /**
+ * 登记模块对象绑定（`import * as ns from './m'` 的 ns、`import m as
+ * alias` 的 alias）：本地名绑定整个模块对象，成员调用（ns.fn()）与
+ * 构造调用（new ns.Foo()）按目标文件收窄；不带原始导出名（命名空间
+ * 没有单一导出名，再导出链延伸不适用）。
+ * @param {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} bindings
+ *   导入绑定总表。
+ * @param {{from:string, to:string}} edge - 导入边。
+ * @param {string} local - 本地绑定名。
+ * @returns {void}
+ */
+function addModuleObjectBinding(bindings, edge, local) {
+  let locals = bindings.get(edge.from)
+  if (!locals) {
+    locals = new Map()
+    bindings.set(edge.from, locals)
+  }
+  const entry = locals.get(local) ?? { paths: new Set(), names: new Set() }
+  entry.paths.add(edge.to)
+  locals.set(local, entry)
+}
+
+/**
  * 用文件级依赖边建立「调用方文件 → 本地绑定名 → 可能的目标文件」映射。
  *
  * 只取显式的具名导入与别名（`import { foo as bar }`、`use Foo as Bar`、
@@ -1868,10 +1890,12 @@ function collectModuleAliasBindings(edge, bindings, originsFor) {
  * 若从多个目标导入，保留所有可能目标（仍是候选收窄，而不是猜测唯一来源）。
  * 别名还记录原始导出名：本地调用 `bar()` 由此可找到 `foo` 的定义候选。
  * 导入指向 barrel 时，若现有再导出链解析出**唯一**来源，则把绑定延伸到
- * 真实定义文件与原名；多来源或解析失败保持边目标，不猜测。
+ * 真实定义文件与原名；多来源或解析失败保持边目标，不猜测。`import * as
+ * ns` 的命名空间绑定（v82）不延伸再导出链——命名空间没有单一导出名。
  *
  * @param {Array<{from?:string, to?:string, kind?:string,
- *   symbols?:string[], aliases?:Array<{from?:string, to?:string}>}>} [edges]
+ *   symbols?:string[], aliases?:Array<{from?:string, to?:string}>,
+ *   namespace?:string}>} [edges]
  *   索引的文件级依赖边。
  * @param {Array<object>} [files] - 索引文件，提供再导出链解析所需的符号表。
  * @returns {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>}
@@ -1887,6 +1911,11 @@ export function buildImportBindings(edges, files = []) {
     if (edge.kind === 'export-from' || edge.kind === 'reexport') continue
     collectModuleAliasBindings(edge, bindings, originsFor)
     collectEdgeSymbols(edge, bindings, originsFor)
+    // `import * as ns from './m'`（v53 记录 namespace）：ns 绑定整个
+    // 模块对象——仓库内目标时作为模块别名参与 receiver 收窄（v82）
+    if (typeof edge.namespace === 'string' && edge.namespace) {
+      addModuleObjectBinding(bindings, edge, edge.namespace)
+    }
   }
   return bindings
 }
@@ -2265,6 +2294,38 @@ function referenceTargetCandidates(producer, file, ctx) {
 }
 
 /**
+ * 按一条纯引用来源记录归因候选池：ref 标记成立时，每条生产者都解析出
+ * 目标（`referenceTargetCandidates`），全部目标的并集替换候选池——同名
+ * 仓库候选是变量名巧合，引用来源的证据更强；任一绑定解析不到则放弃归因，
+ * 不拿半条证据猜。
+ * @param {Array<{path:string, parent?:string, name:string}>} candidates
+ *   候选数组（引用传递：找到引用目标时整体替换）。
+ * @param {{ref?:boolean, producer?:string, producers?:string[]}|null|undefined} origin
+ *   按调用点作用域查到的来源记录。
+ * @param {{path:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（classPaths/fileBindings/definitions）。
+ * @returns {boolean} 完成归因替换时为 true。
+ */
+function attributeViaReferenceOrigin(candidates, origin, file, ctx) {
+  if (!origin?.ref || typeof origin.producer !== 'string') return false
+  const producers = Array.isArray(origin.producers) && origin.producers.length > 0
+    ? origin.producers : [origin.producer]
+  const found = []
+  for (const producer of producers) {
+    const targets = referenceTargetCandidates(producer, file, ctx)
+    // 任一绑定解析不到：引用证据链不完整，保持同名候选原口径
+    if (targets.length === 0) return false
+    found.push(...targets)
+  }
+  const unique = [...new Map(found.map(item =>
+    [`${item.path}\u0000${item.parent ?? ''}\u0000${item.name}`, item])).values()]
+  if (unique.length === 0) return false
+  candidates.length = 0
+  candidates.push(...unique)
+  return true
+}
+
+/**
  * bare 调用与 self/this/cls 属性调用的**纯引用来源**归因：
  * `orig = Class.method`（无调用括号的纯引用）后 `orig(...)` 直接调用该方法/
  * 函数本体；`self.handler = mod.fn` 后的 `self.handler(...)` 同理由属性名
@@ -2275,9 +2336,7 @@ function referenceTargetCandidates(producer, file, ctx) {
  * （`cli_app._doctor_run_probe_matrix` → 该文件的模块级函数）；③ 裸标识符
  * 引用（`cb = handler` → 本文件定义或导入绑定指向的符号）。
  * `orig = Class.method()`（调用结果）不带 ref 标记，仍走原口径（orig 调的
- * 是返回值，语义不同）。多绑定时**每条**生产者都必须解析出目标，全部目标
- * 的并集替换候选池——同名仓库候选是变量名巧合，引用来源的证据更强；
- * 解析不全则放弃归因，不拿半条证据猜。非 self/this/cls receiver
+ * 是返回值，语义不同）。非 self/this/cls receiver
  * （含 `self.a.b.handler` 这类嵌套属性链 receiver 是中间段的形态）
  * 保持原口径。
  * @param {Array<{path:string, parent?:string, name:string}>} candidates
@@ -2293,47 +2352,17 @@ function applyReferenceOriginCandidates(candidates, site, file, ctx) {
   if (!fileOrigins) return
   const owner = typeof site.owner === 'string' ? site.owner : ''
   const parent = typeof site.ownerParent === 'string' ? site.ownerParent : ''
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
   // receiver 为 self/this/cls（单段自引用 receiver，`self.handler = mod.fn`
   // 后的 self.handler(...)）：属性名是调用名，按调用点作用域查纯引用来源，
   // 归因到被引用的符号本体（属性绑定记录的 owner 是所属类，
   // lookupOrigin 的类层查询正好命中）
-  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
-  if (receiver === 'self' || receiver === 'this' || receiver === 'cls') {
-    const origin = lookupOrigin(fileOrigins, site.name, owner, parent)
-    if (!origin?.ref || typeof origin.producer !== 'string') return
-    const producers = Array.isArray(origin.producers) && origin.producers.length > 0
-      ? origin.producers : [origin.producer]
-    const found = []
-    for (const producer of producers) {
-      const targets = referenceTargetCandidates(producer, file, ctx)
-      // 任一绑定解析不到：引用证据链不完整，保持同名候选原口径
-      if (targets.length === 0) return
-      found.push(...targets)
-    }
-    const unique = [...new Map(found.map(item =>
-      [`${item.path}\u0000${item.parent ?? ''}\u0000${item.name}`, item])).values()]
-    if (unique.length === 0) return
-    candidates.length = 0
-    candidates.push(...unique)
-    return
-  }
-  // 按调用名 + 所属作用域查来源（与 bareCallOriginIsExternal 同口径）
-  const origin = lookupOrigin(fileOrigins, site.name, owner, parent)
-  if (!origin?.ref || typeof origin.producer !== 'string') return
-  const producers = Array.isArray(origin.producers) && origin.producers.length > 0
-    ? origin.producers : [origin.producer]
-  const found = []
-  for (const producer of producers) {
-    const targets = referenceTargetCandidates(producer, file, ctx)
-    // 任一绑定解析不到：引用证据链不完整，保持同名候选原口径
-    if (targets.length === 0) return
-    found.push(...targets)
-  }
-  const unique = [...new Map(found.map(item =>
-    [`${item.path}\u0000${item.parent ?? ''}\u0000${item.name}`, item])).values()]
-  if (unique.length === 0) return
-  candidates.length = 0
-  candidates.push(...unique)
+  const name = receiver === 'self' || receiver === 'this' || receiver === 'cls'
+    ? site.name
+    : (receiver ? '' : site.name)
+  if (!name) return
+  attributeViaReferenceOrigin(candidates,
+    lookupOrigin(fileOrigins, name, owner, parent), file, ctx)
 }
 
 /**

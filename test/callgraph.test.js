@@ -1375,6 +1375,90 @@ test('buildCallEdges：receiver 绑定多文件（barrel）时不收窄构造候
   assert.equal(unresolved, 1, 'namespace 绑定两个文件时无唯一模块证据——保守保留召回缺口而非猜测')
 })
 
+test('buildImportBindings：import * as ns 的 namespace 建立模块对象绑定（v82）', () => {
+  // `import * as ns from './m'`（v53 记录 namespace）的 ns 绑定整个模块
+  // 对象——仓库内目标时作为模块别名参与 receiver 收窄（v82）
+  const edges = [
+    { from: 'main.js', to: 'impl.js', kind: 'import', line: 1,
+      symbols: ['*'], namespace: 'ns' },
+  ]
+  const bindings = buildImportBindings(edges, [])
+  assert.deepEqual([...bindings.get('main.js').get('ns').paths], ['impl.js'],
+    'namespace 本地名绑定目标文件')
+})
+
+test('buildCallEdges：ns.fn() 经命名空间绑定归因到模块级函数（v82）', () => {
+  // `import * as ns from './impl'` 后的 `ns.fn(...)`：此前 namespace 只
+  // 参与外部证明（node:fs），仓库内目标无绑定可收窄——现在按 v79 模块
+  // 分支收窄到 impl.js 的模块级同名定义，同名巧合不掺入
+  const files = [
+    { path: 'impl.js', lang: 'javascript',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    {
+      path: 'main.js', lang: 'javascript',
+      symbols: [{ name: 'go', kind: 'function', line: 5, endLine: 8 }],
+      callSites: [{ name: 'fn', line: 6, owner: 'go', receiver: 'ns' }],
+    },
+    { path: 'other.js', lang: 'javascript',
+      symbols: [{ name: 'fn', kind: 'function', line: 1, endLine: 2 }] },
+  ]
+  const edges = [
+    { from: 'main.js', to: 'impl.js', kind: 'import', line: 1,
+      symbols: ['*'], namespace: 'ns' },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'main.js', fromSymbol: 'go', line: 6, to: 'impl.js', toSymbol: 'fn' },
+  ], 'ns.fn() 归因到 impl.js 的模块级函数')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：ns.Foo() 构造调用限定到命名空间绑定文件（v82）', () => {
+  // `import * as ns from './impl'` 后的 `ns.Foo()`：receiverScope 把
+  // 构造归因限定到 impl.js 的类（多文件同名保持未解析，保守不猜）
+  const files = [
+    {
+      path: 'main.js', lang: 'javascript',
+      symbols: [{ name: 'go', kind: 'function', line: 5, endLine: 8 }],
+      callSites: [{ name: 'Foo', line: 6, owner: 'go', receiver: 'ns' }],
+    },
+    { path: 'impl.js', lang: 'javascript', symbols: [{ name: 'Foo', kind: 'class', line: 1 }] },
+    { path: 'other.js', lang: 'javascript', symbols: [{ name: 'Foo', kind: 'class', line: 1 }] },
+  ]
+  const edges = [
+    { from: 'main.js', to: 'impl.js', kind: 'import', line: 1,
+      symbols: ['*'], namespace: 'ns' },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'main.js', fromSymbol: 'go', line: 6, to: 'impl.js', toSymbol: 'Foo' },
+  ], 'ns.Foo() 限定到 impl.js 的类')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：命名空间绑定多文件（barrel）时保守不猜（v82 回归保险）', () => {
+  // namespace 绑定两个文件时 receiverScope 不给证据：构造调用保持未解析
+  // （与 import-as 别名多来源同口径）
+  const files = [
+    {
+      path: 'main.js', lang: 'javascript',
+      symbols: [{ name: 'go', kind: 'function', line: 5, endLine: 8 }],
+      callSites: [{ name: 'Widget', line: 6, owner: 'go', receiver: 'ns' }],
+    },
+    { path: 'barrel/a.js', lang: 'javascript', symbols: [{ name: 'Widget', kind: 'class', line: 1 }] },
+    { path: 'barrel/b.js', lang: 'javascript', symbols: [{ name: 'Widget', kind: 'class', line: 1 }] },
+  ]
+  const edges = [
+    { from: 'main.js', to: 'barrel/a.js', kind: 'import', line: 1, symbols: ['*'], namespace: 'ns' },
+    { from: 'main.js', to: 'barrel/b.js', kind: 'import', line: 1, symbols: ['*'], namespace: 'ns' },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [])
+  assert.equal(unresolved, 1, '多文件命名空间绑定保守保留召回缺口')
+})
+
 test('buildCallEdges：JS 的 Path 构造不套用 Python 类型白名单', () => {
   const files = [{
     path: 'task.js',
@@ -2681,5 +2765,25 @@ test('端到端：self.handler = mod.fn 的属性引用归因（v80）', async (
   const doc = await buildIndex(makeFakeFs(dir), dir)
   assert.deepEqual(doc.calls.map(c => [c.to, c.toSymbol]), [['pkg/mod.py', 'target']],
     '属性引用归因到 pkg/mod.py 的 target')
+  assert.equal(doc.stats.callsUnresolved, 0)
+})
+
+test('端到端：import * as ns 的命名空间调用归因（v82）', async () => {
+  // 真实管线：`import * as ns from './impl.js'` → `ns.fn()` 归因到
+  // impl.js 的模块级函数（namespace 边绑定建立后 v79 模块分支生效）
+  const dir = makeProject({
+    'impl.js': 'export function fn() {\n  return 1\n}\n',
+    'main.js': [
+      "import * as ns from './impl.js'",
+      '',
+      'export function go() {',
+      '  return ns.fn()',
+      '}',
+    ].join('\n'),
+  })
+  const doc = await buildIndex(makeFakeFs(dir), dir)
+  assert.deepEqual(doc.calls.filter(c => c.from === 'main.js'), [
+    { from: 'main.js', fromSymbol: 'go', line: 4, to: 'impl.js', toSymbol: 'fn' },
+  ], 'ns.fn() 经命名空间绑定归因到 impl.fn')
   assert.equal(doc.stats.callsUnresolved, 0)
 })

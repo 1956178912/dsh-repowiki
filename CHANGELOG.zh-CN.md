@@ -3,6 +3,27 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.408.0] - 2026-12-09
+
+- **调用图召回：`import * as ns` 命名空间绑定收窄 receiver 调用（解析器
+  v82）**：`import * as ns from './impl'` 后的 `ns.fn(...)` 对仓库内
+  目标无可用证据——`imports[].namespace`（v53）只参与外部证明（node:
+  协议模块），相对命名空间导入不产生绑定，`ns.fn()` 落入全仓库同名定义
+  的歧义池或保持未解析。现在 `edges[].namespace` 随边落盘，
+  buildImportBindings 登记命名空间名 → 目标文件的模块对象绑定，v79 模块
+  分支把 `ns.fn()` 收窄到绑定文件的模块级同名定义，receiverScope 把
+  `ns.Foo()` 构造调用限定到绑定文件；多文件命名空间绑定（barrel）保守
+  不猜。量化（v81→v82，调用/未解析/歧义/外部）：AITester 30,611/428/
+  3,511/58,189、skillspector 5,195/137/229/8,265——两语料均无相对命名
+  空间导入，增量 0；收益由 5 个新测试覆盖（含真实 buildIndex 端到端）。
+  索引字段不变，重建索引后生效。
+- **架构债务偿还**：`applyReferenceOriginCandidates`（v80 的 self
+  属性分支）把函数推到圈复杂度 17——架构门禁的基线棘轮对任何新高
+  复杂度函数报警，而 v80 验证读到陈旧缓存索引使回归未被发现。共享
+  归因核心抽为 `attributeViaReferenceOrigin`（bare 与 self 两条
+  路径都委托），复杂度回到 14、高复杂度函数归零；行为不变（v80 测试
+  套件钉住）。
+
 ## [0.407.0] - 2026-12-09
 
 - **调用图召回：单段模块别名建立绑定（`import impl as mod`，解析器 v81）**：

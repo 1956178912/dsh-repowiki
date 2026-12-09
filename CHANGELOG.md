@@ -5,6 +5,43 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.408.0] - 2026-12-09
+
+### Added
+
+- **Call-graph recall: `import * as ns` namespace bindings narrow receiver
+  calls (parser v82)**: `import * as ns from './impl'` followed by
+  `ns.fn(...)` had no usable evidence for repo-local targets —
+  `imports[].namespace` (v53) only fed the external proof (node:
+  protocol modules), so a relative namespace import produced no binding
+  and `ns.fn()` fell into the pool of all same-named definitions
+  (ambiguous) or stayed unresolved. `edges[].namespace` now rides on
+  the dependency edge, `buildImportBindings` registers the namespace
+  name as a module-object binding (ns → bound file), and the v79
+  module branch narrows `ns.fn()` to module-level definitions in the
+  bound file while receiverScope limits `ns.Foo()` constructor calls
+  to it. Multi-file namespace bindings (barrels) stay conservative —
+  no unique evidence, no narrowing. Quantified (diag:calls, v81 → v82;
+  calls/unresolved/ambiguous/external): AITester 30,611/428/3,511/58,189
+  → **30,611**/428/**3,511**/58,189 and skillspector 5,195/137/229/8,265
+  → **5,195**/137/**229**/8,265 — zero delta (neither corpus uses relative
+  namespace imports); recall gain is covered by the new tests, including
+  an end-to-end case through the real `buildIndex` pipeline. Index
+  fields unchanged; parser v82, rebuild required for effect.
+- `test/callgraph.test.js` (+5, v82): namespace binding; `ns.fn()`
+  attributes to the module function; `ns.Foo()` constructor limits to
+  the bound file; multi-file namespace bindings stay unresolved
+  (regression guard); end-to-end through `buildIndex`.
+- **Architecture debt paydown**: `applyReferenceOriginCandidates`
+  (v80's self-attribute branch) had pushed the function to cyclomatic
+  complexity 17 — the architecture gate's baseline ratchet flags any
+  new high-complexity function, and the v80 verification read a stale
+  cached index so the regression went unnoticed. The shared attribution
+  core is now extracted into `attributeViaReferenceOrigin` (both the
+  bare and self paths delegate), bringing max complexity back to 14
+  with zero high-complexity functions; behavior is unchanged (the
+  v80 test suite pins it).
+
 ## [0.407.0] - 2026-12-09
 
 ### Added
