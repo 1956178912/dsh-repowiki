@@ -3,6 +3,25 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.407.0] - 2026-12-09
+
+- **调用图召回：单段模块别名建立绑定（`import impl as mod`，解析器 v81）**：
+  `import impl as mod` 后的 `mod.fn(...)` 此前无可用证据——
+  `collectModuleAliasBindings` 只登记 dotted 形态（alias.from 含点），
+  单段模块别名不产生绑定，`mod.fn()` 落入全仓库同名定义的歧义池或保持
+  未解析。现在 **symbols 为空** 的 import-as 边一律登记模块对象绑定——
+  单段（`import impl as mod`）、dotted（`import pkg.mod as pm`，v69）与
+  Dart `import 'm.dart' as p` / Rust `use m as p` 对称形态同判；receiver
+  调用按 v79 模块分支收窄到绑定文件的模块级同名定义，构造调用经
+  receiverScope 限定到绑定文件。具名符号别名（边带 symbols：Kotlin
+  `import Foo as Bar`、PHP `use User as U`、Go `import f "pkg"`）仍走
+  collectEdgeSymbols 具名路径，不进模块别名收窄——symbols 为空才是
+  判据而非 dotted 形态。量化（v80→v81，调用/未解析/歧义/外部）：AITester
+  30,611/428/3,511/58,189、skillspector 5,195/137/229/8,265——两语料
+  4,902 处单段 import-as 均为 numpy/pandas 等外部包（无仓库边），增量
+  为 0；收益由 5 个新测试覆盖（含真实 buildIndex 端到端）。索引字段
+  不变，重建索引后生效。
+
 ## [0.406.0] - 2026-12-09
 
 - **调用图召回：self/this/cls 属性调用的纯引用归因（解析器 v80）**：

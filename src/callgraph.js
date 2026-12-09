@@ -1834,10 +1834,15 @@ function collectEdgeSymbols(edge, bindings, originsFor) {
 }
 
 /**
- * 模块对象别名：`import a.b.c as alias`（Python/JS 的 dotted import as
- * 形态，边 symbols 为空）。alias 的本地名可与 from-import 模块别名一样
- * 经 receiverScope 参与构造归因（`alias.Foo()` 限定到 alias 绑定的文件）；
- * alias.from 含 '.' 区分具名符号别名（`import { foo as bar }`）。
+ * 模块对象别名：`import a.b.c as alias` / `import impl as mod`（Python 的
+ * dotted 与单段模块导入、Dart `import 'm.dart' as p`、Rust `use m as p`
+ * 等，边 symbols 为空——模块导入不携带具名符号）。alias 的本地名经
+ * receiverScope 参与构造归因（`alias.Foo()` 限定到 alias 绑定的文件）、
+ * 经 candidatesByHint 的模块分支收窄 receiver 调用（`alias.fn()` 限定到
+ * 绑定文件的模块级同名定义）。具名符号别名（`import { foo as bar }`、
+ * Kotlin `import Foo as Bar`）的边带 symbols，由 collectEdgeSymbols 按
+ * 具名绑定登记，不进本函数——symbols 为空是"模块对象别名"的判据，
+ * 单段/dotted 形态同判。
  * @param {{from?:string, to?:string, symbols?:string[],
  *   aliases?:Array<{from?:string, to?:string}>}} edge - 导入边。
  * @param {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>} bindings
@@ -1848,7 +1853,7 @@ function collectModuleAliasBindings(edge, bindings, originsFor) {
   if (!Array.isArray(edge.aliases) || (Array.isArray(edge.symbols) && edge.symbols.length > 0)) return
   for (const alias of edge.aliases) {
     if (alias && typeof alias.to === 'string' && alias.to
-      && typeof alias.from === 'string' && alias.from.includes('.')) {
+      && typeof alias.from === 'string' && alias.from) {
       addImportBinding(bindings, edge, alias.to, alias.from, originsFor)
     }
   }

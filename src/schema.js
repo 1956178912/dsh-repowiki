@@ -93,7 +93,14 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      纯引用记录（cls.x 属性赋值与 self.x 对称登记），归因沿用 v78 的
  *      三种目标（类方法/模块成员/裸标识符）与"多绑定全部解析、解析不全
  *      放弃"口径；调用结果（无 ref）与嵌套属性链（`self.a.b.handler`）
- *      保持原口径；索引字段不变、重建索引后生效。 */
+ *      保持原口径；索引字段不变、重建索引后生效。解析器 v81 起 symbols
+ *      为空的**单段** import-as 边（`import impl as mod`、Dart
+ *      `import 'm.dart' as p`、Rust `use m as p`）同样建立模块别名
+ *      绑定——此前只收 dotted 形态（alias.from 含 '.'），单段模块绑定
+ *      缺失使 `mod.fn()` 归因不可用；具名符号别名（边带 symbols：Kotlin
+ *      `import Foo as Bar`、PHP `use User as U`、Go `import f "pkg"`）
+ *      仍走 collectEdgeSymbols 的具名路径，不进模块别名收窄；索引字段
+ *      不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -238,8 +245,12 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       查 receiverOrigins 的纯引用记录（cls.x 属性赋值与 self.x 对称
  *       登记、调用点 receiver 为 self/this/cls 时属性名进入来源提取范围），
  *       归因沿用 v78 的三种目标与多绑定全解析口径；调用结果（无 ref）与
- *       嵌套属性链（`self.a.b.handler`）保持原口径。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 80
+ *       嵌套属性链（`self.a.b.handler`）保持原口径。旧缓存需重提取。
+ *  v81：symbols 为空的单段 import-as 边建立模块别名绑定（`import impl as
+ *       mod`、Dart `import 'm.dart' as p`、Rust `use m as p`——此前只收
+ *       dotted 形态，单段模块绑定缺失使 `mod.fn()` 归因不可用）；具名
+ *       符号别名（边带 symbols）仍走具名路径。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 81
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
