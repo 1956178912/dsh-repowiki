@@ -2612,6 +2612,20 @@ function fullScopeInference(origins, inferOne, owner) {
 }
 
 /**
+ * 工厂返回类型查找（v103）：producer 是裸函数名（工厂函数）时查函数体
+ * `return ClassName(...)` 的返回类——receiver/链根推断的类型证据。
+ * @param {string} producer - 来源记录的 producer 链。
+ * @param {string} filePath - 引用所在文件。
+ * @param {object} ctx - 解析上下文（factoryTypes/classPaths）。
+ * @returns {string} 返回类名（空串=非工厂或无返回类）。
+ */
+function factoryTypeFor(producer, filePath, ctx) {
+  if (typeof producer !== 'string' || producer.includes('.')) return ''
+  const factoryType = ctx.factoryTypes?.get(filePath)?.get(producer)
+  return factoryType && ctx.classPaths.has(factoryType) ? factoryType : ''
+}
+
+/**
  * 引用链根的类型推断（v92，v96 起按调用点作用域优先，v97 起闭包链
  * 上溯）：`analyzer.build_prompt` 的链根 `analyzer` 是构造实例
  * （`analyzer = LLMAnalyzerBase(...)`）——经其来源记录（producer 链命中的
@@ -2635,7 +2649,9 @@ function inferClassFromInstanceRoot(root, file, ctx, owner = '') {
     if (!parsed) return null
     // v101：`new ClassName(...)` 的 chain（剥 new 后）即类名——构造调用
     // 是有效的类型证据（`analyzer = new Class(...)` 的类型即 Class）
-    return ctx.classPaths.has(parsed.chain) ? parsed.chain : null
+    if (ctx.classPaths.has(parsed.chain)) return parsed.chain
+    // v103：工厂函数（producer 是裸函数名）：查函数体返回类
+    return factoryTypeFor(record.producer, file.path, ctx) || null
   }
   // 优先调用点作用域：仅该作用域的记录参与（不一致即放弃——作用域内
   // 的绑定是唯一相关证据）
@@ -2994,7 +3010,10 @@ function inferredReceiverType(site, file, ctx) {
     if (!parsed) return null
     // v101：`new ClassName(...)` 的 chain（剥 new 后）即类名——构造调用
     // 是有效的类型证据（`x = new Class(...)` 的类型即 Class）
-    return ctx.classPaths.has(parsed.chain) ? parsed.chain : null
+    if (ctx.classPaths.has(parsed.chain)) return parsed.chain
+    // v103：工厂函数（`agent = _get_agent()`——producer 是裸函数名）：查
+    // 函数体的 `return ClassName(...)` 返回类
+    return factoryTypeFor(record.producer, file.path, ctx) || null
   }
   // 精确作用域 + 闭包链（v98——receiver 路径此前只有 receiverOriginFor 的
   // 三层作用域查找，缺闭包链与全作用域回退）
@@ -3452,10 +3471,13 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
   const paramTypes = new Map()
   // 作用域链（v97）：闭包父链追踪（file → scopes）
   const scopeChains = new Map()
+  // 工厂返回类型表（v103）：文件 → (工厂名 → 返回类名)
+  const factoryTypes = new Map()
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
     if (file.paramTypes) paramTypes.set(file.path, file.paramTypes)
     if (file.scopes) scopeChains.set(file.path, file.scopes)
+    if (file.factoryReturns) factoryTypes.set(file.path, file.factoryReturns)
   }
   // 文件路径 → 语言（跨文件再导出外部证明按定义文件的语言取外部表）
   const fileLangByPath = new Map(entries.map(f => [f?.path, f?.lang ?? '']))
@@ -3475,6 +3497,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
       moduleDotted: buildModuleDottedMap(entries),
       paramTypes,
       scopeChains,
+      factoryTypes,
     }
     for (const site of file.callSites ?? []) {
       const resolved = resolveCallSite(site, file, ctx)

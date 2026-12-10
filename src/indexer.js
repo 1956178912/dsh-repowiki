@@ -3655,6 +3655,7 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
       receiverOrigins: cached.receiverOrigins,
       paramTypes: cached.paramTypes,
       scopes: cached.scopes,
+      factoryReturns: cached.factoryReturns,
       ...(cached.callSitesTruncated ? { callSitesTruncated: true } : {}),
     }
     kind = 'reused'
@@ -3718,13 +3719,36 @@ function cacheEntryReusable(cached, digest, lang) {
 }
 
 /**
- * 从源码文本提取索引的五元组（符号/导入/调用点/继承/receiver 来源）。
- * 调用点与 receiver 赋值来源只依赖源码与符号行范围，无需 AST。
- * @param {string} text - 文件文本。
- * @param {string|undefined} lang - 语言。
- * @returns {{symbols:Array, imports:Array, callSites:Array,
- *   classInheritance:Array, receiverOrigins:Array}} 提取结果。
+ * 工厂返回类型（v103）：扫描函数/方法体的 `return ClassName(...)` /
+ * `return new ClassName(...)`——receiver/链根推断的 producer 是工厂函数名时
+ * 按返回类收窄（`agent = _get_agent()` 后的 `agent._call_llm(...)`）。
+ * 同一函数返回多个不同类（条件分支）时不记录（保守）。
+ * @param {string} text - 源码全文。
+ * @param {object[]} symbols - 文件符号（函数/方法的行区间）。
+ * @returns {Map<string, string>|null} 工厂名 → 返回类名（单类工厂）。
  */
+function extractFactoryReturns(text, symbols) {
+  const lines = text.split('\n')
+  /** @type {Map<string, Set<string>>} */
+  const returns = new Map()
+  for (const sym of symbols) {
+    if (!sym || (sym.kind !== 'function' && sym.kind !== 'method')) continue
+    if (!Number.isInteger(sym.line) || !Number.isInteger(sym.endLine)) continue
+    for (let i = sym.line - 1; i < sym.endLine && i < lines.length; i += 1) {
+      const m = /^\s*return\s+(?:new\s+)?([A-Z_][\w]*)\s*\(/.exec(lines[i])
+      if (!m) continue
+      const cls = m[1]
+      if (!returns.has(sym.name)) returns.set(sym.name, new Set())
+      returns.get(sym.name).add(cls)
+    }
+  }
+  const out = new Map()
+  for (const [name, classes] of returns) {
+    if (classes.size === 1) out.set(name, [...classes][0])
+  }
+  return out.size > 0 ? out : null
+}
+
 function extractFileParts(text, lang) {
   const symbols = extractSymbols(text, lang)
   const imports = extractImports(text, lang)
@@ -3738,6 +3762,9 @@ function extractFileParts(text, lang) {
     paramTypes: extracted.paramTypes,
     // 作用域链（v97）：闭包父链追踪所需的 scopes
     scopes: symbols.filter(sym => sym && SCOPE_KINDS.has(sym.kind)),
+    // 工厂返回类型（v103）：函数体 `return ClassName(...)` 的返回类——
+    // receiver/链根推断的 producer 是工厂函数名时按返回类收窄
+    factoryReturns: extractFactoryReturns(text, symbols),
     classInheritance: extractClassInheritance(text, lang),
     ...(extracted.callSitesTruncated ? { callSitesTruncated: true } : {}),
   }
@@ -3771,6 +3798,7 @@ function indexFileEntry(rel, lang, text, digest, parts) {
     receiverOrigins: parts.receiverOrigins,
     paramTypes: parts.paramTypes,
     scopes: parts.scopes,
+    factoryReturns: parts.factoryReturns,
   }
 }
 

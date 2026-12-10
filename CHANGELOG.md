@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.428.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: factory return types narrow receiver/root inference
+  (parser v103)**: `gen = _mk_generator()` (producer is the bare factory
+  function name) followed by `gen.generate(...)` had no type evidence — the
+  producer chain names a function, not a class, so both inference paths fell
+  back to the full-scope scan (which aborts on multi-class files). The
+  function body `return GeneratorAgent(...)` is now scanned at index time
+  (`extractFactoryReturns`), and `factoryTypeFor` resolves the factory's
+  return class when the producer is a bare name. Quantified (diag:calls,
+  v102 → v103; calls/unresolved/ambiguous/external): AITester
+  30,966/356/3,226/58,191 → **31,059**/**356**/**3,133**/58,191 —
+  **+93 true edges, −93 ambiguous** (factory-mediated receiver calls:
+  `gen.generate(...)`, `agent._call_llm(...)` through `_mk_generator` /
+  `_get_agent`); skillspector 5,316/112/131/8,267 → **5,319**/112/**128**/
+  8,267 — **+3 true edges**. Index fields unchanged; parser v103, rebuild
+  required for effect.
+- `test/callgraph.test.js` (+1, v103): a factory's return class narrows
+  receiver calls to the class's methods.
+
 ## [0.427.0] - 2026-12-10
 
 ### Added

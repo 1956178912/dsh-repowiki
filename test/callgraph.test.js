@@ -3983,3 +3983,45 @@ test('buildImportBindings：纯模块导入 import config 的模块对象绑定�
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('buildCallEdges：工厂返回类型的 receiver 收窄（v103）', () => {
+  // `gen = _mk_generator()`（producer 是裸函数名——工厂函数）的
+  // `gen.generate(...)`：查函数体 `return GeneratorAgent(...)` 的返回类收窄
+  const files = [
+    {
+      path: 'agents.py', lang: 'python',
+      symbols: [
+        { name: 'GeneratorAgent', kind: 'class', line: 1 },
+        { name: 'generate', kind: 'method', parent: 'GeneratorAgent', line: 2 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: '_mk_generator', kind: 'function', line: 10, endLine: 12 },
+        { name: '_build', kind: 'function', line: 14, endLine: 20 },
+      ],
+      scopes: [
+        { name: '_mk_generator', kind: 'function', line: 10, endLine: 12 },
+        { name: '_build', kind: 'function', line: 14, endLine: 20 },
+      ],
+      factoryReturns: new Map([['_mk_generator', 'GeneratorAgent']]),
+      receiverOrigins: [
+        { name: 'gen', producer: '_mk_generator', line: 11, owner: '_mk_generator' },
+        { name: 'gen', producer: 'GeneratorAgent', line: 16, owner: '_build' },
+        { name: 'gen', producer: '_mk_generator', line: 15, owner: '_build', ref: true },
+      ],
+      callSites: [
+        { name: 'generate', line: 11, owner: '_mk_generator', receiver: 'gen' },
+        { name: 'generate', line: 16, owner: '_build', receiver: 'gen' },
+      ],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: '_mk_generator', line: 11, to: 'agents.py', toSymbol: 'generate' },
+    { from: 'tests/t.py', fromSymbol: '_build', line: 16, to: 'agents.py', toSymbol: 'generate' },
+  ], 'gen.generate(...) 按工厂返回类归因到 GeneratorAgent.generate')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
