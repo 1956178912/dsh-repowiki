@@ -2887,26 +2887,77 @@ function externalByCrossFileBinding(name, ctx) {
 }
 
 /**
+ * 动态名（receiver/链根）的来源记录查找（v98）：精确作用域 →
+ * 闭包父链上溯（v97 口径，防环）。receiver 调用与引用链共用——
+ * `agent._call_llm(...)`（agent 是形参、绑定在外层函数 run_task）与
+ * spy 模式同口径。全作用域扫描由调用方按各自口径处理。
+ * @param {Map<string, object>|undefined} origins - 文件来源表。
+ * @param {string} name - receiver/链根名。
+ * @param {string} owner - 调用点作用域名。
+ * @param {{path:string}} file - 引用所在文件。
+ * @param {object} ctx - 解析上下文（scopeChains）。
+ * @returns {object|null} 命中的来源记录。
+ */
+function originRecordForDynamicName(origins, name, owner, file, ctx) {
+  if (!origins || !name) return null
+  // 精确作用域
+  if (owner) {
+    const exact = origins.get(`${owner}\u0000${name}`)
+    if (exact) return exact
+    // 闭包父链上溯（v97 口径）
+    const scopes = ctx.scopeChains?.get(file.path)
+    if (scopes) {
+      const current = scopes.find(s => s.name === owner && (s.kind === 'function' || s.kind === 'method'))
+      if (current) {
+        const seen = new Set([current])
+        let parent = enclosingParent(scopes, current)
+        while (parent !== null) {
+          if (parent.kind !== 'function' && parent.kind !== 'method') break
+          if (seen.has(parent)) break
+          seen.add(parent)
+          const record = origins.get(`${parent.name}\u0000${name}`)
+          if (record) return record
+          parent = enclosingParent(scopes, parent)
+        }
+      }
+    }
+  }
+  return null
+}
+
+/**
  * 从 receiver 的来源绑定推断 receiverType（`x = ClassName(...)` 构造结果
  * receiver 的类型即该类）：来源 producer 是仓库类名时返回类名，否则空串。
+ * v98 起接入闭包链上溯与全作用域回退（`originRecordForDynamicName` +
+ * `fullScopeInference`——receiver 路径此前只有三层作用域查找）。
  * 供 narrowByParent 的 receiverType 路径收窄同名方法候选。
  * @param {{receiver?:string}} site - 调用点。
  * @param {{path:string, lang?:string}} file - 所属文件条目。
- * @param {object} ctx - 解析上下文（receiverOrigins/classPaths）。
+ * @param {object} ctx - 解析上下文（receiverOrigins/classPaths/scopeChains）。
  * @returns {string} 推断的类型名（空串=无证据）。
  */
 function inferredReceiverType(site, file, ctx) {
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
   if (!receiver || !ctx.classPaths) return ''
-  const fileOrigins = ctx.receiverOrigins?.get(file.path)
-  if (!fileOrigins) return ''
-  const origin = receiverOriginFor(fileOrigins, site)
-  if (!origin) return ''
-  const parsed = parseProducerChain(origin.producer)
-  if (!parsed || parsed.ctor) return ''
-  // producer 是仓库类名（`x = ClassName(...)` / `x = new ClassName(...)`）
-  if (ctx.classPaths.has(parsed.chain)) return parsed.chain
-  return ''
+  const owner = typeof site.owner === 'string' ? site.owner : ''
+  const origins = ctx.receiverOrigins?.get(file.path)
+  if (!origins) return ''
+  const inferOne = (record) => {
+    if (!record || record.name !== receiver || typeof record.producer !== 'string') return null
+    const parsed = parseProducerChain(record.producer)
+    if (!parsed || parsed.ctor) return null
+    return ctx.classPaths.has(parsed.chain) ? parsed.chain : null
+  }
+  // 精确作用域 + 闭包链（v98——receiver 路径此前只有 receiverOriginFor 的
+  // 三层作用域查找，缺闭包链与全作用域回退）
+  const record = originRecordForDynamicName(origins, receiver, owner, file, ctx)
+  if (record) {
+    const inferred = inferOne(record)
+    if (inferred) return inferred
+    return '' // 记录存在但解析不到类——保守
+  }
+  // 全作用域（v92 口径）
+  return fullScopeInference(origins, inferOne, owner)
 }
 
 /**

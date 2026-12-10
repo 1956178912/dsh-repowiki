@@ -3854,3 +3854,39 @@ test('buildCallEdges：闭包链上溯的根类型推断（v97）', () => {
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('buildCallEdges：receiver 路径的闭包链与全作用域回退（v98）', () => {
+  // `agent._call_llm(...)`（agent 是形参、绑定在外层函数 run_task）——
+  // receiver 路径此前只有 receiverOriginFor 的三层作用域查找，缺闭包链与
+  // 全作用域回退（引用链路径 v97 已有）
+  const files = [
+    {
+      path: 'base_agent.py', lang: 'python',
+      symbols: [
+        { name: 'BaseAgent', kind: 'class', line: 1 },
+        { name: '_call_llm', kind: 'method', parent: 'BaseAgent', line: 2 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'run_task', kind: 'function', line: 10, endLine: 14 },
+        { name: '_generate_tests', kind: 'function', line: 4, endLine: 8 },
+      ],
+      scopes: [
+        { name: 'run_task', kind: 'function', line: 10, endLine: 14 },
+        { name: '_generate_tests', kind: 'function', line: 4, endLine: 8 },
+      ],
+      receiverOrigins: [
+        { name: 'agent', producer: 'BaseAgent', line: 11, owner: 'run_task' },
+      ],
+      callSites: [{ name: '_call_llm', line: 5, owner: '_generate_tests', receiver: 'agent' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: '_generate_tests', line: 5, to: 'base_agent.py', toSymbol: '_call_llm' },
+  ], 'agent._call_llm(...) 经闭包链归因到 BaseAgent._call_llm')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})

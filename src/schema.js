@@ -160,7 +160,10 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      索引字段不变、重建索引后生效。解析器 v97 起该推断增加闭包链上溯
  *      （调用点作用域无记录时沿父链找绑定作用域——spy 模式：引用赋值
  *      在更外层函数）；仍未命中时回退全作用域扫描。索引字段不变、
- *      重建索引后生效。 */
+ *      重建索引后生效。解析器 v98 起 receiver 路径的推断接入同一闭包链
+ *      与全作用域回退（originRecordForDynamicName——`agent._call_llm(...)`
+ *      的形参 receiver 绑定在外层函数的形态）。索引字段不变、重建索引
+ *      后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -357,8 +360,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v96：引用链根的类型推断按调用点作用域优先（同名根跨作用域多类绑定
  *      时收窄到调用点作用域的绑定）。旧缓存需重提取。
  *  v97：闭包链上溯（调用点作用域无记录时沿父链找绑定作用域——spy 模式
- *      的引用赋值在更外层函数）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 97
+ *      的引用赋值在更外层函数）。旧缓存需重提取。
+ *  v98：receiver 路径的推断接入同一闭包链与全作用域回退（originRecordFor-
+ *      DynamicName——形参 receiver 绑定在外层函数的形态）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 98
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

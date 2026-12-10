@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.423.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: receiver-path scope/closure inference (parser
+  v98)**: `agent._call_llm(...)` where `agent` is a function parameter
+  bound in an outer function (`agent = BaseAgent(...)` in `run_task`,
+  called from `_generate_tests`) had no type evidence — the receiver path's
+  `inferredReceiverType` only used `receiverOriginFor`'s three-layer scope
+  lookup, while the reference-chain path (v97) already had scope-priority →
+  closure-chain → full-scope fallback. The receiver path now shares the same
+  three-tier lookup (`originRecordForDynamicName` + `fullScopeInference`).
+  Quantified (diag:calls, v97 → v98; calls/unresolved/ambiguous/external):
+  AITester 30,917/358/3,274/58,191 → **30,952**/**358**/**3,238**/58,191
+  — **+35 true edges, −36 ambiguous** (receiver calls through parameters
+  bound in outer scopes); skillspector 5,289/112/159/8,267 → **5,316**/
+  **112**/**131**/8,267 — **+27 true edges, −28 ambiguous**. Largest single
+  recall gain of nine parser rounds. Index fields unchanged; parser v98,
+  rebuild required for effect.
+- `test/callgraph.test.js` (+1, v98): receiver-path closure-chain
+  attribution for parameter-bound receivers.
+
 ## [0.422.0] - 2026-12-10
 
 ### Added
