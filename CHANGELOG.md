@@ -5,6 +5,31 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.430.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: factory return annotations + cross-file factory
+  tables (parser v105)**: two gaps closed in one pass. (1) The annotation
+  gap: `get_event_bus() -> EventBus` returns a module-level singleton
+  (`return _bus`) — the body-construction scan never sees a `return Class()`
+  form, so the factory table missed it and `bus.clear(...)` stayed
+  ambiguous. Return annotations (`-> ClassName` / `-> ClassName | None`)
+  are now scanned alongside body constructions. (2) The cross-file gap:
+  the factory table was keyed by the *defining* file, but `factoryTypeFor`
+  looked it up by the *call-site* file — a factory in `event_bus.py` was
+  invisible to call sites in `scripts/tools/`. A global factory table
+  (name → union of return classes; conflicting returns across files stay
+  unresolved) now backs the per-file table. Quantified (diag:calls,
+  v104 → v105; calls/unresolved/ambiguous/external): AITester
+  31,086/356/3,085/58,191 → **31,107**/**356**/**3,085**/58,191 —
+  **+21 true edges** (`bus.clear/stats(...)` through `get_event_bus`,
+  `agent._call_llm(...)` through annotated factories); skillspector
+  5,320/112/126/8,267 → **5,320**/112/**126**/8,267 — unchanged. Index
+  fields unchanged; parser v105, rebuild required for effect.
+- `test/callgraph.test.js` (+1, v105): a cross-file factory with a
+  return annotation narrows receiver calls to the class's methods.
+
 ## [0.429.0] - 2026-12-10
 
 ### Added

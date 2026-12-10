@@ -3719,10 +3719,12 @@ function cacheEntryReusable(cached, digest, lang) {
 }
 
 /**
- * 工厂返回类型（v103）：扫描函数/方法体的 `return ClassName(...)` /
- * `return new ClassName(...)`——receiver/链根推断的 producer 是工厂函数名时
- * 按返回类收窄（`agent = _get_agent()` 后的 `agent._call_llm(...)`）。
- * 同一函数返回多个不同类（条件分支）时不记录（保守）。
+ * 工厂返回类型（v103/v105）：扫描函数/方法体的 `return ClassName(...)` /
+ * `return new ClassName(...)` 与签名的返回注解（`-> ClassName` / `-> ClassName
+ * | None`）——receiver/链根推断的 producer 是工厂函数名时按返回类收窄
+ * （`agent = _get_agent()` 后的 `agent._call_llm(...)`；`bus = get_event_bus()`
+ * 返回模块级单例——body 构造扫描够不到，注解是词法证据）。同一函数 body
+ * 与注解不一致（条件分支）时不记录（保守）。
  * @param {string} text - 源码全文。
  * @param {object[]} symbols - 文件符号（函数/方法的行区间）。
  * @returns {Map<string, string>|null} 工厂名 → 返回类名（单类工厂）。
@@ -3734,12 +3736,15 @@ function extractFactoryReturns(text, symbols) {
   for (const sym of symbols) {
     if (!sym || (sym.kind !== 'function' && sym.kind !== 'method')) continue
     if (!Number.isInteger(sym.line) || !Number.isInteger(sym.endLine)) continue
-    for (let i = sym.line - 1; i < sym.endLine && i < lines.length; i += 1) {
+    // 签名注解（v105）：`def f(...) -> ClassName` / `-> ClassName | None`
+    const sig = lines[sym.line - 1] ?? ''
+    const ann = /->\s*([A-Z_][\w]*)/.exec(sig)
+    if (ann) addReturn(returns, sym.name, ann[1])
+    // 函数体 return 构造
+    for (let i = sym.line; i < sym.endLine && i < lines.length; i += 1) {
       const m = /^\s*return\s+(?:new\s+)?([A-Z_][\w]*)\s*\(/.exec(lines[i])
       if (!m) continue
-      const cls = m[1]
-      if (!returns.has(sym.name)) returns.set(sym.name, new Set())
-      returns.get(sym.name).add(cls)
+      addReturn(returns, sym.name, m[1])
     }
   }
   const out = new Map()
@@ -3747,6 +3752,12 @@ function extractFactoryReturns(text, symbols) {
     if (classes.size === 1) out.set(name, [...classes][0])
   }
   return out.size > 0 ? out : null
+}
+
+/** 登记一个返回类（同一函数多来源合并；不一致即保守放弃）。 */
+function addReturn(returns, name, cls) {
+  if (!returns.has(name)) returns.set(name, new Set())
+  returns.get(name).add(cls)
 }
 
 function extractFileParts(text, lang) {

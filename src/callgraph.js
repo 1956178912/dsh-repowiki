@@ -2614,15 +2614,42 @@ function fullScopeInference(origins, inferOne, owner) {
 /**
  * 工厂返回类型查找（v103）：producer 是裸函数名（工厂函数）时查函数体
  * `return ClassName(...)` 的返回类——receiver/链根推断的类型证据。
+/**
+ * 全局工厂表（v105）：按文件表合并 producer 名 → 返回类集合——同名函数
+ * 多文件定义返回不同类时集合多于一（保守不用）。
+ * @param {Map<string, Map<string, string>>} factoryTypes - 文件 → 工厂表。
+ * @returns {Map<string, Set<string>>} producer 名 → 跨文件返回类集合。
+ */
+function buildFactoryTypesByName(factoryTypes) {
+  const out = new Map()
+  for (const perFile of factoryTypes.values()) {
+    for (const [name, cls] of perFile) {
+      if (!out.has(name)) out.set(name, new Set())
+      out.get(name).add(cls)
+    }
+  }
+  return out
+}
+
+/**
+ * 工厂返回类型查找（v103/v105）：producer 是裸函数名（工厂函数）时查
+ * 返回类——站点文件表优先（v103），未命中回退全局表（v105：工厂函数与
+ * 引用跨文件）。同名函数多文件返回不同类时全局集合多于一——保守不用。
  * @param {string} producer - 来源记录的 producer 链。
  * @param {string} filePath - 引用所在文件。
- * @param {object} ctx - 解析上下文（factoryTypes/classPaths）。
+ * @param {object} ctx - 解析上下文（factoryTypes/factoryTypesByName/classPaths）。
  * @returns {string} 返回类名（空串=非工厂或无返回类）。
  */
 function factoryTypeFor(producer, filePath, ctx) {
   if (typeof producer !== 'string' || producer.includes('.')) return ''
-  const factoryType = ctx.factoryTypes?.get(filePath)?.get(producer)
-  return factoryType && ctx.classPaths.has(factoryType) ? factoryType : ''
+  const local = ctx.factoryTypes?.get(filePath)?.get(producer)
+  if (local && ctx.classPaths.has(local)) return local
+  const global = ctx.factoryTypesByName?.get(producer)
+  if (global && global.size === 1) {
+    const [cls] = global
+    return ctx.classPaths.has(cls) ? cls : ''
+  }
+  return ''
 }
 
 /**
@@ -3472,7 +3499,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
   const paramTypes = new Map()
   // 作用域链（v97）：闭包父链追踪（file → scopes）
   const scopeChains = new Map()
-  // 工厂返回类型表（v103）：文件 → (工厂名 → 返回类名)
+  // 工厂返回类型表（v103/v105）：文件 → (工厂名 → 返回类名)
   const factoryTypes = new Map()
   for (const file of entries) {
     if (!file || typeof file.path !== 'string') continue
@@ -3480,6 +3507,8 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
     if (file.scopes) scopeChains.set(file.path, file.scopes)
     if (file.factoryReturns) factoryTypes.set(file.path, file.factoryReturns)
   }
+  // 全局工厂表（v105）：producer 名 → 跨文件合并的返回类集合
+  const factoryTypesByName = buildFactoryTypesByName(factoryTypes)
   // 文件路径 → 语言（跨文件再导出外部证明按定义文件的语言取外部表）
   const fileLangByPath = new Map(entries.map(f => [f?.path, f?.lang ?? '']))
   const calls = []
@@ -3499,6 +3528,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
       paramTypes,
       scopeChains,
       factoryTypes,
+      factoryTypesByName,
     }
     for (const site of file.callSites ?? []) {
       const resolved = resolveCallSite(site, file, ctx)

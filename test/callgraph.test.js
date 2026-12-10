@@ -4064,3 +4064,34 @@ test('buildCallEdges：精确记录不可解析时回退全作用域（v104）',
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('buildCallEdges：跨文件工厂 + 返回注解的 receiver 收窄（v105）', () => {
+  // `bus = get_event_bus()`（工厂在 event_bus.py、站点在另一文件——跨文件
+  // 工厂表）+ `-> EventBus` 注解（body 构造扫描够不到的单例形态）
+  const files = [
+    {
+      path: 'event_bus.py', lang: 'python',
+      symbols: [
+        { name: 'EventBus', kind: 'class', line: 1 },
+        { name: 'clear', kind: 'method', parent: 'EventBus', line: 2 },
+        { name: 'get_event_bus', kind: 'function', line: 5, endLine: 6 },
+      ],
+      factoryReturns: new Map([['get_event_bus', 'EventBus']]),
+    },
+    {
+      path: 'scripts/t.py', lang: 'python',
+      symbols: [{ name: 'probe_bus', kind: 'function', line: 1, endLine: 4 }],
+      scopes: [{ name: 'probe_bus', kind: 'function', line: 1, endLine: 4 }],
+      receiverOrigins: [
+        { name: 'bus', producer: 'get_event_bus', line: 2, owner: 'probe_bus' },
+      ],
+      callSites: [{ name: 'clear', line: 3, owner: 'probe_bus', receiver: 'bus' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'scripts/t.py', fromSymbol: 'probe_bus', line: 3, to: 'event_bus.py', toSymbol: 'clear' },
+  ], '跨文件工厂的 bus.clear(...) 归因到 EventBus.clear')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
