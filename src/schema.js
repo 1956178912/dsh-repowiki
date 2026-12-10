@@ -180,7 +180,9 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      后生效。解析器 v103 起工厂函数（`return ClassName(...)`）的
  *      返回类型参与 receiver/链根推断——producer 是裸函数名时查函数体
  *      返回类收窄（`agent = _get_agent()` 后的 `agent._call_llm(...)`）。
- *      索引字段不变、重建索引后生效。 */
+ *      索引字段不变、重建索引后生效。解析器 v104 起精确/闭包记录不可解析
+ *      （producer 是未登记的工厂）时不保守放弃，回退全作用域（其他作用域
+ *      记录的裸类名 producer 可解析）。索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -389,8 +391,9 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v102：纯模块导入（`import config`）的本地名绑定整个模块对象——receiver
  *      构造调用按模块文件的类收窄。旧缓存需重提取。
  *  v103：工厂函数（`return ClassName(...)`）的返回类型参与 receiver/链根推断。
- *      旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 103
+ *      旧缓存需重提取。
+ *  v104：精确/闭包记录不可解析时不保守放弃，回退全作用域。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 104
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

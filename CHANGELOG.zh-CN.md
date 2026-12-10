@@ -3,6 +3,22 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.429.0] - 2026-12-10
+
+- **receiver 推断：精确记录不可解析时回退全作用域（解析器 v104）**：
+  调用点自身作用域内的 gen 记录 producer 是未登记的工厂
+  （`_real_gen_with_mocked_llm`——函数体无 `return Class(...)`）时，
+  inferredReceiverType 保守放弃而非咨询其他作用域的记录——per-test
+  setUp 里的 `gen.generate(...)` 保持歧义（兄弟方法绑定了
+  `gen = GeneratorAgent(...)`）。精确/闭包记录现在只是首次尝试；不可
+  解析时落穿到全作用域扫描（有 owner 时跳过不可解析记录）。量化
+  （v103→v104，调用/未解析/歧义/外部）：AITester 31,059/356/3,133/
+  58,191→**31,086**/**356**/**3,106**/58,191——**+27 真边、−27 歧义**
+  （per-test-setup 的 receiver 调用：test_generator_pure_logic.py 的
+  gen.generate(...)——10 条边现已解析）；skillspector 5,319/112/128/
+  8,267→**5,320**/**112**/**127**/8,267——**+1 真边**。索引字段不变，
+  重建索引后生效。
+
 ## [0.428.0] - 2026-12-10
 
 - **调用图召回：工厂返回类型收窄 receiver/根推断（解析器 v103）**：

@@ -5,6 +5,29 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.429.0] - 2026-12-10
+
+### Added
+
+- **Receiver inference: unresolvable exact-scope records fall back to full
+  scope (parser v104)**: when the call site's own scope held a `gen` record
+  whose producer was an unregistered factory (`_real_gen_with_mocked_llm` —
+  function body without `return Class(...)`), `inferredReceiverType` aborted
+  conservatively instead of consulting the other scopes' records — so
+  `gen.generate(...)` inside per-test setups stayed ambiguous even though
+  sibling methods bound `gen = GeneratorAgent(...)`. The exact/closure record
+  is now only a first attempt; an unresolvable one falls through to the
+  full-scope scan (which, with an owner, skips unresolvable records).
+  Quantified (diag:calls, v103 → v104; calls/unresolved/ambiguous/external):
+  AITester 31,059/356/3,133/58,191 → **31,086**/**356**/**3,106**/58,191 —
+  **+27 true edges, −27 ambiguous** (per-test-setup receiver calls:
+  `gen.generate(...)` in test_generator_pure_logic.py, 10 edges now resolve);
+  skillspector 5,319/112/128/8,267 → **5,320**/112/**127**/8,267 —
+  **+1 true edge**. Index fields unchanged; parser v104, rebuild required
+  for effect.
+- `test/callgraph.test.js` (+1, v104): an unresolvable exact-scope record
+  falls back to the resolvable record in another scope.
+
 ## [0.428.0] - 2026-12-10
 
 ### Added

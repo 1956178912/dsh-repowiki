@@ -4025,3 +4025,42 @@ test('buildCallEdges：工厂返回类型的 receiver 收窄（v103）', () => {
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('buildCallEdges：精确记录不可解析时回退全作用域（v104）', () => {
+  // 站点作用域内的记录 producer 是未登记的工厂（`_real_gen`——函数体无
+  // return Class(...)）——不保守放弃，回退全作用域（其他作用域记录
+  // producer 是裸类名，可解析）
+  const files = [
+    {
+      path: 'agents.py', lang: 'python',
+      symbols: [
+        { name: 'GeneratorAgent', kind: 'class', line: 1 },
+        { name: 'generate', kind: 'method', parent: 'GeneratorAgent', line: 2 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'TestX', kind: 'class', line: 1, endLine: 12 },
+        { name: 'test_a', kind: 'method', parent: 'TestX', line: 2, endLine: 5 },
+        { name: 'test_b', kind: 'method', parent: 'TestX', line: 7, endLine: 10 },
+      ],
+      scopes: [
+        { name: 'TestX', kind: 'class', line: 1, endLine: 12 },
+        { name: 'test_a', kind: 'method', line: 2, endLine: 5 },
+        { name: 'test_b', kind: 'method', line: 7, endLine: 10 },
+      ],
+      receiverOrigins: [
+        { name: 'gen', producer: '_real_gen', line: 3, owner: 'test_a' }, // 不可解析
+        { name: 'gen', producer: 'GeneratorAgent', line: 8, owner: 'test_b' }, // 裸类名可解析
+      ],
+      callSites: [{ name: 'generate', line: 9, owner: 'test_b', receiver: 'gen' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_b', line: 9, to: 'agents.py', toSymbol: 'generate' },
+  ], 'test_b 作用域的记录可解析——归因到 GeneratorAgent.generate')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})

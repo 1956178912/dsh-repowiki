@@ -3021,7 +3021,8 @@ function inferredReceiverType(site, file, ctx) {
   if (record) {
     const inferred = inferOne(record)
     if (inferred) return inferred
-    return '' // 记录存在但解析不到类——保守
+    // v104：精确/闭包记录不可解析（如 producer 是未登记的工厂）——不保守
+    // 放弃，回退全作用域（其他作用域的记录可能解析出类）
   }
   // 全作用域（v92 口径）
   return fullScopeInference(origins, inferOne, owner)
