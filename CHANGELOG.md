@@ -5,6 +5,32 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.417.0] - 2026-12-10
+
+### Added
+
+- **Reference attribution: instance-attribute chains infer the root's type
+  class (parser v92)**: `original_build = analyzer.build_prompt` where
+  `analyzer = LLMAnalyzerBase(...)` (spy-wrap pattern: the reference is
+  assigned in one scope, called from a nested spy function) had no
+  attribution — the two-segment chain root `analyzer` is an instance,
+  not a class, so `classMethodCandidates` missed and `moduleMemberCandidates`
+  found nothing. `referenceTargetCandidates` now infers the root's type
+  class by cross-scanning the root name's origin records (producer chains
+  naming a repository class = the constructed instance's type) and
+  attributes to that class's same-named methods. Guards: the root name
+  bound to different classes in different scopes (multi-class files) stay
+  unresolved — no unique evidence. Quantified (diag:calls, v91 → v92;
+  calls/unresolved/ambiguous/external): AITester 30,896/372/3,280/58,191
+  → **30,896**/372/3,280/58,191 and skillspector 5,286/113/160/8,267 →
+  **5,286**/113/160/8,267 — zero delta (both corpora bind the spy pattern's
+  root to multiple classes); the capability is covered by unit tests for
+  single-class-instance files. Index fields unchanged; parser v92, rebuild
+  required for effect.
+- `test/callgraph.test.js` (+2, v92): instance-attribute chain attributes
+  to the inferred class method (single-class binding); multi-class root
+  bindings stay unresolved (regression guard).
+
 ## [0.416.0] - 2026-12-10
 
 ### Added

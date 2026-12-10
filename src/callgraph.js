@@ -2429,16 +2429,33 @@ function resolveViaBinding(name, binding, ctx, depth) {
 }
 
 /**
- * 单个纯引用生产者 → 被引用的仓库符号候选。裸标识符、两段链
- * （`Class.method` / `mod.fn`）与三段链（`mod.Class.method`——链根经
- * 唯一导入绑定解析到仓库文件、中段是该文件声明的类，v87）。更长的链
- * 与嵌套类形态（`Class.Inner.method`、`pkg.mod.fn`）没有逐段证据，
- * 按末段猜会在同名文件里建假边。
- * @param {string} producer - 纯引用生产者链。
+ * 引用链根的类型推断（v92）：`analyzer.build_prompt` 的链根 `analyzer` 是
+ * 构造实例（`analyzer = LLMAnalyzerBase(...)`）——经其来源记录（producer
+ * 链命中的仓库类名）推断类型类，归因到该类的同名方法。跨作用域扫描
+ * 根名的全部来源记录（引用赋值与根绑定可能在不同函数——如 spy 包装
+ * 模式），仅当全部可解析记录推断出同一类时才采用。
+ * @param {string} root - 链根名。
  * @param {{path:string}} file - 引用所在文件。
- * @param {object} ctx - 解析上下文（classPaths/fileBindings/definitions）。
- * @returns {Array<{path:string, name:string, parent?:string}>} 候选（空=解析不到）。
+ * @param {object} ctx - 解析上下文（receiverOrigins/classPaths）。
+ * @returns {string} 推断的类名（空串=无证据）。
  */
+function inferClassFromInstanceRoot(root, file, ctx) {
+  if (!root || ctx.classPaths?.has(root)) return ''
+  const origins = ctx.receiverOrigins?.get(file.path)
+  if (!origins) return ''
+  // 跨作用域扫描根名的全部来源记录（引用赋值与根绑定可能在不同函数——
+  // 如 spy 包装模式）；仅当全部可解析记录推断出同一类时才采用
+  const inferred = new Set()
+  for (const record of origins.values()) {
+    if (record.name !== root || typeof record.producer !== 'string') continue
+    const parsed = parseProducerChain(record.producer)
+    if (!parsed || parsed.ctor) continue
+    if (ctx.classPaths.has(parsed.chain)) inferred.add(parsed.chain)
+    else return '' // 一条记录解析不到类——保守放弃
+  }
+  return inferred.size === 1 ? [...inferred][0] : ''
+}
+
 function referenceTargetCandidates(producer, file, ctx) {
   const parsed = parseProducerChain(producer)
   if (!parsed || parsed.ctor) return []
@@ -2446,7 +2463,15 @@ function referenceTargetCandidates(producer, file, ctx) {
   if (segments.length === 1) return bareReferenceCandidates(segments[0], file, ctx)
   if (segments.length === 2) {
     const methods = classMethodCandidates(parsed.root, segments[1], ctx)
-    return methods.length > 0 ? methods : moduleMemberCandidates(parsed.root, segments[1], ctx)
+    if (methods.length > 0) return methods
+    // v92：链根是实例名（`analyzer.build_prompt`）——经来源记录推断其
+    // 类型类，归因到该类的同名方法；无证据时回退模块成员口径
+    const inferred = inferClassFromInstanceRoot(parsed.root, file, ctx)
+    if (inferred) {
+      const inferredMethods = classMethodCandidates(inferred, segments[1], ctx)
+      if (inferredMethods.length > 0) return inferredMethods
+    }
+    return moduleMemberCandidates(parsed.root, segments[1], ctx)
   }
   // `mod.Class.method`（v87）：链根经唯一导入绑定解析到仓库文件，中段是
   // 该文件声明的类——归因该类在绑定文件中的同名方法；绑定多来源、类不在

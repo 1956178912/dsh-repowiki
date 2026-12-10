@@ -139,8 +139,11 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      v90 起裸标识符引用经导入绑定文件的模块顶层别名赋值
  *      （`alias = original`，origin 记录 producer 为裸标识符）解析到
  *      original 的定义（深度上限防循环别名）；v91 修复闭包父链上溯的
- *      无限振荡（互相包含的作用域区间）——visited 集合保证终止。
- *      索引字段不变、重建索引后生效。 */
+ *      无限振荡（互相包含的作用域区间）——visited 集合保证终止。解析器
+ *      v92 起两段链的链根为实例名（`analyzer.build_prompt`——`analyzer =
+ *      ClassName(...)` 构造实例）时，经跨作用域扫描根名的来源记录推断其
+ *      类型类（producer 链命中的仓库类名），归因到该类的同名方法；多类
+ *      绑定不唯一时保守放弃。索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -323,8 +326,11 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *      （`alias = original`——如 _m1_metrics 的 _suite_has_effective_pass
  *      = suite_has_effective_pass，深度上限防循环）。
  *  v91：闭包父链上溯的无限振荡修复（互相包含的作用域区间——对象字面量
- *      方法形态），visited 集合保证终止。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 91
+ *      方法形态），visited 集合保证终止。旧缓存需重提取。
+ *  v92：两段链链根为实例名（`analyzer.build_prompt`——analyzer 是构造
+ *      实例）时经跨作用域扫描根名来源记录推断类型类，归因到该类的同名
+ *      方法；多类绑定保守放弃。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 92
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

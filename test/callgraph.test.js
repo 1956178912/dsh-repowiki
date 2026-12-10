@@ -3488,3 +3488,73 @@ test('extractReceiverOrigins：重名闭包搬运与单实例口径一致（v91 
   assert.equal(closure.length, 1, '单实例闭包搬运不变')
   assert.equal(closure[0]?.producer, 'Target.run')
 })
+
+test('buildCallEdges：实例属性引用的根类型推断（v92，单类绑定）', () => {
+  // `analyzer = LLMAnalyzerBase(...)`（构造实例）后的
+  // `original_build = analyzer.build_prompt` + bare 调用：链根 analyzer
+  // 经来源记录推断类型类，归因到该类的同名方法
+  const files = [
+    {
+      path: 'analyzer.py', lang: 'python',
+      symbols: [
+        { name: 'LLMAnalyzerBase', kind: 'class', line: 1, endLine: 4 },
+        { name: 'build_prompt', kind: 'method', parent: 'LLMAnalyzerBase', line: 2, endLine: 3 },
+        { name: 'build_prompt', kind: 'function', line: 10, endLine: 11 }, // 同名巧合
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'TestX', kind: 'class', line: 1, endLine: 12 },
+        { name: 'test_x', kind: 'method', parent: 'TestX', line: 2, endLine: 11 },
+        { name: '_spy', kind: 'method', parent: 'TestX', line: 8, endLine: 10 },
+      ],
+      receiverOrigins: [
+        { name: 'analyzer', producer: 'LLMAnalyzerBase', line: 3, owner: 'test_x' },
+        { name: 'original_build', producer: 'analyzer.build_prompt', line: 5, owner: 'test_x', ref: true },
+        { name: 'original_build', producer: 'analyzer.build_prompt', line: 9, owner: '_spy', ref: true },
+      ],
+      callSites: [{ name: 'original_build', line: 10, owner: '_spy', ownerParent: 'TestX', receiver: '' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: '_spy', line: 10, to: 'analyzer.py', toSymbol: 'build_prompt' },
+  ], 'original_build(...) 归因到 LLMAnalyzerBase.build_prompt（根类型推断）')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：根名多类绑定时保守不猜（v92 回归保险）', () => {
+  // 不同作用域把 analyzer 绑定到不同类（LLMAnalyzerBase / Other）：
+  // 跨作用域扫描推断不唯一——保守放弃
+  const files = [
+    {
+      path: 'analyzer.py', lang: 'python',
+      symbols: [
+        { name: 'LLMAnalyzerBase', kind: 'class', line: 1 },
+        { name: 'build_prompt', kind: 'method', parent: 'LLMAnalyzerBase', line: 2 },
+        { name: 'Other', kind: 'class', line: 5 },
+        { name: 'build_prompt', kind: 'method', parent: 'Other', line: 6 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'TestX', kind: 'class', line: 1, endLine: 14 },
+        { name: 'test_a', kind: 'method', parent: 'TestX', line: 2, endLine: 6 },
+        { name: 'test_b', kind: 'method', parent: 'TestX', line: 8, endLine: 12 },
+        { name: '_spy', kind: 'method', parent: 'TestX', line: 10, endLine: 12 },
+      ],
+      receiverOrigins: [
+        { name: 'analyzer', producer: 'LLMAnalyzerBase', line: 3, owner: 'test_a' },
+        { name: 'analyzer', producer: 'Other', line: 9, owner: 'test_b' },
+        { name: 'original_build', producer: 'analyzer.build_prompt', line: 11, owner: '_spy', ref: true },
+      ],
+      callSites: [{ name: 'original_build', line: 12, owner: '_spy', ownerParent: 'TestX', receiver: '' }],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '多类绑定保守不猜')
+  assert.equal(unresolved, 1)
+})

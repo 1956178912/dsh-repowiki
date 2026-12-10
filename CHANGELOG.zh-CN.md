@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.417.0] - 2026-12-10
+
+- **引用归因：实例属性链推断链根的类型类（解析器 v92）**：
+  `original_build = analyzer.build_prompt`（analyzer 是
+  `LLMAnalyzerBase(...)` 构造实例，spy 包装模式：引用赋值与调用在不同
+  作用域）此前无归因——两段链的链根 analyzer 是实例而非类，
+  classMethodCandidates 未命中、moduleMemberCandidates 落空。
+  referenceTargetCandidates 现在经跨作用域扫描根名的来源记录（producer
+  链命中的仓库类名即构造实例的类型）推断类型类，归因到该类的同名方法。
+  保守边界：根名在不同作用域绑定到不同类（多类文件）保持未解析——无
+  唯一证据。量化（v91→v92，调用/未解析/歧义/外部）：AITester
+  30,896/372/3,280/58,191、skillspector 5,286/113/160/8,267——均零增量
+  （两语料的 spy 模式根名均多类绑定）；能力由单类实例文件的单元测试
+  覆盖。索引字段不变，重建索引后生效。
+
 ## [0.416.0] - 2026-12-10
 
 - **调用图召回：跨文件模块顶层别名解析（`alias = original`，解析器
