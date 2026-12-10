@@ -5,6 +5,33 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.418.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: dynamic import-literal receivers attribute through the
+  module binding (parser v93)**: `tr = importlib.import_module("src.x.y")`
+  followed by `tr.fn(...)` / `tr.Class(...)` / `fn = gen.normalize_key` +
+  bare calls had no evidence — the string-literal argument vanishes under
+  source masking (both the origin extraction and the module path are
+  unavailable from masked text). The dynamic-import binding is now extracted
+  from the *raw* text (`extractDynamicModuleBindings`), its origin record's
+  producer carries the module dotted path, `buildModuleDottedMap` maps dotted
+  paths to repo files (all package suffixes), and `dynamicModuleCandidates`
+  attributes receiver calls and reference chains to the module file's
+  top-level definitions (including classes declared in the module file).
+  Guards: dotted paths not mapping to a repo file stay unresolved. The
+  same resolution feeds the v78 reference chain (`key = gen.normalize_key`).
+  Quantified (diag:calls, v92 → v93; calls/unresolved/ambiguous/external):
+  AITester 30,896/372/3,280/58,191 → **30,912**/**359**/**3,277**/58,191
+  — **+16 true edges, −13 unresolved, −3 ambiguous** (dynamic-import
+  receivers: `tr.reset_trace_file_locks()`, `gen.normalize_example_key`
+  reference chains, …, sampled and verified); skillspector unchanged.
+  Index fields unchanged; parser v93, rebuild required for effect.
+- `test/callgraph.test.js` (+3, v93): dynamic-import receiver attribution
+  (function + class in module file); reference chain through a dynamic
+  import instance; non-repo dotted paths stay unresolved (regression guard).
+
 ## [0.417.0] - 2026-12-10
 
 ### Added

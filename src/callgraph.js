@@ -1492,15 +1492,42 @@ function receiversFromSites(sites) {
 }
 
 /**
+ * 动态导入字面量绑定（v93）：`tr = importlib.import_module("src.x.y")` /
+ * `__import__("src.x.y")`——字符串字面量参数在遮蔽后丢失，须从原始文本
+ * 提取；来源记录 producer 记模块点链，供 receiver 调用按模块绑定归因。
+ * @param {string} text - 原始源码全文。
+ * @param {string} lang - 语言 id（仅 python）。
+ * @param {object[]} symbols - 文件符号（作用域归属用）。
+ * @param {Set<string>|null} wanted - 本文件用作 receiver/调用的名字。
+ * @returns {Array<{name:string, producer:string, line:number, owner:string}>}
+ *   动态模块绑定来源记录。
+ */
+function extractDynamicModuleBindings(text, lang, symbols, wanted) {
+  if (lang !== 'python' || typeof text !== 'string') return []
+  const scopes = (Array.isArray(symbols) ? symbols : []).filter(sym =>
+    sym && SCOPE_KINDS.has(sym.kind) && typeof sym.name === 'string'
+    && Number.isInteger(sym.line) && Number.isInteger(sym.endLine))
+  /** @type {Array<{name:string, producer:string, line:number, owner:string}>} */
+  const out = []
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /^\s*([A-Za-z_]\w*)\s*=\s*(?:importlib\.)?(?:import_module|__import__)\(\s*['"]([^'"]+)['"]/.exec(lines[i])
+    if (!m) continue
+    if (wanted && !wanted.has(m[1])) continue
+    const scope = enclosingScope(scopes, i + 1)
+    out.push({ name: m[1], producer: m[2], line: i + 1, owner: scope ? scope.name : '' })
+  }
+  return out
+}
+
+/**
  * 从源码文本提取调用点与 receiver 赋值来源（单次遮蔽，供索引一次落盘）。
+ * 动态导入字面量绑定从原始文本并入（v93——字面量在遮蔽后丢失）。
  * @param {string} text - 源码全文。
  * @param {object[]} symbols - 该文件已提取的符号（含 line/endLine/kind/parent）。
  * @param {string} [lang] - 语言 id；python 时额外排除关键字伪调用点。
- * @returns {{sites: Array<{name:string, line:number, owner:string|null,
- *   ownerParent:string, receiver:string, receiverType?:string}>,
- *   receiverOrigins: Array<{name:string, producer:string, line:number, owner:string,
- *   producers?:string[], ref?:boolean}>}}
- *   有界调用点与接收者赋值来源（ref 标记"全部绑定都是纯引用"）。
+ * @returns {{sites: Array, receiverOrigins: Array}}
+ *   有界调用点与接收者赋值来源。
  */
 export function extractCalls(text, symbols, lang = '') {
   if (typeof text !== 'string' || text.length === 0) return { sites: [], receiverOrigins: [] }
@@ -1529,6 +1556,8 @@ export function extractCalls(text, symbols, lang = '') {
     }
   }
   const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receiversWithCallees, receiversByOwner)
+  // 动态导入字面量（v93）：字面量在遮蔽后丢失，从原始文本提取后并入
+  receiverOrigins.push(...extractDynamicModuleBindings(text, lang, symbols, receiversWithCallees))
   // 单文件截断披露：达到上限时停止收集（collectCallSites 的循环条件与
   // matchSitesForLine 的上限判断都以此为界），索引据此标记该文件
   return { sites, receiverOrigins, ...(sites.length >= MAX_CALL_SITES_PER_FILE ? { callSitesTruncated: true } : {}) }
@@ -2456,23 +2485,38 @@ function inferClassFromInstanceRoot(root, file, ctx) {
   return inferred.size === 1 ? [...inferred][0] : ''
 }
 
+/**
+ * 两段链的归因（v87/v92/v93 合并分支）：类方法 → 实例根类型推断 →
+ * 动态导入模块 → 模块成员。
+ * @param {string} root - 链根名。
+ * @param {string} member - 成员名。
+ * @param {{path:string}} file - 引用所在文件。
+ * @param {object} ctx - 解析上下文。
+ * @returns {Array<{path:string, name:string, parent?:string}>} 候选。
+ */
+function twoSegmentCandidates(root, member, file, ctx) {
+  const methods = classMethodCandidates(root, member, ctx)
+  if (methods.length > 0) return methods
+  // v92：链根是实例名（`analyzer.build_prompt`）——经来源记录推断其
+  // 类型类，归因到该类的同名方法
+  const inferred = inferClassFromInstanceRoot(root, file, ctx)
+  if (inferred) {
+    const inferredMethods = classMethodCandidates(inferred, member, ctx)
+    if (inferredMethods.length > 0) return inferredMethods
+  }
+  // v93：链根是动态导入实例（`gen = import_module("pkg.mod")`）——
+  // 按模块文件的顶层定义归因
+  const dynModule = dynamicModuleCandidates({ name: member }, root, file, ctx)
+  if (dynModule) return dynModule
+  return moduleMemberCandidates(root, member, ctx)
+}
+
 function referenceTargetCandidates(producer, file, ctx) {
   const parsed = parseProducerChain(producer)
   if (!parsed || parsed.ctor) return []
   const segments = parsed.chain.split('.')
   if (segments.length === 1) return bareReferenceCandidates(segments[0], file, ctx)
-  if (segments.length === 2) {
-    const methods = classMethodCandidates(parsed.root, segments[1], ctx)
-    if (methods.length > 0) return methods
-    // v92：链根是实例名（`analyzer.build_prompt`）——经来源记录推断其
-    // 类型类，归因到该类的同名方法；无证据时回退模块成员口径
-    const inferred = inferClassFromInstanceRoot(parsed.root, file, ctx)
-    if (inferred) {
-      const inferredMethods = classMethodCandidates(inferred, segments[1], ctx)
-      if (inferredMethods.length > 0) return inferredMethods
-    }
-    return moduleMemberCandidates(parsed.root, segments[1], ctx)
-  }
+  if (segments.length === 2) return twoSegmentCandidates(parsed.root, segments[1], file, ctx)
   // `mod.Class.method`（v87）：链根经唯一导入绑定解析到仓库文件，中段是
   // 该文件声明的类——归因该类在绑定文件中的同名方法；绑定多来源、类不在
   // 绑定文件（包代表文件与定义文件分离）或无同名方法时保持未解析
@@ -2783,18 +2827,100 @@ function externalByReceiverEvidence(site, receiver, file, ctx) {
 }
 
 /**
- * 单个调用点的解析裁决：返回 `'external'`（已证不指向本仓库）、`'ambiguous'`
- * （多候选无法唯一化）、`'unresolved'`（无候选且非已知外部 API）、或
+ * 文件路径 → 点链变体映射（`src/x/y.py` → `src.x.y` 及各级包后缀），
+ * 供动态导入字面量（`import_module("src.x.y")`）的 receiver 归因。
+ * @param {object[]} entries - 索引文件条目。
+ * @returns {Map<string, string>} 点链 → 文件路径。
+ */
+function buildModuleDottedMap(entries) {
+  /** @type {Map<string, string>} */
+  const map = new Map()
+  for (const file of Array.isArray(entries) ? entries : []) {
+    if (!file || typeof file.path !== 'string' || !file.path.endsWith('.py')) continue
+    const parts = file.path.slice(0, -3).split('/')
+    for (let i = 1; i <= parts.length; i += 1) {
+      const dotted = parts.slice(0, i).join('.')
+      if (!map.has(dotted)) map.set(dotted, file.path)
+    }
+  }
+  return map
+}
+
+/**
+ * 动态导入实例的模块文件解析（v93）：receiver/链根名的来源记录
+ * producer 是动态导入字面量的模块点链（`gen = import_module("pkg.mod")`）
+ * 时，返回点链映射的仓库文件；否则 null。
+ * @param {string} root - receiver/链根名。
+ * @param {{path:string}} file - 引用所在文件。
+ * @param {object} ctx - 解析上下文（receiverOrigins/moduleDotted）。
+ * @returns {string|null} 模块文件路径。
+ */
+function moduleFileForDynamicRoot(root, file, ctx) {
+  if (!root || !ctx.moduleDotted) return null
+  const origins = ctx.receiverOrigins?.get(file.path)
+  if (!origins) return null
+  for (const record of origins.values()) {
+    if (record.name !== root || typeof record.producer !== 'string') continue
+    if (record.producer.includes('(')) continue
+    if (ctx.moduleDotted.has(record.producer)) return ctx.moduleDotted.get(record.producer)
+    return null
+  }
+  return null
+}
+
+/**
+ * 动态导入字面量 receiver 的模块绑定归因（v93）：
+ * `tr = importlib.import_module("src.x.y")` 的 receiver 调用
+ * （`tr.fn(...)` / `tr.Class(...)`）按模块文件的顶层定义归因；
+ * 点链不命中仓库文件时返回 null（保守）。
+ * @param {{name:string, receiver?:string}} site - 调用点。
+ * @param {string} receiver - receiver 名。
+ * @param {{path:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文（moduleDotted/definitions）。
+ * @returns {Array<{path:string, name:string, parent?:string}>|null} 模块候选。
+ */
+function dynamicModuleCandidates(site, receiver, file, ctx) {
+  const moduleFile = moduleFileForDynamicRoot(receiver, file, ctx)
+  if (!moduleFile) return null
+  const members = (ctx.definitions.get(site.name) ?? [])
+    .filter(candidate => candidate.path === moduleFile)
+  if (members.length > 0) return members
+  // 模块文件内的类（`tr.TraceSession(...)`——类符号不在可调用定义表）
+  const classFiles = ctx.classPaths?.get(site.name)
+  if (classFiles?.has(moduleFile)) return [{ path: moduleFile, name: site.name }]
+  return null
+}
+
+/**
+ * receiver 前置裁决（v93）：外部证明（赋值来源是索引外生产者或无类型
+ * 证据的内置实例方法）与动态导入模块归因（`tr = import_module("src.x.y")`
+ * 的 receiver 按模块绑定）。
+ * @param {{name:string, receiver?:string}} site - 调用点。
+ * @param {string} receiver - receiver 名。
+ * @param {{path:string, lang?:string}} file - 所属文件条目。
+ * @param {object} ctx - 解析上下文。
+ * @returns {{external:boolean, dynModule:Array|null}} 前置裁决结果。
+ */
+function receiverPreVerdict(site, receiver, file, ctx) {
+  if (!receiver) return { external: false, dynModule: null }
+  if (externalByReceiverEvidence(site, receiver, file, ctx)) {
+    return { external: true, dynModule: null }
+  }
+  // 动态导入字面量 receiver 按模块绑定归因——模块文件的顶层定义即候选
+  return { external: false, dynModule: dynamicModuleCandidates(site, receiver, file, ctx) }
+}
+
+/**
+ * 单个调用点的解析裁决：`'external'`（已证不指向本仓库）、`'ambiguous'`
+ * （多候选无法唯一化）、`'unresolved'`（无候选且非已知外部 API）或
  * `{ status: 'call', call }`（已解析的调用边）。
  * @param {object} site - 调用点（name/receiver/line/owner）。
  * @param {object} file - 所属文件条目（path/lang）。
- * @param {object} ctx - 解析上下文（definitions/knownNames/classNames/classPaths/
- *   inheritance/importBindings/fileBindings/externalInfo/receiverOrigins）。
- * @returns {{status:'call', call:object} | {status:'external'|'ambiguous'|'unresolved'}}
- *   裁决结果。
+ * @param {object} ctx - 解析上下文。
+ * @returns {{status:'call', call:object}|{status:'external'|'ambiguous'|'unresolved'}} 裁决结果。
  */
 function resolveCallSite(site, file, ctx) {
-  const candidates = [...(ctx.definitions.get(site.name) ?? [])]
+  let candidates = [...(ctx.definitions.get(site.name) ?? [])]
   // 导入别名（import { foo as bar }）：本地调用 bar() 的真实候选是 foo
   const receiver = typeof site.receiver === 'string' ? site.receiver : ''
   const chainRoot = receiverChainRoot(site)
@@ -2814,13 +2940,10 @@ function resolveCallSite(site, file, ctx) {
   if (externalByImportOrOriginEvidence(site, receiver, chainRoot, file, ctx)) {
     return { status: 'external' }
   }
-  // 两种 receiver 外部证明合并裁剪自本函数：赋值来源是索引外生产者
-  // （`_TOKEN_RE = re.compile(...)`），或无类型证据的局部变量调用内置
-  // 实例方法（`lines.push()`）。任一命中即 external，其余 receiver 形态
-  // 留给候选流程裁决
-  if (receiver && externalByReceiverEvidence(site, receiver, file, ctx)) {
-    return { status: 'external' }
-  }
+  // receiver 前置裁决：外部证明与动态导入模块归因（v93）
+  const pre = receiverPreVerdict(site, receiver, file, ctx)
+  if (pre.external) return { status: 'external' }
+  if (pre.dynModule) candidates = pre.dynModule
   const binding = receiver ? undefined : ctx.fileBindings?.get(site.name)
   // receiver 形态的模块限定证据：`from src.agents import executor as ex`
   // 后的 `ex.ExecutorAgent()`——receiver 经导入绑定唯一解析到仓库文件时，
@@ -3112,6 +3235,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
       importBindings, fileBindings: importBindings.get(file.path),
       externalInfo: externalImports.get(file.path), receiverOrigins,
       externalImports, fileLangByPath,
+      moduleDotted: buildModuleDottedMap(entries),
     }
     for (const site of file.callSites ?? []) {
       const resolved = resolveCallSite(site, file, ctx)

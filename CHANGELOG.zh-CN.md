@@ -3,6 +3,24 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.418.0] - 2026-12-10
+
+- **调用图召回：动态导入字面量 receiver 经模块绑定归因（解析器 v93）**：
+  `tr = importlib.import_module("src.x.y")` 后的 `tr.fn(...)` /
+  `tr.Class(...)` / `fn = gen.normalize_key` + bare 调用此前无证据——
+  字符串字面量参数在源码遮蔽下丢失（遮蔽文本中既无绑定来源也无模块
+  路径）。动态导入绑定现在从**原始文本**提取
+  （`extractDynamicModuleBindings`），其来源记录的 producer 携带模块点链，
+  `buildModuleDottedMap` 把点链映射到仓库文件（各级包后缀），
+  `dynamicModuleCandidates` 把 receiver 调用与引用链归因到模块文件的
+  顶层定义（含模块文件内声明的类）。保守边界：点链不命中仓库文件时
+  保持未解析。同一解析也喂 v78 引用链（`key = gen.normalize_key`）。
+  量化（v92→v93，调用/未解析/歧义/外部）：AITester 30,896/372/3,280/
+  58,191→**30,912**/**359**/**3,277**/58,191——**+16 真边、−13 未解析、
+  −3 歧义**（动态导入 receiver：`tr.reset_trace_file_locks()`、
+  `gen.normalize_example_key` 引用链等，抽查验证）；skillspector 不变。
+  索引字段不变，重建索引后生效。
+
 ## [0.417.0] - 2026-12-10
 
 - **引用归因：实例属性链推断链根的类型类（解析器 v92）**：

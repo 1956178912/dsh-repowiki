@@ -3558,3 +3558,72 @@ test('buildCallEdges：根名多类绑定时保守不猜（v92 回归保险）',
   assert.equal(calls.length, 0, '多类绑定保守不猜')
   assert.equal(unresolved, 1)
 })
+
+test('buildCallEdges：动态导入字面量 receiver 的模块归因（v93）', () => {
+  // `tr = importlib.import_module("trace")` 后的 tr.reset(...)：
+  // receiver 按模块文件的顶层定义归因（字面量在遮蔽后丢失——原始文本提取）
+  const files = [
+    { path: 'trace.py', lang: 'python',
+      symbols: [
+        { name: 'reset', kind: 'function', line: 1, endLine: 2 },
+        { name: 'TraceSession', kind: 'class', line: 4 },
+      ], callSites: [] },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 6 }],
+      receiverOrigins: [
+        { name: 'tr', producer: 'trace', line: 2, owner: 'test_x' },
+      ],
+      callSites: [
+        { name: 'reset', line: 3, owner: 'test_x', receiver: 'tr' },
+        { name: 'TraceSession', line: 4, owner: 'test_x', receiver: 'tr' },
+      ],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 3, to: 'trace.py', toSymbol: 'reset' },
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 4, to: 'trace.py', toSymbol: 'TraceSession' },
+  ], 'tr.reset()/tr.TraceSession(...) 按模块归因')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：动态导入实例的引用链归因（v93）', () => {
+  // `key = gen.normalize_key`（gen 是 import_module 实例）+ bare 调用：
+  // 引用链两段分支按模块文件的顶层定义归因
+  const files = [
+    { path: 'gen.py', lang: 'python',
+      symbols: [{ name: 'normalize_key', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 6 }],
+      receiverOrigins: [
+        { name: 'gen', producer: 'gen', line: 2, owner: 'test_x' },
+        { name: 'key', producer: 'gen.normalize_key', line: 3, owner: 'test_x', ref: true },
+      ],
+      callSites: [{ name: 'key', line: 4, owner: 'test_x', receiver: '' }],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 4, to: 'gen.py', toSymbol: 'normalize_key' },
+  ], 'key(...) 经动态导入实例归因到 gen.normalize_key')
+  assert.equal(unresolved, 0)
+})
+
+test('buildCallEdges：动态导入点链不命中仓库时保守不猜（v93 回归保险）', () => {
+  // import_module("external.pkg")——点链不在仓库文件映射中：不归因
+  const files = [
+    { path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      receiverOrigins: [
+        { name: 'tr', producer: 'external.pkg', line: 2, owner: 'test_x' },
+      ],
+      callSites: [{ name: 'fn', line: 3, owner: 'test_x', receiver: 'tr' }],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '外部点链不归因')
+  assert.equal(unresolved, 1)
+})
