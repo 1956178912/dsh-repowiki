@@ -1639,6 +1639,48 @@ export function extractCallSites(text, symbols, lang = '') {
   return extractCalls(text, symbols, lang).sites
 }
 
+/** 继承链上溯的祖先集合（v99）：receiverType 及其全部基类（深度上限防环）。
+ * @param {string} receiverType - 推断的 receiver 类型类名。
+ * @param {Map<string, string>} inheritance - 本地继承图。
+ * @returns {Set<string>} 祖先集合（含自身）。
+ */
+function inheritanceAncestors(receiverType, inheritance) {
+  const chain = new Set([receiverType])
+  let current = inheritance.get(receiverType) ?? ''
+  let hops = 0
+  while (current && hops < MAX_INHERIT_DEPTH) {
+    chain.add(current)
+    current = inheritance.get(current) ?? ''
+    hops += 1
+  }
+  return chain
+}
+
+/**
+ * receiver 形态收窄（v99）：类名限定或推断类型——直接命中后沿继承链
+ * 上溯（基类方法对子类实例有效）。
+ * @param {object[]} candidates - 同名定义候选。
+ * @param {string} receiver - receiver 名。
+ * @param {string} receiverType - 推断的类型类名（可空）。
+ * @param {Map<string, string>} inheritance - 本地继承图。
+ * @returns {object[]} 收窄后的候选（原样返回=无收窄证据）。
+ */
+function narrowByReceiverClass(candidates, receiver, receiverType, inheritance) {
+  // 类名限定，或变量经 `new Foo()`/类型标注推断出的类：两者都先尝试
+  const narrowed = candidates.filter(candidate => candidate.parent === receiver
+    || (receiverType !== '' && candidate.parent === receiverType))
+  if (narrowed.length > 0) return narrowed
+  // 继承链上溯——receiverType 的基类方法对子类实例有效
+  // （`agent._extract_python_code()`：agent: GeneratorAgent，方法声明在
+  // 基类 BaseAgent）
+  if (receiverType !== '') {
+    const chain = inheritanceAncestors(receiverType, inheritance)
+    const inherited = candidates.filter(candidate => chain.has(candidate.parent))
+    if (inherited.length > 0) return inherited
+  }
+  return candidates
+}
+
 /**
  * 用调用点的限定符与 owner 的 parent 收窄同名方法候选。
  * 只在候选多于一个时调用；收窄无果时原样返回，由歧义规则决定是否建边。
@@ -1670,12 +1712,7 @@ function narrowByParent(candidates, site, inheritance) {
     }
     return candidates
   }
-  if (receiver) {
-    // 类名限定，或变量经 `new Foo()`/类型标注推断出的类：两者都先尝试
-    const narrowed = candidates.filter(candidate => candidate.parent === receiver
-      || (receiverType !== '' && candidate.parent === receiverType))
-    return narrowed.length > 0 ? narrowed : candidates
-  }
+  if (receiver) return narrowByReceiverClass(candidates, receiver, receiverType, inheritance)
   return candidates
 }
 

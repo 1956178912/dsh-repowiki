@@ -5,6 +5,26 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.424.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: receiver narrowing ascends the inferred type's
+  inheritance chain (parser v99)**: `agent._extract_python_code(...)` where
+  `agent: GeneratorAgent` (inheriting `BaseAgent`) had its method declared on
+  the *base* class — narrowing matched only `candidate.parent === receiverType`
+  and returned the full candidate pool, so the call fell into ambiguity. The
+  narrowing now ascends the inferred type's inheritance chain (`inheritance-
+  Ancestors`): base-class methods are valid targets for subclass instances.
+  Quantified (diag:calls, v98 → v99; calls/unresolved/ambiguous/external):
+  AITester 30,952/358/3,238/58,191 → **30,960**/**358**/**3,230**/58,191 —
+  **+8 true edges, −8 ambiguous** (inherited-method receivers:
+  `agent._extract_python_code()`, `agent._call_llm()`); skillspector
+  unchanged. Index fields unchanged; parser v99, rebuild required for
+  effect.
+- `test/callgraph.test.js` (+1, v99): receiver narrowing ascends to the
+  base class's method for a subclass-typed receiver.
+
 ## [0.423.0] - 2026-12-10
 
 ### Added

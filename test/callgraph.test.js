@@ -3890,3 +3890,41 @@ test('buildCallEdges：receiver 路径的闭包链与全作用域回退（v98）
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('buildCallEdges：继承链上溯的基类方法收窄（v99）', () => {
+  // `agent._extract_python_code(...)`（agent: GeneratorAgent——继承 BaseAgent，
+  // 方法声明在基类）：收窄沿 receiverType 的继承链上溯到基类方法
+  const files = [
+    {
+      path: 'agents.py', lang: 'python',
+      symbols: [
+        { name: 'BaseAgent', kind: 'class', line: 1 },
+        { name: '_extract_python_code', kind: 'method', parent: 'BaseAgent', line: 2 },
+        { name: 'GeneratorAgent', kind: 'class', line: 5 },
+        { name: '_extract_python_code', kind: 'method', parent: 'OtherClass', line: 6 }, // 同名巧合
+      ],
+      classInheritance: [{ name: 'GeneratorAgent', base: 'BaseAgent' }],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'run', kind: 'function', line: 10, endLine: 14 },
+        { name: 'inner', kind: 'function', line: 4, endLine: 8 },
+      ],
+      scopes: [
+        { name: 'run', kind: 'function', line: 10, endLine: 14 },
+        { name: 'inner', kind: 'function', line: 4, endLine: 8 },
+      ],
+      receiverOrigins: [
+        { name: 'agent', producer: 'GeneratorAgent', line: 11, owner: 'run' },
+      ],
+      callSites: [{ name: '_extract_python_code', line: 5, owner: 'inner', receiver: 'agent' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'inner', line: 5, to: 'agents.py', toSymbol: '_extract_python_code' },
+  ], 'agent._extract_python_code(...) 沿继承链归因到基类 BaseAgent 的方法')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})

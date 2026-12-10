@@ -3,6 +3,18 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.424.0] - 2026-12-10
+
+- **调用图召回：receiver 收窄沿推断类型的继承链上溯（解析器 v99）**：
+  `agent._extract_python_code(...)`（agent: GeneratorAgent——继承 BaseAgent，
+  方法声明在基类）收窄此前只匹配 candidate.parent === receiverType，未命中
+  即返回全候选池，调用落入歧义。收窄现在沿推断类型的继承链上溯
+  （inheritanceAncestors）：基类方法对子类实例有效。量化（v98→v99，
+  调用/未解析/歧义/外部）：AITester 30,952/358/3,238/58,191→
+  **30,960**/**358**/**3,230**/58,191——**+8 真边、−8 歧义**（继承方法
+  receiver：`agent._extract_python_code()`、`agent._call_llm()`等）；
+  skillspector 不变。索引字段不变，重建索引后生效。
+
 ## [0.423.0] - 2026-12-10
 
 - **调用图召回：receiver 路径的作用域/闭包推断（解析器 v98）**：
