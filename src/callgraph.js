@@ -791,6 +791,39 @@ function extractReceiverTypes(lines) {
 }
 
 /**
+ * 提取函数/方法签名的形参类型注解（v94）：`def f(agent: ExecutorAgent)`
+ * 的形参名 → 类型名，按作用域名分组——receiver 调用（`agent.execute(...)`
+ * ）据此推断 receiverType 收窄候选。跨函数同名形参类型不同时按作用域
+ * 隔离（避免错误收窄）；多行签名的参数列表未闭合时取到行尾（与
+ * collectScopeParameters 同口径的已知局限）。
+ * @param {string[]} lines - 遮蔽后的源码行。
+ * @param {object[]} scopes - 作用域符号。
+ * @param {string} lang - 语言 id。
+ * @returns {Map<string, Map<string, string>>} 作用域名 → (形参名 → 类型名)。
+ */
+function collectScopeParamTypes(lines, scopes, lang) {
+  const pattern = lang === 'python'
+    ? /^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(([^)]*)/
+    : /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(([^)]*)/
+  /** @type {Map<string, Map<string, string>>} */
+  const byScope = new Map()
+  for (const sym of Array.isArray(scopes) ? scopes : []) {
+    if (!sym || !CALLABLE_KINDS.has(sym.kind) || !Number.isInteger(sym.line)) continue
+    const signature = lines[sym.line - 1]
+    if (typeof signature !== 'string') continue
+    const match = pattern.exec(signature)
+    if (!match) continue
+    const params = new Map()
+    for (const raw of match[1].split(',')) {
+      const m = /([A-Za-z_$][\w$]*)\s*:\s*([A-Z][\w$]*)/.exec(raw)
+      if (m) params.set(m[1], m[2])
+    }
+    if (params.size > 0) byScope.set(sym.name, params)
+  }
+  return byScope
+}
+
+/**
  * 提取函数/方法签名里的形参名，按作用域名分组，用于阻断"同名形参遮蔽
  * 外层赋值"的外部判定。只识别行内的 `def name(...)` 与 `function
  * name(...)`；多行签名取起始行（参数列表未闭合时取到行尾），方法简写
@@ -1558,9 +1591,14 @@ export function extractCalls(text, symbols, lang = '') {
   const receiverOrigins = extractReceiverOrigins(masked, symbols, lang, receiversWithCallees, receiversByOwner)
   // 动态导入字面量（v93）：字面量在遮蔽后丢失，从原始文本提取后并入
   receiverOrigins.push(...extractDynamicModuleBindings(text, lang, symbols, receiversWithCallees))
+  // 形参类型注解（v94）：`def f(agent: ExecutorAgent)` 的 receiver 收窄
+  const paramTypes = collectScopeParamTypes(masked,
+    (Array.isArray(symbols) ? symbols : []).filter(sym =>
+      sym && SCOPE_KINDS.has(sym.kind) && typeof sym.name === 'string'
+      && Number.isInteger(sym.line) && Number.isInteger(sym.endLine)), lang)
   // 单文件截断披露：达到上限时停止收集（collectCallSites 的循环条件与
   // matchSitesForLine 的上限判断都以此为界），索引据此标记该文件
-  return { sites, receiverOrigins, ...(sites.length >= MAX_CALL_SITES_PER_FILE ? { callSitesTruncated: true } : {}) }
+  return { sites, receiverOrigins, paramTypes, ...(sites.length >= MAX_CALL_SITES_PER_FILE ? { callSitesTruncated: true } : {}) }
 }
 
 /**
@@ -2797,7 +2835,14 @@ function inferredReceiverType(site, file, ctx) {
  */
 function siteForNarrowing(site, file, ctx) {
   const inferred = inferredReceiverType(site, file, ctx)
-  return inferred ? { ...site, receiverType: inferred } : site
+  if (inferred) return { ...site, receiverType: inferred }
+  // v94：形参类型注解（`def f(agent: ExecutorAgent)` 的 receiver 收窄）
+  const receiver = typeof site.receiver === 'string' ? site.receiver : ''
+  if (receiver && typeof site.owner === 'string' && site.owner) {
+    const type = ctx.paramTypes?.get(file.path)?.get(site.owner)?.get(receiver)
+    if (type && ctx.classPaths?.has(type)) return { ...site, receiverType: type }
+  }
+  return site
 }
 
 /**
@@ -3220,6 +3265,12 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
   const externalImports = buildExternalImports(entries, edges, externalNpmSpecifiers)
   // 赋值来源表：文件 → (作用域名\0变量名) → 生产者链，供 receiver 外部证明查询
   const receiverOrigins = buildReceiverOriginsTable(entries)
+  // 形参类型表（v94）：文件 → (作用域名 → (形参名 → 类型名))
+  const paramTypes = new Map()
+  for (const file of entries) {
+    if (!file || typeof file.path !== 'string' || !file.paramTypes) continue
+    paramTypes.set(file.path, file.paramTypes)
+  }
   // 文件路径 → 语言（跨文件再导出外部证明按定义文件的语言取外部表）
   const fileLangByPath = new Map(entries.map(f => [f?.path, f?.lang ?? '']))
   const calls = []
@@ -3236,6 +3287,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
       externalInfo: externalImports.get(file.path), receiverOrigins,
       externalImports, fileLangByPath,
       moduleDotted: buildModuleDottedMap(entries),
+      paramTypes,
     }
     for (const site of file.callSites ?? []) {
       const resolved = resolveCallSite(site, file, ctx)

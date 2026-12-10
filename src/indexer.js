@@ -3653,6 +3653,7 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
       callSites: cached.callSites,
       classInheritance: cached.classInheritance,
       receiverOrigins: cached.receiverOrigins,
+      paramTypes: cached.paramTypes,
       ...(cached.callSitesTruncated ? { callSitesTruncated: true } : {}),
     }
     kind = 'reused'
@@ -3733,6 +3734,7 @@ function extractFileParts(text, lang) {
     imports,
     callSites: extracted.sites,
     receiverOrigins: extracted.receiverOrigins,
+    paramTypes: extracted.paramTypes,
     classInheritance: extractClassInheritance(text, lang),
     ...(extracted.callSitesTruncated ? { callSitesTruncated: true } : {}),
   }
@@ -3764,6 +3766,7 @@ function indexFileEntry(rel, lang, text, digest, parts) {
     ...(parts.callSitesTruncated ? { callSitesTruncated: true } : {}),
     classInheritance: parts.classInheritance,
     receiverOrigins: parts.receiverOrigins,
+    paramTypes: parts.paramTypes,
   }
 }
 

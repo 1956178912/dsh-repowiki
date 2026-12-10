@@ -5,6 +5,33 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.419.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: parameter type annotations narrow receiver calls
+  (parser v94)**: `def check(state: AITesterState)` followed by
+  `state.get_metrics(...)` had no type evidence — `extractReceiverTypes`
+  only recognized assignment/annotation forms ending in `=`/`;`, and a
+  bare function parameter carried no receiverType, so receiver calls on
+  annotated parameters fell into the pool of all same-named functions
+  (ambiguous). Function/method signatures' parameter type annotations
+  (`agent: ExecutorAgent`) are now extracted per scope
+  (`collectScopeParamTypes`, keyed by scope name so same-named params
+  with different types in sibling functions stay isolated) and
+  `siteForNarrowing` narrows receiver candidates to the annotated
+  class's same-named methods. Quantified (diag:calls, v93 → v94;
+  calls/unresolved/ambiguous/external): AITester 30,912/359/3,277/58,191
+  → **30,913**/**359**/**3,276**/58,191 and skillspector 5,286/113/160/8,267
+  → **5,287**/**113**/**159**/8,267 — **+2 true edges, −2 ambiguous**
+  (`state.get_metrics()`, `collector.record_usage()` through annotated
+  parameters; 86 annotated functions verified resolved). Index fields
+  unchanged; parser v94, rebuild required for effect.
+- `test/callgraph.test.js` (+3, v94): annotated parameter narrows to
+  the class method; sibling scopes with same param name narrow per their
+  own types; non-repository parameter types stay unresolved (regression
+  guard).
+
 ## [0.418.0] - 2026-12-10
 
 ### Added

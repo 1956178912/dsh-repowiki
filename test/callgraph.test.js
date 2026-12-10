@@ -3627,3 +3627,93 @@ test('buildCallEdges：动态导入点链不命中仓库时保守不猜（v93 �
   assert.equal(calls.length, 0, '外部点链不归因')
   assert.equal(unresolved, 1)
 })
+
+test('buildCallEdges：形参类型注解的 receiver 收窄（v94）', () => {
+  // `def check(state: AITesterState)` 的 state.xxx(...)：形参注解推断
+  // receiverType，收窄到该类的同名方法
+  const files = [
+    {
+      path: 'state.py', lang: 'python',
+      symbols: [
+        { name: 'AITesterState', kind: 'class', line: 1, endLine: 4 },
+        { name: 'get_metrics', kind: 'method', parent: 'AITesterState', line: 2, endLine: 3 },
+        { name: 'get_metrics', kind: 'function', line: 10, endLine: 11 }, // 同名巧合
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'AITesterState', kind: 'class', line: 1 },
+        { name: 'check', kind: 'function', line: 5, endLine: 7 },
+        { name: 'other', kind: 'function', line: 9, endLine: 11 },
+      ],
+      paramTypes: new Map([['check', new Map([['state', 'AITesterState']])]]),
+      callSites: [
+        { name: 'get_metrics', line: 6, owner: 'check', receiver: 'state' },
+      ],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'check', line: 6, to: 'state.py', toSymbol: 'get_metrics' },
+  ], 'state.get_metrics(...) 按形参注解归因到 AITesterState 的方法')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：跨作用域同名形参按各自类型收窄（v94）', () => {
+  // check(state: TypeA) 与 other(state: TypeB)：同名形参不同类型——
+  // 按作用域隔离，各自收窄到自己的类（同名作用域合并为一组的口径不适用：
+  // paramTypes 按作用域名键）
+  const files = [
+    {
+      path: 'types.py', lang: 'python',
+      symbols: [
+        { name: 'TypeA', kind: 'class', line: 1 },
+        { name: 'method', kind: 'method', parent: 'TypeA', line: 2 },
+        { name: 'TypeB', kind: 'class', line: 5 },
+        { name: 'method', kind: 'method', parent: 'TypeB', line: 6 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'check', kind: 'function', line: 10, endLine: 12 },
+        { name: 'other', kind: 'function', line: 14, endLine: 16 },
+      ],
+      paramTypes: new Map([
+        ['check', new Map([['state', 'TypeA']])],
+        ['other', new Map([['state', 'TypeB']])],
+      ]),
+      callSites: [
+        { name: 'method', line: 11, owner: 'check', receiver: 'state' },
+        { name: 'method', line: 15, owner: 'other', receiver: 'state' },
+      ],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'check', line: 11, to: 'types.py', toSymbol: 'method' },
+    { from: 'tests/t.py', fromSymbol: 'other', line: 15, to: 'types.py', toSymbol: 'method' },
+  ], '各自收窄到自己的类（作用域隔离）')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：非类形参类型不收窄（v94 回归保险）', () => {
+  // `def f(x: SomeExternalClass)`——类型不在仓库类表：不收窄
+  const files = [
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'f', kind: 'function', line: 1, endLine: 3 },
+        { name: 'g', kind: 'function', line: 5, endLine: 6 },
+      ],
+      paramTypes: new Map([['f', new Map([['x', 'ExternalBase']])]]),
+      callSites: [{ name: 'method', line: 2, owner: 'f', receiver: 'x' }],
+    },
+  ]
+  const { calls, unresolved } = buildCallEdges(files)
+  assert.equal(calls.length, 0, '非仓库类形参类型不收窄')
+  assert.equal(unresolved, 1)
+})

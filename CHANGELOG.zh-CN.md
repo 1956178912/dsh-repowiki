@@ -3,6 +3,21 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.419.0] - 2026-12-10
+
+- **调用图召回：形参类型注解收窄 receiver 调用（解析器 v94）**：
+  `def check(state: AITesterState)` 后的 `state.get_metrics(...)` 此前无
+  类型证据——extractReceiverTypes 只认以 `=`/`;` 结尾的赋值/注解形态，
+  裸函数形参不带 receiverType，注解形参上的 receiver 调用落入全仓库同名
+  函数的歧义池。函数/方法签名的形参类型注解（`agent: ExecutorAgent`）
+  现在按作用域提取（collectScopeParamTypes，按作用域名键——兄弟函数同名
+  形参不同类型时按作用域隔离），siteForNarrowing 把 receiver 候选收窄到
+  注解类的同名方法。量化（v93→v94，调用/未解析/歧义/外部）：AITester
+  30,912/359/3,277/58,191→**30,913**/**359**/**3,276**/58,191、skillspector
+  5,286/113/160/8,267→**5,287**/**113**/**159**/8,267——**+2 真边、−2 歧义**
+  （`state.get_metrics()`、`collector.record_usage()` 经注解形参；86 个
+  注解函数验证已解析）。索引字段不变，重建索引后生效。
+
 ## [0.418.0] - 2026-12-10
 
 - **调用图召回：动态导入字面量 receiver 经模块绑定归因（解析器 v93）**：

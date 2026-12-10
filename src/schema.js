@@ -148,7 +148,10 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      / `__import__(...)`）的 receiver 调用与引用链按模块文件的顶层定义
  *      归因——字面量在遮蔽后丢失，从原始文本提取绑定来源（producer 记
  *      模块点链），点链映射到仓库文件（含模块文件内的类）。索引字段不变、
- *      重建索引后生效。 */
+ *      重建索引后生效。解析器 v94 起函数/方法签名的形参类型注解
+ *      （`def f(agent: ExecutorAgent)`）的 receiver 调用按形参类型收窄
+ *      候选（按作用域名分组——同名形参不同类型时按作用域隔离）。索引
+ *      字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -337,8 +340,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *      方法；多类绑定保守放弃。旧缓存需重提取。
  *  v93：动态导入字面量（`import_module("src.x.y")`）的 receiver 调用与
  *      引用链按模块文件的顶层定义归因（原始文本提取绑定来源、点链映射、
- *      含模块文件内的类）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 93
+ *      含模块文件内的类）。旧缓存需重提取。
+ *  v94：函数/方法签名的形参类型注解（`def f(agent: ExecutorAgent)`）的
+ *      receiver 调用按形参类型收窄候选（作用域分组隔离）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 94
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']
