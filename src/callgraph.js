@@ -306,7 +306,7 @@ function recordUnresolved(diagnostics, file, site) {
 const CALLABLE_KINDS = new Set(['function', 'method'])
 
 /** 可作为"作用域"的符号种类：函数/方法（精确匹配）与类（类体属性）。 */
-const SCOPE_KINDS = new Set(['function', 'method', 'class'])
+export const SCOPE_KINDS = new Set(['function', 'method', 'class'])
 
 /** 赋值来源推断支持的语言：仅覆盖 Python 与 JS/TS 的高置信赋值语法。 */
 const ORIGIN_LANGS = new Set(['python', 'javascript', 'typescript'])
@@ -2520,12 +2520,61 @@ function resolveViaBinding(name, binding, ctx, depth) {
 }
 
 /**
- * 引用链根的类型推断（v92，v96 起按调用点作用域优先）：`analyzer.build_prompt`
- * 的链根 `analyzer` 是构造实例（`analyzer = LLMAnalyzerBase(...)`）——经其
- * 来源记录（producer 链命中的仓库类名）推断类型类。优先扫描调用点作用域
- * （owner）内的记录（同名根在不同作用域绑到不同类时——跨作用域全查会
- * 保守放弃，而调用点所在作用域的绑定才是相关证据）；该作用域无记录时
- * 回退全作用域扫描（v92 口径——引用赋值与根绑定在不同函数的 spy 模式）。
+ * 闭包链上溯（v97）：沿调用点作用域的父链找根名的绑定作用域——spy 模式
+ * （引用赋值在更外层函数，如 _spy_build → test_kwargs_passed_to_build_prompt）。
+ * 防环（v91 口径）。
+ * @param {string} root - 根名。
+ * @param {string} owner - 调用点作用域名。
+ * @param {Map<string, object>} origins - 文件来源表。
+ * @param {object[]} scopes - 作用域链。
+ * @param {(record:object)=>string|null} inferOne - 单条记录的类推断。
+ * @returns {string} 推断的类名（空串=未命中）。
+ */
+function closureChainInference(root, owner, origins, scopes, inferOne) {
+  let current = scopes.find(s => s.name === owner && (s.kind === 'function' || s.kind === 'method'))
+  if (!current) return ''
+  const seen = new Set([current])
+  let parent = enclosingParent(scopes, current)
+  while (parent !== null) {
+    if (parent.kind !== 'function' && parent.kind !== 'method') break
+    if (seen.has(parent)) break
+    seen.add(parent)
+    const inferred = inferOne(origins.get(`${parent.name}\u0000${root}`))
+    if (inferred !== null) return inferred
+    parent = enclosingParent(scopes, parent)
+  }
+  return ''
+}
+
+/**
+ * 全作用域扫描（v92 口径）：仅当全部可解析记录推断出同一类时采用；
+ * owner 优先模式下无关作用域的记录（解析不到类）不参与放弃判定。
+ * @param {Map<string, object>} origins - 文件来源表。
+ * @param {(record:object)=>string|null} inferOne - 单条记录的类推断。
+ * @param {string} owner - 调用点作用域（空串=无）。
+ * @returns {string} 推断的类名（空串=无证据）。
+ */
+function fullScopeInference(origins, inferOne, owner) {
+  const inferred = new Set()
+  for (const record of origins.values()) {
+    const parsed = inferOne(record)
+    if (parsed === null) {
+      if (owner) continue // 调用点作用域优先模式下，无关作用域的记录不参与
+      return '' // 无 owner 时：一条记录解析不到类——保守放弃
+    }
+    inferred.add(parsed)
+  }
+  return inferred.size === 1 ? [...inferred][0] : ''
+}
+
+/**
+ * 引用链根的类型推断（v92，v96 起按调用点作用域优先，v97 起闭包链
+ * 上溯）：`analyzer.build_prompt` 的链根 `analyzer` 是构造实例
+ * （`analyzer = LLMAnalyzerBase(...)`）——经其来源记录（producer 链命中的
+ * 仓库类名）推断类型类。优先扫描调用点作用域（owner）内的记录（同名根在
+ * 不同作用域绑到不同类时——跨作用域全查会保守放弃，而调用点所在作用域
+ * 的绑定才是相关证据）；该作用域无记录时沿闭包父链上溯找绑定作用域（v97——
+ * spy 模式：引用赋值在更外层函数）；仍未命中时回退全作用域扫描。
  * @param {string} root - 链根名。
  * @param {{path:string}} file - 引用所在文件。
  * @param {object} ctx - 解析上下文（receiverOrigins/classPaths）。
@@ -2547,19 +2596,15 @@ function inferClassFromInstanceRoot(root, file, ctx, owner = '') {
   if (owner) {
     const scoped = inferOne(origins.get(`${owner}\u0000${root}`))
     if (scoped !== null) return scoped
-    // 该作用域无记录（spy 模式——引用赋值在外层函数）：回退全作用域
-  }
-  // 全作用域扫描（v92 口径）：仅当全部可解析记录推断出同一类
-  const inferred = new Set()
-  for (const record of origins.values()) {
-    const parsed = inferOne(record)
-    if (parsed === null) {
-      if (owner) continue // 调用点作用域优先模式下，无关作用域的记录不参与
-      return '' // 无 owner 时：一条记录解析不到类——保守放弃
+    // v97：闭包链上溯——调用点作用域无记录时沿父链找绑定作用域
+    const scopes = ctx.scopeChains?.get(file.path)
+    if (scopes) {
+      const chained = closureChainInference(root, owner, origins, scopes, inferOne)
+      if (chained) return chained
     }
-    inferred.add(parsed)
+    // 闭包链未命中：回退全作用域扫描（v92 口径）
   }
-  return inferred.size === 1 ? [...inferred][0] : ''
+  return fullScopeInference(origins, inferOne, owner)
 }
 
 /**
@@ -3306,9 +3351,12 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
   const receiverOrigins = buildReceiverOriginsTable(entries)
   // 形参类型表（v94）：文件 → (作用域名 → (形参名 → 类型名))
   const paramTypes = new Map()
+  // 作用域链（v97）：闭包父链追踪（file → scopes）
+  const scopeChains = new Map()
   for (const file of entries) {
-    if (!file || typeof file.path !== 'string' || !file.paramTypes) continue
-    paramTypes.set(file.path, file.paramTypes)
+    if (!file || typeof file.path !== 'string') continue
+    if (file.paramTypes) paramTypes.set(file.path, file.paramTypes)
+    if (file.scopes) scopeChains.set(file.path, file.scopes)
   }
   // 文件路径 → 语言（跨文件再导出外部证明按定义文件的语言取外部表）
   const fileLangByPath = new Map(entries.map(f => [f?.path, f?.lang ?? '']))
@@ -3327,6 +3375,7 @@ export function buildCallEdges(files, edges, diagnostics = null, ambiguousDiagno
       externalImports, fileLangByPath,
       moduleDotted: buildModuleDottedMap(entries),
       paramTypes,
+      scopeChains,
     }
     for (const site of file.callSites ?? []) {
       const resolved = resolveCallSite(site, file, ctx)

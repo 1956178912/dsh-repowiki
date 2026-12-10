@@ -3815,3 +3815,42 @@ test('buildCallEdges：同根名跨作用域多类时按调用点作用域收窄
   assert.equal(unresolved, 1, '_spy 站点无候选（闭包链跨作用域）——unresolved')
   assert.equal(ambiguous, 0)
 })
+
+test('buildCallEdges：闭包链上溯的根类型推断（v97）', () => {
+  // spy 模式：引用赋值在更外层函数（test_kwargs_passed_to_build_prompt），
+  // 调用点在嵌套 spy 函数（_spy_build）——闭包链沿父链找到绑定作用域
+  const files = [
+    {
+      path: 'analyzer.py', lang: 'python',
+      symbols: [
+        { name: 'LLMAnalyzerBase', kind: 'class', line: 1 },
+        { name: 'build_prompt', kind: 'method', parent: 'LLMAnalyzerBase', line: 2 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'TestX', kind: 'class', line: 1, endLine: 14 },
+        { name: 'test_kwargs_passed_to_build_prompt', kind: 'method', parent: 'TestX', line: 2, endLine: 8 },
+        { name: '_spy_build', kind: 'method', parent: 'TestX', line: 6, endLine: 8 },
+      ],
+      scopes: [
+        { name: 'TestX', kind: 'class', line: 1, endLine: 14 },
+        { name: 'test_kwargs_passed_to_build_prompt', kind: 'method', line: 2, endLine: 8 },
+        { name: '_spy_build', kind: 'method', line: 6, endLine: 8 },
+      ],
+      receiverOrigins: [
+        { name: 'analyzer', producer: 'LLMAnalyzerBase', line: 3, owner: 'test_kwargs_passed_to_build_prompt' },
+        { name: 'original_build', producer: 'analyzer.build_prompt', line: 4, owner: 'test_kwargs_passed_to_build_prompt', ref: true },
+        { name: 'original_build', producer: 'analyzer.build_prompt', line: 7, owner: '_spy_build', ref: true },
+      ],
+      callSites: [{ name: 'original_build', line: 7, owner: '_spy_build', ownerParent: 'test_kwargs_passed_to_build_prompt', receiver: '' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: '_spy_build', line: 7, to: 'analyzer.py', toSymbol: 'build_prompt' },
+  ], '闭包链上溯到绑定作用域的根类型推断')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})

@@ -12,7 +12,7 @@ import {
 } from './schema.js'
 import { extractSymbols } from './symbols.js'
 import { extractImports, JS_DEFAULT_PREFIX } from './deps.js'
-import { extractCalls, buildCallEdges, extractClassInheritance } from './callgraph.js'
+import { extractCalls, buildCallEdges, extractClassInheritance, SCOPE_KINDS } from './callgraph.js'
 import { buildReexportMaps, exportedNamesByFile, resolveReexportOrigins } from './reexports.js'
 import { detectStack } from './stack.js'
 import { moduleOf, buildModules } from './modules.js'
@@ -3654,6 +3654,7 @@ async function indexOneFile(fs, entry, previousFiles, allowReuse) {
       classInheritance: cached.classInheritance,
       receiverOrigins: cached.receiverOrigins,
       paramTypes: cached.paramTypes,
+      scopes: cached.scopes,
       ...(cached.callSitesTruncated ? { callSitesTruncated: true } : {}),
     }
     kind = 'reused'
@@ -3735,6 +3736,8 @@ function extractFileParts(text, lang) {
     callSites: extracted.sites,
     receiverOrigins: extracted.receiverOrigins,
     paramTypes: extracted.paramTypes,
+    // 作用域链（v97）：闭包父链追踪所需的 scopes
+    scopes: symbols.filter(sym => sym && SCOPE_KINDS.has(sym.kind)),
     classInheritance: extractClassInheritance(text, lang),
     ...(extracted.callSitesTruncated ? { callSitesTruncated: true } : {}),
   }
@@ -3767,6 +3770,7 @@ function indexFileEntry(rel, lang, text, digest, parts) {
     classInheritance: parts.classInheritance,
     receiverOrigins: parts.receiverOrigins,
     paramTypes: parts.paramTypes,
+    scopes: parts.scopes,
   }
 }
 

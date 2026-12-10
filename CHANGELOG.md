@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.422.0] - 2026-12-10
+
+### Added
+
+- **Reference attribution: closure-chain root inference for spy patterns
+  (parser v97)**: `original_build = analyzer.build_prompt` where the
+  reference is assigned in an *outer* test method (`test_kwargs_passed_
+  to_build_prompt`) but called from a nested spy function (`_spy_build`)
+  stayed unresolved — v96's scope-prioritized scan only checked the call
+  site's own scope, and the binding lives one level up the closure chain.
+  The walk now ascends the lexical parent chain from the call site's scope
+  (`closureChainInference`, cycle-guarded like v91) until it finds the
+  scope that binds the root name; only when the chain misses does it fall
+  back to the full-scope scan. Quantified (diag:calls, v96 → v97;
+  calls/unresolved/ambiguous/external): AITester 30,916/358/3,274/58,191
+  → **30,917**/**358**/**3,274**/58,191 and skillspector 5,288/112/159/8,267
+  → **5,289**/**112**/**159**/8,267 — **+2 true edges** (the spy-pattern
+  reference sites in both corpora); both corpora's spy sites now resolve.
+  Index fields unchanged; parser v97, rebuild required for effect.
+- `test/callgraph.test.js` (+1, v97): closure-chain ascent attributes the
+  spy-pattern reference to the outer scope's binding.
+
 ## [0.421.0] - 2026-12-10
 
 ### Added
