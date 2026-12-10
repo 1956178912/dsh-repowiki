@@ -3717,3 +3717,59 @@ test('buildCallEdges：非类形参类型不收窄（v94 回归保险）', () =>
   assert.equal(calls.length, 0, '非仓库类形参类型不收窄')
   assert.equal(unresolved, 1)
 })
+
+test('extractCalls：多行签名的形参类型注解（v95）', () => {
+  // `def f(\n    state: AITesterState,\n)` 的多行签名——形参注解在闭括号
+  // 前的后续行，此前只取起始行（空参数列表）遗漏
+  const code = [
+    'def check(',
+    '    state: AITesterState,',
+    '    other: str,',
+    ') -> None:',
+    '    return state.get_metrics()',
+  ].join('\n')
+  const { paramTypes } = extractCalls(code, extractSymbols(code, 'python'), 'python')
+  const types = paramTypes?.get('check')
+  assert.ok(types, '多行签名的形参注解的 paramTypes 被提取')
+  assert.equal(types?.get('state'), 'AITesterState', 'state → AITesterState')
+})
+
+test('buildCallEdges：多行签名的形参注解收窄（v95）', () => {
+  const files = [
+    {
+      path: 'state.py', lang: 'python',
+      symbols: [
+        { name: 'AITesterState', kind: 'class', line: 1 },
+        { name: 'get_metrics', kind: 'method', parent: 'AITesterState', line: 2 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'check', kind: 'function', line: 1, endLine: 6 }],
+      paramTypes: new Map([['check', new Map([['state', 'AITesterState']])]]),
+      callSites: [{ name: 'get_metrics', line: 5, owner: 'check', receiver: 'state' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'check', line: 5, to: 'state.py', toSymbol: 'get_metrics' },
+  ], '多行签名的形参注解收窄到类方法')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('extractReceiverOrigins：多行签名的形参名提取（v95）', () => {
+  // collectScopeParameters 同口径——`def f(\n    state,\n)` 的形参名
+  // 进入遮蔽表（同名形参阻断外层赋值的来源判定）
+  const code = [
+    '_RE = re.compile("a")',
+    '',
+    'def scan(',
+    '    _RE,',
+    '    x,',
+    '):',
+    '    return _RE.findall("b")',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python')
+  assert.deepEqual(origins, [], '多行签名的形参 _RE 阻断模块级来源')
+})

@@ -791,11 +791,31 @@ function extractReceiverTypes(lines) {
 }
 
 /**
- * 提取函数/方法签名的形参类型注解（v94）：`def f(agent: ExecutorAgent)`
- * 的形参名 → 类型名，按作用域名分组——receiver 调用（`agent.execute(...)`
- * ）据此推断 receiverType 收窄候选。跨函数同名形参类型不同时按作用域
- * 隔离（避免错误收窄）；多行签名的参数列表未闭合时取到行尾（与
- * collectScopeParameters 同口径的已知局限）。
+ * 拼接多行函数签名到闭括号行（`def name(\n    param: Type,\n)`）——
+ * 与 joinParenImportNames 同构：起始行参数列表未闭合时拼接后续行。
+ * @param {string} signature - 起始行的签名文本。
+ * @param {string[]} lines - 源码行。
+ * @param {number} headLine - 起始行索引（0-based）。
+ * @returns {string} 拼接后的完整参数列表（剥括号）。
+ */
+function joinMultilineSignature(signature, lines, headLine) {
+  // 起始行已有闭括号（单行签名含空参数 `def f():`）——不拼接
+  if (lines[headLine].includes(')')) return signature
+  const parts = [signature]
+  let lastLine = headLine
+  while (lastLine + 1 < lines.length) {
+    lastLine += 1
+    parts.push(lines[lastLine].trim())
+    if (lines[lastLine].includes(')')) break
+  }
+  return parts.join(' ').replace(/[()]/g, ' ')
+}
+
+/**
+ * 提取函数/方法签名的形参类型注解（v94，v95 起支持多行签名）：
+ * `def f(agent: ExecutorAgent)` 的形参名 → 类型名，按作用域名分组——
+ * receiver 调用（`agent.execute(...)`）据此推断 receiverType 收窄候选。
+ * 跨函数同名形参类型不同时按作用域隔离（避免错误收窄）。
  * @param {string[]} lines - 遮蔽后的源码行。
  * @param {object[]} scopes - 作用域符号。
  * @param {string} lang - 语言 id。
@@ -813,8 +833,10 @@ function collectScopeParamTypes(lines, scopes, lang) {
     if (typeof signature !== 'string') continue
     const match = pattern.exec(signature)
     if (!match) continue
+    // 多行签名（v95）：起始行参数列表未闭合时拼接后续行到闭括号
+    const paramsText = joinMultilineSignature(match[1], lines, sym.line - 1)
     const params = new Map()
-    for (const raw of match[1].split(',')) {
+    for (const raw of paramsText.split(',')) {
       const m = /([A-Za-z_$][\w$]*)\s*:\s*([A-Z][\w$]*)/.exec(raw)
       if (m) params.set(m[1], m[2])
     }
@@ -825,10 +847,10 @@ function collectScopeParamTypes(lines, scopes, lang) {
 
 /**
  * 提取函数/方法签名里的形参名，按作用域名分组，用于阻断"同名形参遮蔽
- * 外层赋值"的外部判定。只识别行内的 `def name(...)` 与 `function
- * name(...)`；多行签名取起始行（参数列表未闭合时取到行尾），方法简写
- * （`name(args) {`）不识别。因此本表只用于**放弃**判定，不会扩大外部分流
- * 范围。同名作用域（如不同类里的同名方法）合并为一组，宁可多放弃。
+ * 外层赋值"的外部判定。支持多行签名（v95——与 collectScopeParamTypes
+ * 同口径拼接）。方法简写（`name(args) {`）不识别。因此本表只用于**放弃**
+ * 判定，不会扩大外部分流范围。同名作用域（如不同类里的同名方法）合并
+ * 为一组，宁可多放弃。
  * @param {string[]} lines - 遮蔽后的源码行。
  * @param {object[]} scopes - 作用域符号（用于定位签名行）。
  * @param {string} lang - 语言 id。
@@ -846,12 +868,14 @@ function collectScopeParameters(lines, scopes, lang) {
     if (typeof signature !== 'string') continue
     const match = pattern.exec(signature)
     if (!match) continue
+    // 多行签名（v95）：与 collectScopeParamTypes 同口径拼接
+    const paramsText = joinMultilineSignature(match[1], lines, sym.line - 1)
     let names = byScope.get(sym.name)
     if (!names) {
       names = new Set()
       byScope.set(sym.name, names)
     }
-    for (const raw of match[1].split(',')) {
+    for (const raw of paramsText.split(',')) {
       const token = raw.trim().replace(/^\*+/, '').replace(/[:=].*$/, '').trim()
       if (/^[A-Za-z_$][\w$]*$/.test(token)) names.add(token)
     }

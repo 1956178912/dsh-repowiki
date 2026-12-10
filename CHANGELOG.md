@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.420.0] - 2026-12-10
+
+### Added
+
+- **Multi-line function signatures: parameter annotations and names now
+  span the closing paren (parser v95)**: `def check(\n    state:
+  AITesterState,\n)` had its parameter list truncated at the start line
+  (empty `()` capture group) — annotations and names on subsequent lines
+  before the closing paren were silently dropped. `joinMultilineSignature`
+  now joins lines from the signature start to the closing-paren line
+  (same shape as `joinParenImportNames`), feeding both
+  `collectScopeParamTypes` (v94 receiver narrowing) and
+  `collectScopeParameters` (shadow-guard table). Quantified
+  (diag:calls, v94 → v95; calls/unresolved/ambiguous/external):
+  AITester 30,913/359/3,276/58,191 → **30,915**/**359**/**3,274**/58,191
+  — **+2 true edges, −2 ambiguous** (multi-line signatures' annotated
+  parameters); skillspector unchanged. Index fields unchanged; parser v95,
+  rebuild required for effect.
+- `test/callgraph.test.js` (+3, v95): multi-line signature parameter
+  type annotations extracted; narrowing through annotated multi-line
+  parameters; shadow-guard table covers multi-line parameter names.
+
 ## [0.419.0] - 2026-12-10
 
 ### Added

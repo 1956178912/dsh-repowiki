@@ -3,6 +3,19 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.420.0] - 2026-12-10
+
+- **多行函数签名：形参类型注解与形参名跨闭括号行（解析器 v95）**：
+  `def check(\n    state: AITesterState,\n)` 的参数列表在起始行被截断
+  （空 `()` 捕获组）——闭括号前后续行的注解与形参名静默丢失。
+  `joinMultilineSignature` 现在从签名起始行拼接闭括号行（与
+  joinParenImportNames 同构），同时喂 collectScopeParamTypes（v94
+  receiver 收窄）与 collectScopeParameters（遮蔽守卫表）。量化
+  （v94→v95，调用/未解析/歧义/外部）：AITester 30,913/359/3,276/
+  58,191→**30,915**/**359**/**3,274**/58,191——**+2 真边、−2 歧义**
+  （多行签名的注解形参）；skillspector 不变。索引字段不变，重建索引
+  后生效。
+
 ## [0.419.0] - 2026-12-10
 
 - **调用图召回：形参类型注解收窄 receiver 调用（解析器 v94）**：
