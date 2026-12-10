@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.426.0] - 2026-12-10
+
+### Added
+
+- **Type evidence: `new ClassName(...)` producers now count for receiver/root
+  inference (parser v101)**: `inferOne` rejected any producer chain with the
+  `ctor` flag (`x = new Class(...)`) — but stripping `new ` yields the class
+  name, which is exactly the type evidence needed (`collector = new
+  InferenceUsageCollector(...)` → `collector.snapshot(...)`). The rejection
+  was an over-guard inherited from the reference-chain path (where call
+  results must not be mistaken for references). Both receiver and
+  reference-root inference now accept `new Class(...)` producers. Quantified
+  (diag:calls, v100 → v101; calls/unresolved/ambiguous/external):
+  AITester 30,964/358/3,226/58,191 → **30,964**/358/3,226/58,191 and
+  skillspector 5,316/112/131/8,267 → **5,316**/112/131/8,267 — zero delta
+  (both corpora's `new Class(...)` bindings route through intermediate
+  variables); the capability is covered by a unit test. Index fields unchanged;
+  parser v101, rebuild required for effect.
+- `test/callgraph.test.js` (+1, v101): a `new ClassName(...)` producer
+  narrows the receiver to the class's methods.
+
 ## [0.425.0] - 2026-12-10
 
 ### Added

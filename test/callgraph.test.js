@@ -3928,3 +3928,31 @@ test('buildCallEdges：继承链上溯的基类方法收窄（v99）', () => {
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('buildCallEdges：`new ClassName(...)` 作 receiver 类型证据（v101）', () => {
+  // `collector = new InferenceUsageCollector(...)` 的 producer 是
+  // `new InferenceUsageCollector`——剥 new 后 chain 即类名，是有效的类型证据
+  const files = [
+    {
+      path: 'collector.py', lang: 'python',
+      symbols: [
+        { name: 'InferenceUsageCollector', kind: 'class', line: 1 },
+        { name: 'snapshot', kind: 'method', parent: 'InferenceUsageCollector', line: 2 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      receiverOrigins: [
+        { name: 'collector', producer: 'new InferenceUsageCollector', line: 2, owner: 'test_x' },
+      ],
+      callSites: [{ name: 'snapshot', line: 3, owner: 'test_x', receiver: 'collector' }],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 3, to: 'collector.py', toSymbol: 'snapshot' },
+  ], 'new Class(...) 的 receiver 按类收窄')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})

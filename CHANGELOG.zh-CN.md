@@ -3,6 +3,18 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.426.0] - 2026-12-10
+
+- **类型证据：`new ClassName(...)` 生产者参与 receiver/根推断（解析器
+  v101）**：inferOne 拒绝带 ctor 标记的生产者链（`x = new Class(...)`）——
+  但剥 `new ` 后即类名，正是所需的类型证据（`collector = new
+  InferenceUsageCollector(...)` → `collector.snapshot(...)`）。该拒绝是
+  从引用链路径继承的过度守卫（调用结果不得误当引用）。receiver 与引用根
+  的推断现在都接受 `new Class(...)` 生产者。量化（v100→v101，调用/未解析/
+  歧义/外部）：AITester 30,964/358/3,226/58,191、skillspector 5,316/112/
+  131/8,267——零增量（两语料的 `new Class(...)` 绑定均经中间变量中转）；
+  能力由单元测试覆盖。索引字段不变，重建索引后生效。
+
 ## [0.425.0] - 2026-12-10
 
 - **修复：长多行签名不再截断方法体（解析器 v100）**：pythonHeaderEnd 的

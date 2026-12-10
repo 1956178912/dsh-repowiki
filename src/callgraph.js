@@ -2625,7 +2625,9 @@ function inferClassFromInstanceRoot(root, file, ctx, owner = '') {
   const inferOne = (record) => {
     if (!record || record.name !== root || typeof record.producer !== 'string') return null
     const parsed = parseProducerChain(record.producer)
-    if (!parsed || parsed.ctor) return null
+    if (!parsed) return null
+    // v101：`new ClassName(...)` 的 chain（剥 new 后）即类名——构造调用
+    // 是有效的类型证据（`analyzer = new Class(...)` 的类型即 Class）
     return ctx.classPaths.has(parsed.chain) ? parsed.chain : null
   }
   // 优先调用点作用域：仅该作用域的记录参与（不一致即放弃——作用域内
@@ -2982,7 +2984,9 @@ function inferredReceiverType(site, file, ctx) {
   const inferOne = (record) => {
     if (!record || record.name !== receiver || typeof record.producer !== 'string') return null
     const parsed = parseProducerChain(record.producer)
-    if (!parsed || parsed.ctor) return null
+    if (!parsed) return null
+    // v101：`new ClassName(...)` 的 chain（剥 new 后）即类名——构造调用
+    // 是有效的类型证据（`x = new Class(...)` 的类型即 Class）
     return ctx.classPaths.has(parsed.chain) ? parsed.chain : null
   }
   // 精确作用域 + 闭包链（v98——receiver 路径此前只有 receiverOriginFor 的
