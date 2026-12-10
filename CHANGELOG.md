@@ -5,6 +5,29 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.427.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: pure module imports bind the local name to the
+  module object (parser v102)**: `import config` (Python, no `as` alias,
+  empty `imported`) and `import config from './m'` (JS default) bound the
+  local name to the whole module object, but neither `collectEdgeSymbols`
+  (named imports only) nor `collectModuleAliasBindings` (dotted aliases only)
+  registered the binding — `config.LLMConfig(...)` receiver calls had no
+  import binding, so constructor attribution stayed unresolved. The edge now
+  carries `moduleLocal` (`pureModuleLocalName`), `buildImportBindings`
+  registers it as a module-object binding, and receiver constructor calls
+  narrow to the class declared in the bound file. Quantified (diag:calls,
+  v101 → v102; calls/unresolved/ambiguous/external): AITester
+  30,964/358/3,226/58,191 → **30,966**/**356**/**3,226**/58,191 —
+  **+2 true edges, −2 unresolved** (`config.LLMConfig(...)` in
+  test_base_agent_pure_logic.py, 6 edges now resolve); skillspector
+  unchanged. Index fields unchanged; parser v102, rebuild required for
+  effect.
+- `test/callgraph.test.js` (+1, v102): a pure module import's local name
+  narrows receiver constructor calls to the module file's class.
+
 ## [0.426.0] - 2026-12-10
 
 ### Added

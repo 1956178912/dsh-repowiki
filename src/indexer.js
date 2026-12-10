@@ -3978,6 +3978,28 @@ function kotlinWildcardEdge(file, imp, resolveCtx, kotlinTypeNames) {
 }
 
 /**
+ * 纯模块导入的本地绑定名（v102）：`import config`（Python）/ `import config
+ * from './m'`（JS default）——本地名绑定整个模块对象，receiver 构造调用
+ * （`config.LLMConfig(...)`）按模块文件的类收窄。具名导入（`from x
+ * import y`）与别名导入（`import x as a`）已有各自登记路径，不重复。
+ * dotted 纯导入（`import pkg.mod`）绑定顶层包、receiver 形态够不到，不登记。
+ * @param {object|undefined} imp - 导入记录。
+ * @returns {string} 本地绑定名（空串=非纯模块导入）。
+ */
+function pureModuleLocalName(imp) {
+  if (!imp || typeof imp.specifier !== 'string' || !imp.specifier) return ''
+  const imported = Array.isArray(imp.imported) ? imp.imported : []
+  const aliases = Array.isArray(imp.aliases) ? imp.aliases : []
+  const hasNamed = imported.some(n => typeof n === 'string' && n && n !== '*' && !n.startsWith('default:'))
+  if (hasNamed || aliases.length > 0 || typeof imp.namespace === 'string') return ''
+  // JS default 导入（`import config from './m'`）：本地名在 imported 的
+  // default: 前缀段；Python `import config`（单段 specifier）：本地名即 specifier
+  const defaultName = imported.find(n => typeof n === 'string' && n.startsWith('default:'))
+  if (defaultName) return defaultName.slice('default:'.length)
+  return imp.specifier.includes('.') ? '' : imp.specifier
+}
+
+/**
  * 构造一条依赖边记录（保留引用形态以区分 barrel 的 `export * from` 与
  * 普通命名空间导入；附行号与别名/排除信息）。
  * @param {{path:string}} file - 引用方文件。
@@ -3986,9 +4008,10 @@ function kotlinWildcardEdge(file, imp, resolveCtx, kotlinTypeNames) {
  * @param {string} resolved - 命中目标文件。
  * @param {string[]} symbols - 引用符号列表。
  * @returns {{from:string, to:string, kind:string, line?:number, symbols:string[],
- *   aliases?:Array, hidden?:Array, namespace?:string}} 边记录。
+ *   aliases?:Array, hidden?:Array, namespace?:string, moduleLocal?:string}} 边记录。
  */
 function importEdgeRecord(file, imp, resolved, symbols) {
+  const moduleLocal = pureModuleLocalName(imp)
   return {
     from: file.path,
     to: resolved,
@@ -4003,6 +4026,7 @@ function importEdgeRecord(file, imp, resolved, symbols) {
     // `import * as ns from './m'`（v53 记录 namespace）：ns 绑定整个
     // 模块对象——仓库内目标时作为模块别名参与 receiver 收窄（v82）
     ...(typeof imp.namespace === 'string' && imp.namespace ? { namespace: imp.namespace } : {}),
+    ...(moduleLocal ? { moduleLocal } : {}),
   }
 }
 

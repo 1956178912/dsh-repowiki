@@ -173,7 +173,11 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      v101 起 receiver/链根的类型推断接受 `new ClassName(...)` 构造
  *      调用作有效类型证据（剥 new 后 chain 即类名——`x = new Class(...)`
  *      的类型即 Class；此前 inferOne 拒绝 parsed.ctor 误杀）。索引
- *      字段不变、重建索引后生效。 */
+ *      字段不变、重建索引后生效。解析器 v102 起纯模块导入（`import config`
+ *      / `import config from './m'`）的本地名绑定整个模块对象——receiver
+ *      构造调用（`config.LLMConfig(...)`）按模块文件的类收窄（此前无绑定
+ *      登记，receiverScope 为 null 保持未解析）。索引字段不变、重建索引
+ *      后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -378,8 +382,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v100：pythonHeaderEnd 扫描上限 40 → 200 行（长多行签名的方法区间不再
  *      被签名闭括号截断）。旧缓存需重提取。
  *  v101：receiver/链根的类型推断接受 `new ClassName(...)` 构造调用作
- *      有效类型证据（此前 inferOne 拒绝 parsed.ctor 误杀）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 101
+ *      有效类型证据（此前 inferOne 拒绝 parsed.ctor 误杀）。旧缓存需重提取。
+ *  v102：纯模块导入（`import config`）的本地名绑定整个模块对象——receiver
+ *      构造调用按模块文件的类收窄。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 102
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

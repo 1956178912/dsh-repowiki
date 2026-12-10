@@ -3,6 +3,20 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.427.0] - 2026-12-10
+
+- **调用图召回：纯模块导入的本地名绑定模块对象（解析器 v102）**：
+  `import config`（Python，无 as 别名、imported 为空）与 `import config
+  from './m'`（JS default）绑定本地名到整个模块对象，但 collectEdgeSymbols
+  （仅具名导入）与 collectModuleAliasBindings（仅 dotted 别名）都不登记
+  绑定——`config.LLMConfig(...)` receiver 调用无导入绑定，构造归因保持未
+  解析。边现在携带 moduleLocal（pureModuleLocalName），buildImportBindings
+  登记为模块对象绑定，receiver 构造调用收窄到绑定文件内的类。量化
+  （v101→v102，调用/未解析/歧义/外部）：AITester 30,964/358/3,226/
+  58,191→**30,966**/**356**/**3,226**/58,191——**+2 真边、−2 未解析**
+  （test_base_agent_pure_logic.py 的 config.LLMConfig(...)——6 条边现已
+  解析）；skillspector 不变。索引字段不变，重建索引后生效。
+
 ## [0.426.0] - 2026-12-10
 
 - **类型证据：`new ClassName(...)` 生产者参与 receiver/根推断（解析器

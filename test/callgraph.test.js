@@ -3956,3 +3956,30 @@ test('buildCallEdges：`new ClassName(...)` 作 receiver 类型证据（v101）'
   assert.equal(unresolved, 0)
   assert.equal(ambiguous, 0)
 })
+
+test('buildImportBindings：纯模块导入 import config 的模块对象绑定（v102）', () => {
+  // `import config`（Python 纯模块导入，无 as 别名、imported 为空）的本地名
+  // config 绑定整个模块对象——`config.LLMConfig(...)` receiver 构造调用按
+  // 模块文件的类收窄（此前无绑定登记，receiverScope 为 null 保持未解析）
+  const files = [
+    { path: 'config.py', lang: 'python',
+      symbols: [{ name: 'LLMConfig', kind: 'class', line: 1 }] },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [{ name: 'test_x', kind: 'function', line: 1, endLine: 5 }],
+      imports: [
+        { specifier: 'config', line: 1, kind: 'import', relative: false, imported: [] },
+      ],
+      callSites: [{ name: 'LLMConfig', line: 3, owner: 'test_x', receiver: 'config' }],
+    },
+  ]
+  const edges = [
+    { from: 'tests/t.py', to: 'config.py', kind: 'import', line: 1, symbols: [], moduleLocal: 'config' },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_x', line: 3, to: 'config.py', toSymbol: 'LLMConfig' },
+  ], 'config.LLMConfig(...) 按模块绑定归因到 config.py 的类')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})

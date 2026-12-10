@@ -2120,11 +2120,12 @@ function addModuleObjectBinding(bindings, edge, local) {
  * 别名还记录原始导出名：本地调用 `bar()` 由此可找到 `foo` 的定义候选。
  * 导入指向 barrel 时，若现有再导出链解析出**唯一**来源，则把绑定延伸到
  * 真实定义文件与原名；多来源或解析失败保持边目标，不猜测。`import * as
- * ns` 的命名空间绑定（v82）不延伸再导出链——命名空间没有单一导出名。
+ * ns` 的命名空间绑定（v82）与纯模块导入 `import config` 的模块对象绑定
+ * （v102）不延伸再导出链——没有单一导出名。
  *
  * @param {Array<{from?:string, to?:string, kind?:string,
  *   symbols?:string[], aliases?:Array<{from?:string, to?:string}>,
- *   namespace?:string}>} [edges]
+ *   namespace?:string, moduleLocal?:string}>} [edges]
  *   索引的文件级依赖边。
  * @param {Array<object>} [files] - 索引文件，提供再导出链解析所需的符号表。
  * @returns {Map<string, Map<string, {paths:Set<string>, names:Set<string>}>>}
@@ -2144,6 +2145,12 @@ export function buildImportBindings(edges, files = []) {
     // 模块对象——仓库内目标时作为模块别名参与 receiver 收窄（v82）
     if (typeof edge.namespace === 'string' && edge.namespace) {
       addModuleObjectBinding(bindings, edge, edge.namespace)
+    }
+    // 纯模块导入（v102）：`import config` / `import config from './m'` 的
+    // 本地名绑定整个模块对象——receiver 构造调用（`config.LLMConfig(...)`
+    // ）按模块文件的类收窄
+    if (typeof edge.moduleLocal === 'string' && edge.moduleLocal) {
+      addModuleObjectBinding(bindings, edge, edge.moduleLocal)
     }
   }
   return bindings
