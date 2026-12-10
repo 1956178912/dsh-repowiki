@@ -967,14 +967,16 @@ function pythonBlockEnd(lines, startIdx, indent) {
 
 /**
  * 计算"定义头"结束行索引：跨行参数列表 / 基类列表 / 返回注解由括号配平决定。
- * 单行签名时返回定义行本身（与旧行为一致）；异常未闭合时最多看 40 行。
+ * 单行签名时返回定义行本身（与旧行为一致）；异常未闭合时最多看 200 行
+ * （参数行内注释密集的签名可跨数十行——v100：40 行上限会把长签名的
+ * 闭括号行漏给 pythonBlockEnd，当作块结束截断方法体）。
  * @param {string[]} lines - 代码行。
  * @param {number} startIdx - 定义声明的行索引。
  * @returns {number} 定义头最后一行的索引（0-based）。
  */
 function pythonHeaderEnd(lines, startIdx) {
   let depth = 0
-  for (let j = startIdx; j < lines.length && j < startIdx + 40; j++) {
+  for (let j = startIdx; j < lines.length && j < startIdx + 200; j++) {
     const text = lines[j]
     for (const ch of text) {
       if (ch === '(' || ch === '[' || ch === '{') depth += 1

@@ -5,6 +5,27 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.425.0] - 2026-12-10
+
+### Added
+
+- **Fix: long multi-line signatures no longer truncate the method body
+  (parser v100)**: `pythonHeaderEnd`'s bracket-balance scan capped at 40 lines —
+  signatures with dense per-parameter comments (real-world `generate` in
+  generator.py spans 80+ lines) never closed within the cap, so the header
+  scanner returned the def line itself and `pythonBlockEnd` treated the
+  signature's closing-paren line (same indent as the def) as the block end,
+  truncating the method body (measured: `generate` 251–329 instead of 251–450).
+  Every call site inside the truncated tail lost its owner, so self-receiver
+  narrowing and closure-chain inference silently missed them. The cap is now
+  200 lines. Quantified (diag:calls, v99 → v100; calls/unresolved/ambiguous/
+  external): AITester 30,960/358/3,230/58,191 → **30,964**/**358**/**3,226**/
+  58,191 — **+4 true edges, −4 ambiguous** (11 inherited-method edges in
+  generator.py now resolve, up from 4); skillspector unchanged. Index fields
+  unchanged; parser v100, rebuild required for effect.
+- `test/symbols.test.js` (+1, v100): a 45-line commented signature's method
+  range spans the closing paren instead of ending at it.
+
 ## [0.424.0] - 2026-12-10
 
 ### Added

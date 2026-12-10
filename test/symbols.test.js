@@ -2865,3 +2865,28 @@ test('findBlockEnd：跨行模板字符串的括号被跳过', () => {
   assert.equal(syms.find(s => s.name === 'withTemplate').endLine, 6, '跨行模板闭合后函数正常结束')
   assert.equal(syms.find(s => s.name === 'after').line, 7)
 })
+
+test('Python：长多行签名的方法区间跨签名闭括号（v100）', () => {
+  // 参数行内注释密集的签名可跨 40+ 行——此前 headerEnd 的 40 行上限
+  // 返回起始行，pythonBlockEnd 把签名闭括号行（缩进=def 缩进）当作方法
+  // 结束，方法体被截断（generator.py 的 generate 实测：251-329 应为 251-450）
+  const code = [
+    'class GeneratorAgent:',
+    '    def generate(',
+    '        self,',
+    ...Array.from({ length: 45 }, (_, k) => `        # 注释${k + 1}（参数行内注释密集，签名跨 40+ 行）`),
+    '        param: str | None = None,',
+    '    ) -> str:',
+    '        """docstring"""',
+    '        raw = self._call_llm(query)',
+    '        return raw',
+    '',
+    '    def other(self):',
+    '        return 1',
+  ].join('\n')
+  const symbols = extractSymbols(code, 'python')
+  const gen = symbols.find(s => s.name === 'generate' && s.parent === 'GeneratorAgent')
+  assert.ok(gen, 'generate 方法被提取')
+  assert.ok(gen.endLine >= 51, `方法区间应覆盖方法体（endLine=${gen.endLine}，raw 调用行在 51）`)
+  assert.ok(gen.endLine <= 54, `endLine 不应越过下一个方法（endLine=${gen.endLine}，other 在 54）`)
+})
