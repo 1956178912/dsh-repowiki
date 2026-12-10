@@ -135,7 +135,12 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      索引字段不变、重建索引后生效。解析器 v89 起圆括号多行 from-import
  *      的头行行尾注释（`import (  # noqa: E402`）不再污染首个符号名——
  *      此前 `# noqa: E402 alpha` 整体被 # 前缀检查丢弃，导入边缺首个
- *      符号、调用归因失去绑定。索引字段不变、重建索引后生效。 */
+ *      符号、调用归因失去绑定。索引字段不变、重建索引后生效。解析器
+ *      v90 起裸标识符引用经导入绑定文件的模块顶层别名赋值
+ *      （`alias = original`，origin 记录 producer 为裸标识符）解析到
+ *      original 的定义（深度上限防循环别名）；v91 修复闭包父链上溯的
+ *      无限振荡（互相包含的作用域区间）——visited 集合保证终止。
+ *      索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
 /** 读取侧仍可兼容的旧索引版本（v2–v9 → 内存补齐派生字段，下次索引写 v10）。 */
@@ -313,8 +318,13 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *       x.method(...)——来源 producer 是仓库类名时收窄到该类的同名
  *       方法）。旧缓存需重提取。
  *  v89：圆括号多行 from-import 的头行行尾注释不吞首个符号（`import (
- *       # noqa` 形态——lint 豁免注释在开括号行）。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 89
+ *       # noqa` 形态——lint 豁免注释在开括号行）。旧缓存需重提取。
+ *  v90：裸标识符引用经导入绑定文件的模块顶层别名赋值解析
+ *      （`alias = original`——如 _m1_metrics 的 _suite_has_effective_pass
+ *      = suite_has_effective_pass，深度上限防循环）。
+ *  v91：闭包父链上溯的无限振荡修复（互相包含的作用域区间——对象字面量
+ *      方法形态），visited 集合保证终止。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 91
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

@@ -3,6 +3,32 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.416.0] - 2026-12-10
+
+- **调用图召回：跨文件模块顶层别名解析（`alias = original`，解析器
+  v90）**：`_m1_metrics.py` 的 `_suite_has_effective_pass =
+  suite_has_effective_pass`（模块顶层别名赋值）+ 调用方
+  `from m1 import _suite_has_effective_pass` + bare 调用此前无证据——
+  导入绑定止步 m1.py，别名赋值只喂引用归因路径（无本地赋值时从不
+  触发）。`bareReferenceCandidates` 现在经绑定文件的模块顶层别名
+  （`alias = original`，origin 记录 producer 为裸标识符）解析到
+  original 的定义，深度上限防循环别名；`widenCandidatesByBinding`
+  对只导入别名的调用方加同一回退。量化（v89→v90，调用/未解析/歧义/
+  外部）：AITester 30,882/386/3,280/58,191→**30,896**/**372**/3,280/
+  58,191——**+14 真边**（16 个 _suite_has_effective_pass 站点 →
+  pytest_output.py，抽查验证）；skillspector 不变。索引字段不变，
+  重建索引后生效。
+- **修复：闭包父链无限振荡（解析器 v91）**：`closureSourceForName`
+  的词法父链上溯在 v86 重写时丢失了防环防御——行号区间互相包含的
+  对象字面量方法（test/util-edges.test.js 的 writeText/readText）使
+  上溯无限振荡，含此类文件的语料索引构建挂死。`visited` 集合保证
+  终止；`emitClosureOrigins` 的重名处理抽为 `emitClosureForSameName`
+  （复杂度 16→14，清除被挂起掩盖的陈旧索引债务）。量化：挂起文件
+  现 ~40ms 完成索引；非振荡语料行为不变（v86 重名闭包测试全过）。
+- `test/callgraph.test.js`（+4，v90/v91）：跨文件别名解析（m1 内部
+  与调用方归因）；循环别名链终止；振荡作用域区间终止；单实例闭包
+  行为不变。
+
 ## [0.415.0] - 2026-12-09
 
 - **导入边修复：圆括号导入头行的行尾注释不再吞首个符号（解析器

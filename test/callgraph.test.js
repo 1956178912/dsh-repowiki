@@ -3399,3 +3399,92 @@ test('端到端：构造结果 receiver 的类型推断归因（v88）', async (
   ], 'analyzer.parse_response(...) 归因到 GapFillAnalyzer 的方法')
   assert.equal(doc.stats.callsAmbiguous, 0)
 })
+
+test('buildCallEdges：跨文件模块顶层别名解析（v90）', () => {
+  // `_m1_metrics.py` 的 `_suite_has_effective_pass = suite_has_effective_pass`
+  // （模块顶层别名赋值）+ 调用方 `from m1 import _suite_has_effective_pass`：
+  // bare 调用归因到真实定义（pytest_output.py）——此前绑定止步 m1.py
+  const files = [
+    { path: 'pytest_output.py', lang: 'python',
+      symbols: [{ name: 'suite_has_effective_pass', kind: 'function', line: 1, endLine: 2 }], callSites: [] },
+    { path: 'm1.py', lang: 'python',
+      symbols: [{ name: 'use', kind: 'function', line: 10, endLine: 12 }],
+      receiverOrigins: [
+        { name: '_suite_has_effective_pass', producer: 'suite_has_effective_pass', line: 5, owner: '', ref: true },
+      ],
+      callSites: [{ name: '_suite_has_effective_pass', line: 6, owner: 'use', receiver: '' }] },
+    { path: 'caller.py', lang: 'python',
+      symbols: [{ name: 'go', kind: 'function', line: 20, endLine: 22 }],
+      callSites: [{ name: '_suite_has_effective_pass', line: 21, owner: 'go', receiver: '' }] },
+  ]
+  const edges = [
+    { from: 'm1.py', to: 'pytest_output.py', kind: 'import', line: 1, symbols: ['suite_has_effective_pass'] },
+    { from: 'caller.py', to: 'm1.py', kind: 'import', line: 1, symbols: ['_suite_has_effective_pass'] },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files, edges)
+  assert.deepEqual(calls, [
+    { from: 'caller.py', fromSymbol: 'go', line: 21, to: 'pytest_output.py', toSymbol: 'suite_has_effective_pass' },
+    { from: 'm1.py', fromSymbol: 'use', line: 6, to: 'pytest_output.py', toSymbol: 'suite_has_effective_pass' },
+  ], '别名链归因到真实定义（m1 内部与调用方都归因）')
+  assert.equal(unresolved, 0)
+  assert.equal(ambiguous, 0)
+})
+
+test('buildCallEdges：别名循环链深度上限终止（v90 回归保险）', () => {
+  // a.py `x = y`（模块顶层 origin）与 b.py `y = x` 互相别名 +
+  // a.py imports x from b.py / b.py imports y from a.py——循环链，
+  // 深度上限内终止、无定义可归因（保守未解析）
+  const files = [
+    { path: 'a.py', lang: 'python',
+      symbols: [{ name: 'go', kind: 'function', line: 20, endLine: 22 }],
+      receiverOrigins: [
+        { name: 'x', producer: 'y', line: 2, owner: '', ref: true },
+      ],
+      callSites: [{ name: 'x', line: 21, owner: 'go', receiver: '' }] },
+    { path: 'b.py', lang: 'python',
+      receiverOrigins: [
+        { name: 'y', producer: 'x', line: 2, owner: '', ref: true },
+      ] },
+  ]
+  const edges = [
+    { from: 'a.py', to: 'b.py', kind: 'import', line: 1, symbols: ['x'] },
+    { from: 'b.py', to: 'a.py', kind: 'import', line: 1, symbols: ['y'] },
+  ]
+  const { calls, unresolved } = buildCallEdges(files, edges)
+  assert.equal(calls.length, 0, '循环别名链无定义可归因')
+  assert.equal(unresolved, 1)
+})
+
+test('extractReceiverOrigins：互相包含的作用域区间不无限振荡（v91）', () => {
+  // 对象字面量方法（writeText/readText 互含行号区间）：父链上溯此前
+  // 在互相包含的区间间无限振荡（v86 重写丢失防环防御）——visited
+  // 集合保证终止
+  const code = [
+    'const fsOk = {',
+    '  writeText: async () => {},',
+    '  readText: async () => {',
+    '    return assert.equal(1, 1)',
+    '  },',
+    '}',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'javascript'), 'javascript',
+    new Set(['assert']), new Map([['readText', new Set(['assert'])]]))
+  // 振荡修复后正常返回（本例无外层绑定——来源不可解析，不搬运）
+  assert.ok(Array.isArray(origins))
+})
+
+test('extractReceiverOrigins：重名闭包搬运与单实例口径一致（v91 重构保险）', () => {
+  // v91 把重名实例处理抽为 emitClosureForSameName——单实例路径不变
+  const code = [
+    'def outer():',
+    '    start = Target.run',
+    '    def inner():',
+    '        return start()',
+    '    return inner',
+  ].join('\n')
+  const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python',
+    new Set(['start']), new Map([['inner', new Set(['start'])]]))
+  const closure = origins.filter(o => o.owner === 'inner')
+  assert.equal(closure.length, 1, '单实例闭包搬运不变')
+  assert.equal(closure[0]?.producer, 'Target.run')
+})

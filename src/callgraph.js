@@ -1189,8 +1189,13 @@ function emitScopeOrigins({ byScope, scopeParams, anyParam, bindingCount, origin
 function closureSourceForName(name, scope, scopes, byScope, scopeParams) {
   let source = null
   let parent = enclosingParent(scopes, scope)
+  // 防环：对象字面量方法等形态的行号区间可能互相包含（writeText/readText
+  // 互为"父"），无 visited 集合会上溯无限振荡（v91 修复）
+  const visited = new Set([scope])
   while (parent !== null) {
     if (parent.kind !== 'function' && parent.kind !== 'method') break
+    if (visited.has(parent)) break
+    visited.add(parent)
     const parentParams = scopeParams.get(parent.name)
     // 外层形参同名 → 外层可见的不是那条绑定，停止上溯
     if (parentParams && parentParams.has(name)) break
@@ -1230,16 +1235,44 @@ function emitClosureForScope(scope, { scopes, byScope, scopeParams, wanted, rece
 }
 
 /**
- * 闭包捕获：内层函数没有自己的绑定、也没有同名形参时，把外层函数里可见的
- * 绑定搬进内层作用域（`owner` 记为内层函数名），使
- * `start = threading.Event()` 之后内层线程函数里的 `start.wait()` 可判定。
- * 只搬运**本文件真正用作 receiver** 的名字。单名作用域直接搬运；重名作用域
- * （多个同层函数同名，如各测试方法里各自的 `_patched_init` 嵌套函数）要求
- * 各实例对同一名字的闭包来源完全一致才搬运——结果表按（作用域名，名字）建
- * 键，实例共享键，任一实例捕获不同绑定都会错误归因到兄弟的绑定。
+ * 重名作用域的闭包搬运：各实例对同一名字的闭包来源（生产者链）完全
+ * 一致才搬运（归因目标由生产者链决定，与归属方法名/绑定行号无关）；
+ * 任一实例自有形参/自有绑定、来源不同或不可解析则保守跳过。
+ * @param {object[]} instances - 同名作用域实例列表。
  * @param {object} opts - { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }。
  * @returns {void} 就地写入 origins。
  */
+function emitClosureForSameName(instances, opts) {
+  const { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins } = opts
+  // 收集各实例用作 receiver/调用的名字并集
+  const used = new Set()
+  for (const scope of instances) {
+    const names = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
+    for (const name of names ?? wanted ?? []) used.add(name)
+  }
+  for (const name of used) {
+    // 任一实例自有形参或自有绑定即跳过（与单实例口径一致）
+    const blocked = instances.some(scope => {
+      const ownParams = scopeParams.get(scope.name)
+      return (ownParams && ownParams.has(name)) || byScope.has(`${scope.name}\u0000${name}`)
+    })
+    if (blocked) continue
+    // 各实例都必须解析出来源且生产者链完全一致
+    const sources = instances.map(scope =>
+      closureSourceForName(name, scope, scopes, byScope, scopeParams))
+    const resolvable = sources.filter(source => source !== null)
+    if (resolvable.length !== sources.length) continue
+    const firstProducers = JSON.stringify(resolvable[0].producers)
+    const same = resolvable.every(source =>
+      JSON.stringify(source.producers) === firstProducers)
+    if (!same) continue
+    for (const scope of instances) {
+      const source = closureSourceForName(name, scope, scopes, byScope, scopeParams)
+      if (source) pushOriginEntry(origins, source, scope.name)
+    }
+  }
+}
+
 function emitClosureOrigins({ scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }) {
   // 按作用域名分组（同名实例共享结果表键）
   /** @type {Map<string, object[]>} */
@@ -1250,38 +1283,12 @@ function emitClosureOrigins({ scopes, byScope, scopeParams, wanted, receiverName
     list.push(scope)
     groups.set(scope.name, list)
   }
+  const opts = { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins }
   for (const instances of groups.values()) {
     if (instances.length === 1) {
-      emitClosureForScope(instances[0], { scopes, byScope, scopeParams, wanted, receiverNamesByScope, origins })
-      continue
-    }
-    // 重名作用域：收集各实例用作 receiver/调用的名字并集，逐名字比较闭包来源
-    const used = new Set()
-    for (const scope of instances) {
-      const names = receiverNamesByScope instanceof Map ? receiverNamesByScope.get(scope.name) : null
-      for (const name of names ?? wanted ?? []) used.add(name)
-    }
-    for (const name of used) {
-      // 任一实例自有形参或自有绑定即跳过（与单实例口径一致）
-      const blocked = instances.some(scope => {
-        const ownParams = scopeParams.get(scope.name)
-        return (ownParams && ownParams.has(name)) || byScope.has(`${scope.name}\u0000${name}`)
-      })
-      if (blocked) continue
-      // 各实例都必须解析出来源且生产者链完全一致——归属的方法名与
-      // 绑定行号本就因实例而异，归因目标由生产者链决定
-      const sources = instances.map(scope =>
-        closureSourceForName(name, scope, scopes, byScope, scopeParams))
-      const resolvable = sources.filter(source => source !== null)
-      if (resolvable.length !== sources.length) continue
-      const firstProducers = JSON.stringify(resolvable[0].producers)
-      const same = resolvable.every(source =>
-        JSON.stringify(source.producers) === firstProducers)
-      if (!same) continue
-      for (const scope of instances) {
-        const source = closureSourceForName(name, scope, scopes, byScope, scopeParams)
-        if (source) pushOriginEntry(origins, source, scope.name)
-      }
+      emitClosureForScope(instances[0], opts)
+    } else {
+      emitClosureForSameName(instances, opts)
     }
   }
 }
@@ -2298,18 +2305,27 @@ function resolveConstructorTarget({ site, binding, receiverScope, classPaths, fi
 
 /**
  * 导入别名把候选 widening 到原始定义名（`import { foo as bar }` 后调用
- * `bar()` 的真实候选是 `foo` 的定义）。原地修改 candidates。
+ * `bar()` 的真实候选是 `foo` 的定义）。绑定文件的模块顶层别名赋值
+ * （`alias = original`，v90）继续解析到 original 的定义——调用方只导入
+ * 别名、没有本地赋值时，bare 调用经此回退归因到真实定义。
  * @param {object[]} candidates - 候选数组（引用传递，原地追加）。
- * @param {object|undefined} binding - 调用名的导入绑定（无 receiver 时查表所得）。
+ * @param {object|undefined} binding - 调用名的导入绑定。
  * @param {object} site - 调用点（需 name）。
  * @param {Map<string, object[]>} definitions - 名称 → 定义条目表。
+ * @param {object} [ctx] - 解析上下文（fileBindings/receiverOrigins，别名回退用）。
+ * @param {{path:string}} [file] - 调用点所属文件（别名回退用）。
  * @returns {void}
  */
-function widenCandidatesByBinding(candidates, binding, site, definitions) {
+function widenCandidatesByBinding(candidates, binding, site, definitions, ctx, file) {
   if (!binding) return
   for (const original of binding.names) {
     if (original === site.name) continue
     candidates.push(...(definitions.get(original) ?? []))
+  }
+  // 别名回退（v90）：原名与调用名相同（无 `as` 别名）且未命中时，
+  // 绑定文件里的 `alias = original` 模块顶层赋值继续解析
+  if (candidates.length === 0 && ctx && file) {
+    candidates.push(...bareReferenceCandidates(site.name, file, ctx))
   }
 }
 
@@ -2344,25 +2360,69 @@ function moduleMemberCandidates(root, member, ctx) {
     candidate.path === target && !candidate.parent)
 }
 
+/** 跨文件别名解析的最大深度（`a = b` / `b = c` 链）。 */
+const MAX_ALIAS_DEPTH = 2
+
 /**
- * 裸标识符引用候选：本文件定义优先，其次导入绑定（按原名）指向的定义文件。
- * 两者都无命中时不猜——同名的跨文件定义可能只是作用域外的巧合（形参/局部
- * 变量与仓库函数重名），宁可保持原口径。
+ * 裸标识符引用候选：本文件定义优先，其次导入绑定（按原名）指向的定义。
+ * 绑定文件内的模块顶层别名赋值（`alias = original`，origin 记录 producer
+ * 为裸标识符）继续解析到 original 的定义（v90）——如 _m1_metrics 的
+ * `_suite_has_effective_pass = suite_has_effective_pass`，调用方导入
+ * 别名后 bare 调用归因到真实定义。深度上限防循环别名。
  * @param {string} name - 被引用的标识符。
  * @param {{path:string}} file - 引用所在文件。
- * @param {object} ctx - 解析上下文（definitions/fileBindings）。
+ * @param {object} ctx - 解析上下文（definitions/fileBindings/receiverOrigins）。
+ * @param {number} [depth] - 别名解析深度（内部递归用）。
  * @returns {Array<{path:string, name:string, parent?:string}>} 符号候选。
  */
-function bareReferenceCandidates(name, file, ctx) {
+function bareReferenceCandidates(name, file, ctx, depth = 0) {
   const local = (ctx.definitions.get(name) ?? []).filter(candidate => candidate.path === file.path)
   if (local.length > 0) return local
   const binding = ctx.fileBindings?.get(name)
-  if (!binding || binding.paths.size === 0) return []
+  if (!binding || binding.paths.size === 0) {
+    // 递归调用（v90 别名解析）传入的是目标文件路径——绑定按目标文件查
+    // 全局导入绑定表（ctx.fileBindings 只是当前文件的视图）
+    if (depth > 0 && ctx.importBindings) {
+      const targetBinding = ctx.importBindings.get(file.path)?.get(name)
+      if (targetBinding && targetBinding.paths.size > 0) {
+        return resolveViaBinding(name, targetBinding, ctx, depth)
+      }
+    }
+    return []
+  }
+  return resolveViaBinding(name, binding, ctx, depth)
+}
+
+/**
+ * 经一条导入绑定解析裸标识符候选：绑定文件内的模块顶层别名赋值
+ * （`alias = original`，origin 记录 producer 为裸标识符）继续解析到
+ * original 的定义。深度上限防循环别名。
+ * @param {string} name - 被引用的标识符。
+ * @param {{paths:Set<string>, names:Set<string>}} binding - 导入绑定。
+ * @param {object} ctx - 解析上下文。
+ * @param {number} depth - 别名解析深度。
+ * @returns {Array<{path:string, name:string, parent?:string}>} 符号候选。
+ */
+function resolveViaBinding(name, binding, ctx, depth) {
   const names = binding.names && binding.names.size > 0 ? [...binding.names] : [name]
   const found = []
   for (const original of names) {
     for (const candidate of ctx.definitions.get(original) ?? []) {
       if (binding.paths.has(candidate.path)) found.push(candidate)
+    }
+  }
+  // 跨文件别名解析（v90）：绑定文件里 `alias = original` 的模块顶层
+  // 赋值（origin 记录 producer 为裸标识符）——继续解析到 original 的定义
+  if (depth < MAX_ALIAS_DEPTH) {
+    for (const path of binding.paths) {
+      const origins = ctx.receiverOrigins?.get(path)
+      if (!origins) continue
+      for (const origin of origins.values()) {
+          if (origin.name !== name || origin.ref !== true) continue
+          const producer = typeof origin.producer === 'string' ? origin.producer : ''
+          if (!producer || producer.includes('.')) continue
+          found.push(...bareReferenceCandidates(producer, { path }, ctx, depth + 1))
+        }
     }
   }
   return found
@@ -2746,7 +2806,7 @@ function resolveCallSite(site, file, ctx) {
     ? { paths: null }
     : (receiverBinding && receiverBinding.paths.size === 1
       ? { paths: /** @type {Set<string>} */ (receiverBinding.paths) } : null)
-  widenCandidatesByBinding(candidates, binding, site, ctx.definitions)
+  widenCandidatesByBinding(candidates, binding, site, ctx.definitions, ctx, file)
   // bare 调用的纯引用来源归因（`orig = Class.method` 后的 orig(...)）
   applyReferenceOriginCandidates(candidates, site, file, ctx)
   // 构造结果 receiver 的类型推断（`x = ClassName(...)` 后的 x.method(...)）：

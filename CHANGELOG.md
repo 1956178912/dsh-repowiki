@@ -5,6 +5,43 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.416.0] - 2026-12-10
+
+### Added
+
+- **Call-graph recall: cross-file module-top-level alias resolution
+  (`alias = original`, parser v90)**: `_m1_metrics.py`'s
+  `_suite_has_effective_pass = suite_has_effective_pass` (module-top-level
+  alias assignment) followed by callers doing
+  `from m1 import _suite_has_effective_pass` + bare calls had no evidence —
+  the import binding stopped at m1.py, and the alias assignment only fed
+  the reference-origin path (which never fires without a local assignment).
+  `bareReferenceCandidates` now resolves through the binding file's
+  module-top-level alias (`alias = original`, origin record with a bare
+  identifier producer) to the original's definitions, with a depth cap
+  against cyclic aliases; `widenCandidatesByBinding` gains the same
+  fallback for callers that only import the alias. Quantified
+  (diag:calls, v89 → v90; calls/unresolved/ambiguous/external):
+  AITester 30,882/386/3,280/58,191 → **30,896**/**372**/**3,280**/58,191
+  — **+14 true edges** (16 `_suite_has_effective_pass` sites →
+  pytest_output.py, sampled and verified); skillspector unchanged. Index
+  fields unchanged; parser v90, rebuild required for effect.
+- **Fix: closure parent-chain infinite oscillation (parser v91)**:
+  `closureSourceForName`'s lexical parent walk had lost its cycle defense
+  in the v86 rewrite — object-literal method scopes whose line ranges
+  mutually contain each other (`writeText`/`readText` in
+  test/util-edges.test.js) made the walk oscillate forever, hanging
+  index builds on any corpus containing such a file. A `visited` set
+  now terminates the walk; `emitClosureOrigins`'s same-name handling is
+  also extracted into `emitClosureForSameName` (max complexity 16 →
+  14, clearing debt that the hang had kept hidden behind a stale index).
+  Quantified: the hanging file now indexes in ~40 ms; behavior unchanged
+  for all non-oscillating corpora (the v86 same-name closure tests pass).
+- `test/callgraph.test.js` (+4, v90/v91): cross-file alias resolution
+  (m1-internal and caller attribution); cyclic alias chains terminate;
+  oscillating scope ranges terminate; single-instance closure behavior
+  unchanged.
+
 ## [0.415.0] - 2026-12-09
 
 ### Added
