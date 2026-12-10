@@ -5,6 +5,28 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.421.0] - 2026-12-10
+
+### Added
+
+- **Reference attribution: scope-prioritized root type inference for
+  multi-class root bindings (parser v96)**: `original = transformer.transform`
+  where `transformer` is bound to *different classes in different test
+  methods* (`test_a` → RemoveNotTransformer, `test_b` → RaiseTransformer)
+  stayed unresolved — v92's cross-scope scan required ALL records to infer
+  the same class, so any sibling binding to another class aborted the whole
+  attribution. The call site's own scope is now scanned first: a record in
+  the call-site scope (owner match) that resolves to a class narrows
+  immediately; only when that scope has no record does the scan fall back
+  to the full-scope v92 semantics (spy patterns where the reference is
+  assigned in an outer function). Quantified (diag:calls, v95 → v96;
+  calls/unresolved/ambiguous/external): AITester 30,915/359/3,274/58,191
+  → **30,916**/**359**/**3,274**/58,191 — **+1 true edge**; skillspector
+  unchanged. Index fields unchanged; parser v96, rebuild required for
+  effect.
+- `test/callgraph.test.js` (+1, v96): same-root multi-class bindings narrow
+  per the call-site scope; sibling-scope closures stay honestly unresolved.
+
 ## [0.420.0] - 2026-12-10
 
 ### Added

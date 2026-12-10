@@ -2520,29 +2520,44 @@ function resolveViaBinding(name, binding, ctx, depth) {
 }
 
 /**
- * 引用链根的类型推断（v92）：`analyzer.build_prompt` 的链根 `analyzer` 是
- * 构造实例（`analyzer = LLMAnalyzerBase(...)`）——经其来源记录（producer
- * 链命中的仓库类名）推断类型类，归因到该类的同名方法。跨作用域扫描
- * 根名的全部来源记录（引用赋值与根绑定可能在不同函数——如 spy 包装
- * 模式），仅当全部可解析记录推断出同一类时才采用。
+ * 引用链根的类型推断（v92，v96 起按调用点作用域优先）：`analyzer.build_prompt`
+ * 的链根 `analyzer` 是构造实例（`analyzer = LLMAnalyzerBase(...)`）——经其
+ * 来源记录（producer 链命中的仓库类名）推断类型类。优先扫描调用点作用域
+ * （owner）内的记录（同名根在不同作用域绑到不同类时——跨作用域全查会
+ * 保守放弃，而调用点所在作用域的绑定才是相关证据）；该作用域无记录时
+ * 回退全作用域扫描（v92 口径——引用赋值与根绑定在不同函数的 spy 模式）。
  * @param {string} root - 链根名。
  * @param {{path:string}} file - 引用所在文件。
  * @param {object} ctx - 解析上下文（receiverOrigins/classPaths）。
+ * @param {string} [owner] - 调用点/引用所在作用域名（优先扫描）。
  * @returns {string} 推断的类名（空串=无证据）。
  */
-function inferClassFromInstanceRoot(root, file, ctx) {
+function inferClassFromInstanceRoot(root, file, ctx, owner = '') {
   if (!root || ctx.classPaths?.has(root)) return ''
   const origins = ctx.receiverOrigins?.get(file.path)
   if (!origins) return ''
-  // 跨作用域扫描根名的全部来源记录（引用赋值与根绑定可能在不同函数——
-  // 如 spy 包装模式）；仅当全部可解析记录推断出同一类时才采用
+  const inferOne = (record) => {
+    if (!record || record.name !== root || typeof record.producer !== 'string') return null
+    const parsed = parseProducerChain(record.producer)
+    if (!parsed || parsed.ctor) return null
+    return ctx.classPaths.has(parsed.chain) ? parsed.chain : null
+  }
+  // 优先调用点作用域：仅该作用域的记录参与（不一致即放弃——作用域内
+  // 的绑定是唯一相关证据）
+  if (owner) {
+    const scoped = inferOne(origins.get(`${owner}\u0000${root}`))
+    if (scoped !== null) return scoped
+    // 该作用域无记录（spy 模式——引用赋值在外层函数）：回退全作用域
+  }
+  // 全作用域扫描（v92 口径）：仅当全部可解析记录推断出同一类
   const inferred = new Set()
   for (const record of origins.values()) {
-    if (record.name !== root || typeof record.producer !== 'string') continue
-    const parsed = parseProducerChain(record.producer)
-    if (!parsed || parsed.ctor) continue
-    if (ctx.classPaths.has(parsed.chain)) inferred.add(parsed.chain)
-    else return '' // 一条记录解析不到类——保守放弃
+    const parsed = inferOne(record)
+    if (parsed === null) {
+      if (owner) continue // 调用点作用域优先模式下，无关作用域的记录不参与
+      return '' // 无 owner 时：一条记录解析不到类——保守放弃
+    }
+    inferred.add(parsed)
   }
   return inferred.size === 1 ? [...inferred][0] : ''
 }
@@ -2556,12 +2571,12 @@ function inferClassFromInstanceRoot(root, file, ctx) {
  * @param {object} ctx - 解析上下文。
  * @returns {Array<{path:string, name:string, parent?:string}>} 候选。
  */
-function twoSegmentCandidates(root, member, file, ctx) {
+function twoSegmentCandidates(root, member, file, ctx, owner = '') {
   const methods = classMethodCandidates(root, member, ctx)
   if (methods.length > 0) return methods
   // v92：链根是实例名（`analyzer.build_prompt`）——经来源记录推断其
-  // 类型类，归因到该类的同名方法
-  const inferred = inferClassFromInstanceRoot(root, file, ctx)
+  // 类型类，归因到该类的同名方法（v96：owner=调用点作用域）
+  const inferred = inferClassFromInstanceRoot(root, file, ctx, owner)
   if (inferred) {
     const inferredMethods = classMethodCandidates(inferred, member, ctx)
     if (inferredMethods.length > 0) return inferredMethods
@@ -2573,12 +2588,12 @@ function twoSegmentCandidates(root, member, file, ctx) {
   return moduleMemberCandidates(root, member, ctx)
 }
 
-function referenceTargetCandidates(producer, file, ctx) {
+function referenceTargetCandidates(producer, file, ctx, owner = '') {
   const parsed = parseProducerChain(producer)
   if (!parsed || parsed.ctor) return []
   const segments = parsed.chain.split('.')
   if (segments.length === 1) return bareReferenceCandidates(segments[0], file, ctx)
-  if (segments.length === 2) return twoSegmentCandidates(parsed.root, segments[1], file, ctx)
+  if (segments.length === 2) return twoSegmentCandidates(parsed.root, segments[1], file, ctx, owner)
   // `mod.Class.method`（v87）：链根经唯一导入绑定解析到仓库文件，中段是
   // 该文件声明的类——归因该类在绑定文件中的同名方法；绑定多来源、类不在
   // 绑定文件（包代表文件与定义文件分离）或无同名方法时保持未解析
@@ -2607,13 +2622,13 @@ function referenceTargetCandidates(producer, file, ctx) {
  * @param {object} ctx - 解析上下文（classPaths/fileBindings/definitions）。
  * @returns {boolean} 完成归因替换时为 true。
  */
-function attributeViaReferenceOrigin(candidates, origin, file, ctx) {
+function attributeViaReferenceOrigin(candidates, origin, file, ctx, owner = '') {
   if (!origin?.ref || typeof origin.producer !== 'string') return false
   const producers = Array.isArray(origin.producers) && origin.producers.length > 0
     ? origin.producers : [origin.producer]
   const found = []
   for (const producer of producers) {
-    const targets = referenceTargetCandidates(producer, file, ctx)
+    const targets = referenceTargetCandidates(producer, file, ctx, owner)
     // 任一绑定解析不到：引用证据链不完整，保持同名候选原口径
     if (targets.length === 0) return false
     found.push(...targets)
@@ -2685,10 +2700,10 @@ function applyReferenceOriginCandidates(candidates, site, file, ctx) {
   if (receiver === 'self' || receiver === 'this' || receiver === 'cls') {
     // receiver 为 self/this/cls（单段自引用 receiver，`self.handler = mod.fn`
     // 后的 self.handler(...)）：属性名是调用名，按调用点作用域查纯引用来源，
-    // 归因到被引用的符号本体（属性绑定记录的 owner 是所属类，
-    // lookupOrigin 的类层查询正好命中）
+    // 归因到被引用的符号本体（属性绑定记录的 owner 是所属类——传 parent
+    // 作作用域证据）
     attributeViaReferenceOrigin(candidates,
-      lookupOrigin(fileOrigins, site.name, owner, parent), file, ctx)
+      lookupOrigin(fileOrigins, site.name, owner, parent), file, ctx, parent)
     return
   }
   if (receiver && ctx.classPaths?.has(receiver)) {
@@ -2699,7 +2714,7 @@ function applyReferenceOriginCandidates(candidates, site, file, ctx) {
   if (receiver) return
   // bare 调用：按调用名 + 所属作用域查来源（与 bareCallOriginIsExternal 同口径）
   attributeViaReferenceOrigin(candidates,
-    lookupOrigin(fileOrigins, site.name, owner, parent), file, ctx)
+    lookupOrigin(fileOrigins, site.name, owner, parent), file, ctx, owner)
 }
 
 /**

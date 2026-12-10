@@ -154,6 +154,9 @@ export const INDEX_REL_PATH = `${ASSET_DIR}/index.json`
  *      字段不变、重建索引后生效。解析器 v95 起多行函数签名
  *      （`def name(\n    param: Type,\n)`）的形参类型注解与形参名提取
  *      拼接闭括号行（此前只取起始行——空参数列表遗漏后续行的注解/形参）。
+ *      索引字段不变、重建索引后生效。解析器 v96 起引用链根的类型推断按
+ *      调用点作用域优先（同名根在不同作用域绑到不同类时——调用点所在
+ *      作用域的绑定才是相关证据；该作用域无记录时回退全作用域扫描）。
  *      索引字段不变、重建索引后生效。 */
 export const INDEX_SCHEMA_VERSION = 10
 
@@ -347,8 +350,10 @@ export const INDEX_COMPATIBLE_VERSIONS = new Set([2, 3, 4, 5, 6, 7, 8, 9, 10])
  *  v94：函数/方法签名的形参类型注解（`def f(agent: ExecutorAgent)`）的
  *      receiver 调用按形参类型收窄候选（作用域分组隔离）。旧缓存需重提取。
  *  v95：多行函数签名（`def name(\n    param: Type,\n)`）的形参类型注解
- *      与形参名提取拼接闭括号行。旧缓存需重提取。 */
-export const INDEX_PARSER_VERSION = 95
+ *      与形参名提取拼接闭括号行。旧缓存需重提取。
+ *  v96：引用链根的类型推断按调用点作用域优先（同名根跨作用域多类绑定
+ *      时收窄到调用点作用域的绑定）。旧缓存需重提取。 */
+export const INDEX_PARSER_VERSION = 96
 
 /** 产物支持的语言（卡片与 Wiki 的 locale 目录名）。 */
 export const SUPPORTED_LOCALES = ['zh', 'en']

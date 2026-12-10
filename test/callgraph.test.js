@@ -3773,3 +3773,45 @@ test('extractReceiverOrigins：多行签名的形参名提取（v95）', () => {
   const origins = extractReceiverOrigins(code.split('\n'), extractSymbols(code, 'python'), 'python')
   assert.deepEqual(origins, [], '多行签名的形参 _RE 阻断模块级来源')
 })
+
+test('buildCallEdges：同根名跨作用域多类时按调用点作用域收窄（v96）', () => {
+  // test_a 里 transformer = RemoveNotTransformer(...) 与 test_b 里
+  // transformer = RaiseTransformer(...)：调用点在 test_a——按调用点
+  // 作用域的绑定收窄到 RemoveNotTransformer（v92 的跨作用域全查会保守放弃）
+  const files = [
+    {
+      path: 'transformers.py', lang: 'python',
+      symbols: [
+        { name: 'RemoveNotTransformer', kind: 'class', line: 1 },
+        { name: 'transform', kind: 'method', parent: 'RemoveNotTransformer', line: 2 },
+        { name: 'RaiseTransformer', kind: 'class', line: 5 },
+        { name: 'transform', kind: 'method', parent: 'RaiseTransformer', line: 6 },
+      ],
+    },
+    {
+      path: 'tests/t.py', lang: 'python',
+      symbols: [
+        { name: 'TestX', kind: 'class', line: 1, endLine: 14 },
+        { name: 'test_a', kind: 'method', parent: 'TestX', line: 2, endLine: 6 },
+        { name: 'test_b', kind: 'method', parent: 'TestX', line: 8, endLine: 12 },
+        { name: '_spy', kind: 'method', parent: 'TestX', line: 10, endLine: 12 },
+      ],
+      receiverOrigins: [
+        { name: 'transformer', producer: 'RemoveNotTransformer', line: 3, owner: 'test_a' },
+        { name: 'transformer', producer: 'RaiseTransformer', line: 9, owner: 'test_b' },
+        { name: 'original', producer: 'transformer.transform', line: 4, owner: 'test_a', ref: true },
+        { name: 'original', producer: 'transformer.transform', line: 11, owner: '_spy', ref: true },
+      ],
+      callSites: [
+        { name: 'original', line: 5, owner: 'test_a', receiver: '' },
+        { name: 'original', line: 12, owner: '_spy', receiver: '' },
+      ],
+    },
+  ]
+  const { calls, unresolved, ambiguous } = buildCallEdges(files)
+  assert.deepEqual(calls, [
+    { from: 'tests/t.py', fromSymbol: 'test_a', line: 5, to: 'transformers.py', toSymbol: 'transform' },
+  ], 'test_a 作用域的站点按其绑定收窄到 RemoveNotTransformer（_spy 的闭包链跨作用域——诚实歧义）')
+  assert.equal(unresolved, 1, '_spy 站点无候选（闭包链跨作用域）——unresolved')
+  assert.equal(ambiguous, 0)
+})
