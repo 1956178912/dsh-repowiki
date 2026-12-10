@@ -1,6 +1,6 @@
 # 调用图基准报告
 
-- 版本：v0.427.0（索引 schema v10，解析器 v102）
+- 版本：v0.428.0（索引 schema v10，解析器 v103）
 - 生成命令：`node scripts/bench-report.mjs ../AITester ../skillspector`（或 `npm run bench:report -- <目录 ...>`）
 - 本文件由脚本生成，请勿手工编辑；不含时间戳。耗时与本机 I/O 相关，逐次运行会波动，结论看计数而非毫秒数。
 
@@ -56,7 +56,7 @@
 
 | files | symbols | edges | calls | external | unresolved | ambiguous | cold (ms) | warm (ms) | RSS (MiB) |
 |---|---|---|---|---|---|---|---|---|---|
-| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 196 | 65 | 89 |
+| 1000 | 6000 | 1000 | 2000 | 0 | 0 | 0 | 155 | 58 | 88 |
 
 ### inheritance chain (200 subclasses calling inherited method):
 
@@ -108,13 +108,13 @@
 
 | repo | files | symbols | edges | calls | ext | ambig | unresolved | inherit pairs | cold (ms) | top languages |
 |---|---|---|---|---|---|---|---|---|---|---|
-| AITester | 1000 | 21741 | 4284 | 30966 | 58191 | 3226 | 356 | 140 | 4706 | python:956 shell:44 |
-| skillspector | 181 | 3407 | 639 | 5316 | 8267 | 131 | 112 | 129 | 817 | python:179 shell:1 typescript:1 |
+| AITester | 1000 | 21741 | 4284 | 31059 | 58191 | 3133 | 356 | 140 | 4328 | python:956 shell:44 |
+| skillspector | 181 | 3407 | 639 | 5319 | 8267 | 128 | 112 | 129 | 724 | python:179 shell:1 typescript:1 |
 
 | repo | calls (with inheritance) | calls (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|
-| AITester | 30966 | 30943 | 356 | 356 |
-| skillspector | 5316 | 5316 | 112 | 112 |
+| AITester | 31059 | 31036 | 356 | 356 |
+| skillspector | 5319 | 5319 | 112 | 112 |
 
 | repo | call cycles | recursive | module-level sites | top hub (callers) | biggest cycle |
 |---|---|---|---|---|---|
@@ -123,8 +123,8 @@
 
 | repo | calls (with import bindings) | calls (without) | ambiguous (with) | ambiguous (without) | unresolved (with) | unresolved (without) |
 |---|---|---|---|---|---|---|
-| AITester | 30966 | 29480 | 3226 | 4386 | 356 | 669 |
-| skillspector | 5316 | 4929 | 131 | 507 | 112 | 116 |
+| AITester | 31059 | 29573 | 3133 | 4293 | 356 | 669 |
+| skillspector | 5319 | 4932 | 128 | 504 | 112 | 116 |
 
 ## 语义边界
 
