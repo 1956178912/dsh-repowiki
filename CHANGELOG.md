@@ -9,9 +9,13 @@ follow the phase plan in the README roadmap.
 
 Development branch (`develop`): rebuilt from `main` v0.431.0; baseline locked to
 dsh `0.3.0-rc.4` (preview lock; local app `0.3.0-rc.2` verified). Tracks upstream
-breaking changes in [UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) (UB-001..UB-017,
-all resolved). This entry is a pre-release marker to be rewritten when `main`
-cuts the next release.
+breaking changes in [UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) (UB-001..UB-022,
+all resolved). Development upstream verification: `upstream/master` HEAD
+`9e7a095561` (2026-12-17, post-rc.4 commits: `feat(im)!` Thread-as-Chat,
+exec-host policy service changes, `ctx.workingDirectory` host extension, tools
+comment refactor, client-module parser move) — all consumed seams and theme
+tokens re-checked with no plugin change required. This entry is a pre-release
+marker to be rewritten when `main` cuts the next release.
 
 ## [0.431.0] - 2026-12-18
 

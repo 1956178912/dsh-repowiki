@@ -10,11 +10,13 @@
 >
 > 检测工具：`node scripts/upstream-diff.mjs`（默认锁定版本 → upstream/master）。本文件由其输出 + 人工分析维护。
 
-> **2026-12-18 状态**：17 条全部已解决。基线已于 2026-12-18 升级到
-> `dsh-v0.3.0-rc.4`（本机实装 `0.3.0-rc.2` 实测），本次适配新增 UB-013～UB-017
-> （React 19 运行时对齐、subagent continuable provider、session panel activities、
-> 声明式 agent/rewind/cua 移除、exec-host 与工具定义扩展字段），其余旧条目
-> 仍为文档级/源码级/架构免疫裁决。**develop 满足 §6 同步门禁的条目条件**。
+> **2026-12-18 状态**：22 条全部已解决。基线锁定 `dsh-v0.3.0-rc.4`（本机实装
+> `0.3.0-rc.2` 实测）；开发版对齐 `upstream/master` HEAD `9e7a095561`（2026-12-17，
+> rc.4 之后提交）。本次适配新增 UB-013～UB-017（React 19 运行时对齐、subagent
+> continuable provider、session panel activities、声明式 agent/rewind/cua 移除、
+> exec-host 与工具定义扩展字段）与 UB-018～UB-022（im Thread-as-Chat、exec-host
+> 服务图调整、workingDirectory host 扩展、tools 注释重构、客户端模块解析迁移与
+> UI 增量），全部为文档级/源码级/架构免疫裁决。**develop 满足 §6 同步门禁的条目条件**。
 
 ## UB-001 组合式工具注册器：`schemas()` → `projectToolSchema()` 与 `guidance` 字段
 
@@ -201,6 +203,64 @@
 - 受影响模块：`src/tool-*.js`（11 个手写 ToolDefinition）、`index.js`（注册）。
 - 验证：11 个工具定义均带必需 `output` 声明，未使用已移除的注册选项；
   新字段全部可选，默认按本地 host 执行；`ctx.tools.register` 调用形态不变。
+- 状态：已解决（源码级验证，无适配 commit）
+
+## UB-018 im Thread-as-Chat 与出站流水线（v0.3.0-rc.4 之后 `feat(im)!` #10437/#10438）
+
+- 变更点：`feat(im)!` 把 threads 提升为 child chats、统一 `im/resolve-chat`、
+  新增 `im/send-markdown` 与 `im/publish` 出站流水线，并移除 element tree 的
+  `<markdown>`；`docs/subsystems/im.zh.md` 大幅改写（543 → 613 行）。
+- 受影响模块：无。插件不消费 im 子系统、im-bundle 或 im 工具；客户端
+  `inject` 不含 `ctx.im` / `ctx.imConnector`。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-019 exec-host 服务图调整与 workflowEngine 移除（v0.3.0-rc.4 之后）
+
+- 变更点：capability-seams 服务图新增 `ctx.execHostPolicy`（Tool call host selection），
+  移除 `ctx.toolExecHosts` 与 `ctx.workflowEngine`；`ctx.execHostOption` 描述由
+  "Execution host a Session's tool calls run on" 改为 "Workspaces of folders on
+  execution hosts"；`docs/subsystems/workflow*` 文档移除。
+- 受影响模块：无。插件 Host `inject` 仅 `['fs','tools','subagents']`，客户端
+  `inject` 为 `slots/locale/uiWorkspace/workspaces/remote`；不消费 exec-host 或
+  workflow 服务，工具 `execute` 在本地宿主进程执行。
+- 适配方案：无需适配。
+- 状态：已解决（架构免疫，无适配 commit）
+
+## UB-020 `ctx.workingDirectory` 增加 setHost 与 set(..., host?)（v0.3.0-rc.4 之后）
+
+- 变更点：`workingDirectory.set(agent, path, signal?, host?)` 增加可选 host 参数，
+  新增 `setHost(agent, host, signal?)`；`ensure` 恢复时保留所选执行主机；
+  `working-directory/access` 事件请求增加可选 `host`；`get(session)` 签名与语义不变。
+- 受影响模块：`src/util.js` `cwdOf`（可选 `ctx.workingDirectory.get()`，缺失/抛错
+  降级 `process.cwd()`）。
+- 适配方案：无需改动；插件只调用 `get()` 读取当前目录，新增字段均可选。
+- 状态：已解决（源码级验证，无适配 commit）
+
+## UB-021 tools 子系统注释/文档重构（v0.3.0-rc.4 之后）
+
+- 变更点：`packages/core/tools/src/batch.ts`、`json-schema.ts`、`contracts.ts` 等
+  以模块摘要/注释重构为主；`ctx.tools.register(tool)` 签名与 `assertToolDefinition`
+  校验（必需 `output.render`、正数 `timeoutMs`、保留名 `run_code`）不变；工具定义
+  可选 `guidance`/`host`/`origin`/`resolveHost` 已在 UB-017 覆盖。
+- 受影响模块：`index.js`（11 处 `register(tool)`）、`src/tool-*.js`（11 个手写
+  ToolDefinition；参数关键字仅 `type`/`enum`/`items`/`description`，输出声明完整）。
+- 适配方案：无需改动。
+- 状态：已解决（源码级验证，无适配 commit）
+
+## UB-022 客户端模块 manifest 解析迁移与界面增量（v0.3.0-rc.4 之后）
+
+- 变更点：`packages/client/modules/src/client/manifest.ts` 的解析函数迁至
+  `src/protocol.ts` 并 re-export（`dsh.client.platform` 字符串、`immediately` 布尔、
+  `inject`/`external` 字符串数组的校验语义不变）；ui-workspace 新增
+  `sidebar.workspaces.header.action` 槽位，ui-layout 右侧栏增加 `instant` 参数，
+  ui-sidebar 增加滚动交接；`main` 与 `sidebar.panellist` 槽位声明/owner props、
+  `ctx.remote.workspaceFiles.read/list`、`ctx.uiWorkspace.startSession`、
+  `ctx.workspaces.list`（`WorkspaceView.workspaceId/path/title/sessionIds`）与
+  `ctx.slots.register/inject` 均保持兼容；React 仍由 `dsh-client-ui-react` 提供 19.3.1。
+- 受影响模块：`client.js`（`sidebar.panellist` / `main` 注册与工作区数据读取）、
+  `package.json`（`dsh.bundle.patch` / `dsh.client`）。
+- 适配方案：无需改动；主题令牌 `verify-host-tokens --git-ref upstream/master` 通过。
 - 状态：已解决（源码级验证，无适配 commit）
 
 ---

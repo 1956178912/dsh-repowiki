@@ -7,8 +7,11 @@
 
 - **开发版（develop）**：基于 `main` v0.431.0 重建；基线锁定 dsh
   `0.3.0-rc.4`（预览版锁定；本机 `0.3.0-rc.2` 实测）。继续追踪上游破坏性改动
-  （[UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) UB-001..UB-017 全部已解决）。
-  本条目为预发布标记，发版时由 `main` 流程改写。
+  （[UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) UB-001..UB-022 全部已解决）。
+  开发版上游对齐复核：`upstream/master` HEAD `9e7a095561`（2026-12-17，rc.4 之后
+  提交：`feat(im)!` Thread-as-Chat、exec-host 服务图调整、`ctx.workingDirectory`
+  host 扩展、tools 注释重构、客户端模块解析迁移）——消费接缝与主题令牌复检均无
+  需改动项。本条目为预发布标记，发版时由 `main` 流程改写。
 
 ## [0.431.0] - 2026-12-18
 
