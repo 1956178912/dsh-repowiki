@@ -137,11 +137,11 @@ test('漂移自检 --git-ref：对上游 ref 校验令牌（ref 存在时）', a
   // Windows 上动态 import() 仅接受 file:// URL，原始 D:\... 路径会抛 ERR_UNSUPPORTED_ESM_URL_SCHEME；
   // 用 await 接住 promise，否则 import 失败只会变成文件级 unhandled rejection，定位困难。
   const { collectGitTokenDefs } = await import(new URL('../scripts/verify-host-tokens.mjs', import.meta.url).href)
-  const got = collectGitTokenDefs('upstream-mirror')
+  const got = collectGitTokenDefs('dsh-v0.3.0-rc.4')
   if (!got) return
   assert.ok(got.cssFiles > 0, '应枚举到主题/布局 CSS')
   assert.ok(got.darkSeen, '应识别深色选择器')
-  // 插件引用的每个 alias 令牌在 upstream-mirror 源码中应存在且带深色重定义
+  // 插件引用的每个 alias 令牌在锁定基线源码中应存在且带深色重定义
   const tokens = clientTokens()
   const alias = tokens.filter((t) => t.startsWith('--dsw-alias-'))
   assert.ok(alias.length >= 12, `alias 令牌两位数（实为 ${alias.length}）`)

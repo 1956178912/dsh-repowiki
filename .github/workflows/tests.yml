@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main, stable, develop, upstream-mirror]
+    branches: [main, develop]
   pull_request:
 
 permissions:
@@ -14,7 +14,6 @@ concurrency:
 
 jobs:
   test:
-    if: github.ref != 'refs/heads/upstream-mirror'
     name: node ${{ matrix.node }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -54,7 +53,6 @@ jobs:
         run: npm test
 
   coverage:
-    if: github.ref != 'refs/heads/upstream-mirror'
     name: coverage gate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -68,7 +66,6 @@ jobs:
       - run: npm run coverage:check
 
   performance:
-    if: github.ref != 'refs/heads/upstream-mirror'
     name: performance budget gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -86,7 +83,6 @@ jobs:
         run: npm run verify:bench
 
   verify-wiki:
-    if: github.ref != 'refs/heads/upstream-mirror'
     name: wiki freshness gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -166,7 +162,6 @@ jobs:
           test "$code" -eq 1
 
   verify-arch:
-    if: github.ref != 'refs/heads/upstream-mirror'
     name: architecture baseline gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -250,7 +245,6 @@ jobs:
           grep -q "new import cycle group" arch-failure.txt
 
   audit:
-    if: github.ref != 'refs/heads/upstream-mirror'
     name: dependency audit + SBOM
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -273,31 +267,9 @@ jobs:
           path: sbom.json
           if-no-files-found: ignore
 
-  mirror-build:
-    # upstream-mirror 只做"可构建"校验：该分支树是 dsh 单仓（pnpm），
-    # 插件 CI 步骤不适用；仅验证仓库结构完整（§3 表）。
-    if: github.ref == 'refs/heads/upstream-mirror'
-    name: upstream-mirror buildability check
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Repo structure validates (monorepo manifest + lockfile)
-        run: |
-          node --input-type=module -e "
-            import { readFileSync } from 'node:fs'
-            const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
-            const lock = readFileSync('pnpm-lock.yaml', 'utf8')
-            if (!pkg.name || !lock.includes('lockfileVersion')) process.exit(1)
-            console.log('mirror ok:', pkg.name, pkg.version)
-          "
-
   dual-branch:
-    # 双分支治理门禁：stable 上查基线一致性，develop 上查同步门禁（--strict）。
-    if: github.ref == 'refs/heads/stable' || github.ref == 'refs/heads/develop'
+    # 双分支治理门禁：main（稳定版适配）查基线一致性，develop（开发版适配）查同步门禁（--strict）。
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
     name: dual-branch governance gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -308,20 +280,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Fetch governance branches (stable/develop/upstream refs)
+      - name: Fetch governance branches (main/develop/upstream refs)
         run: |
-          git fetch origin stable develop || true
+          git fetch origin main develop || true
           git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
           git fetch upstream --tags || true
-          # 建立本地 upstream-mirror 引用（令牌校验的 --git-ref 目标）：
-          # 只读语义保持——该 ref 只在 CI 临时检出内存在，不推回 origin
-          git fetch upstream master:refs/heads/upstream-mirror || true
-      - name: "Host tokens vs 上游镜像与锁定基线（UB-002/008 自动化）"
-        # 对上游镜像与锁定基线版本的主题 CSS 做 client.js 令牌校验：
-        # 镜像侧失败 → 驱动适配；基线侧失败 → client.js 相对锁定版本漂移
+          # 上游 master 只作为远端跟踪引用（令牌校验的 --git-ref 目标）：
+          # 不建立本地镜像分支，不推回 origin
+          git fetch upstream master:refs/remotes/upstream/master || true
+      - name: "Host tokens vs 上游 master 与锁定基线（UB-002/008 自动化）"
+        # 对上游 master 与锁定基线版本的主题 CSS 做 client.js 令牌校验：
+        # 上游侧失败 → 驱动适配；基线侧失败 → client.js 相对锁定版本漂移
         # （upstream tags 已在上一步 fetch，引用必存在，不设 || true）
         run: |
-          node scripts/verify-host-tokens.mjs --git-ref upstream-mirror
+          node scripts/verify-host-tokens.mjs --git-ref upstream/master
           BASELINE_TAG=$(node -p "'dsh-v' + (/dsh 版本号\s*\|\s*\\\`([^\\\`]+)\\\`/.exec(require('node:fs').readFileSync('DSH-BASELINE.md','utf8')) || [])[1]")
           node scripts/verify-host-tokens.mjs --git-ref "$BASELINE_TAG"
       - name: "Branch consistency (warn-mode, 非尚未解决的告警不阻断)"

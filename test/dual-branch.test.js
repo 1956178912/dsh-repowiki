@@ -1,6 +1,7 @@
 /**
  * 双分支治理脚本测试：DSH-BASELINE / UPSTREAM-BREAKING 的解析契约，
  * verify-branches 与 upstream-diff 的端到端行为（缺 ref 时安全跳过）。
+ * 分支模型：main（稳定版适配，默认分支）+ develop（开发版适配）。
  *
  * 覆盖点：
  * - parseBaseline：版本号/tag/commit 提取与缺失字段；
@@ -102,7 +103,7 @@ test('nextMinor：小版本推进（§5 版本序列）', () => {
 /** 治理分支在当前检出中是否可解析（CI 单分支浅检出时不可解析 → 跳过 e2e，
  *  分支结构由 dual-branch CI job（显式 fetch 全治理分支）验证）。 */
 function governanceRefsAvailable() {
-  for (const branch of ['stable', 'develop', 'upstream-mirror']) {
+  for (const branch of ['main', 'develop']) {
     for (const ref of [branch, `origin/${branch}`]) {
       try {
         execFileSync('git', ['rev-parse', '--verify', ref], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -114,15 +115,17 @@ function governanceRefsAvailable() {
   return true
 }
 
-test('verify-branches：三分支环境下退出码 0（告警不阻塞）', () => {
-  if (!existsSync(path.join(ROOT, 'DSH-BASELINE.md'))) return // 非 stable/develop 检出
+test('verify-branches：双分支环境下退出码 0（告警不阻塞）', () => {
+  if (!existsSync(path.join(ROOT, 'DSH-BASELINE.md'))) return // 非 main/develop 检出
   if (!governanceRefsAvailable()) return // 单分支浅检出（CI test job）；分支结构由 dual-branch CI job 验证
+  let out = ''
   try {
-    execFileSync('node', ['scripts/verify-branches.mjs'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    out = execFileSync('node', ['scripts/verify-branches.mjs'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   } catch (err) {
     // 未解决条目在非 --strict 下只告警，不应失败；失败只能是结构缺失
     assert.fail(`verify-branches 非严格模式不应失败: ${err.stdout ?? ''} ${err.stderr ?? ''}`)
   }
+  assert.doesNotMatch(out, /未覆盖锁定版本/, 'main engines.dsh 下界应覆盖锁定基线版本')
 })
 
 test('verify-branches：--strict 要求 UPSTREAM-BREAKING 全部解决', () => {
@@ -145,15 +148,15 @@ test('upstream-diff：--json 输出结构（ref 存在时）', () => {
       return true
     } catch { return false }
   }
-  if (!hasRef('dsh-v0.2.2-rc.5') || !hasRef('upstream-mirror')) return // CI 未带 upstream refs
-  const json = JSON.parse(execFileSync('node', ['scripts/upstream-diff.mjs', '--json', '--groups', 'core'], {
+  if (!hasRef('dsh-v0.2.2-rc.5') || !hasRef('upstream/master')) return // CI 未带 upstream refs
+  const json = JSON.parse(execFileSync('node', ['scripts/upstream-diff.mjs', '--json', '--groups', 'core', '--from', 'dsh-v0.2.2-rc.5', '--to', 'upstream/master'], {
     cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }))
   assert.ok(Array.isArray(json.packageDiffs))
   assert.ok(Array.isArray(json.docDiffs))
   assert.ok(Array.isArray(json.breaking))
   assert.strictEqual(json.from, 'dsh-v0.2.2-rc.5')
-  assert.strictEqual(json.to, 'upstream-mirror')
+  assert.strictEqual(json.to, 'upstream/master')
   // 已知事实：core 分组有 tool-executor → tool-registry 重命名（UB-001）
   const dirs = new Set(json.packageDiffs.map(d => d.dir))
   assert.ok(dirs.has('packages/core/tool-registry-native'), '应检出 tool-registry-native 新增')

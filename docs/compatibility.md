@@ -4,11 +4,11 @@
 
 | 项 | 基线 | 说明 |
 |---|---|---|
-| DSH | `>=0.2.2-rc.5`（`engines.dsh`） | 仅作下界；rc 阶段每次升级必须跑 `npm test` + `npm run verify:host` + 会话冒烟 |
+| DSH | `>=0.3.0-rc.2`（`engines.dsh`） | 仅作下界；锁定基线 0.3.0-rc.4（源码级校验），本机实装 0.3.0-rc.2（React 19.3.1）；rc 阶段每次升级必须跑 `npm test` + `npm run verify:host` + 会话冒烟 |
 | Node | 22 / 24 | CI 阻塞矩阵；测试与脚本使用 node:test |
 | OS | Linux / macOS | CI 阻塞 |
 | OS | Windows | CI 兼容性 canary（非阻塞）；路径断言仍在补齐 |
-| React | 18.3.1 | 与宿主 web-frontend 内嵌版本对齐（`test/react-parity.test.js`） |
+| React | 19.3.1 | 宿主 `dsh-client-ui-react` 提供（0.3.0+）；devDeps 对齐，`test/react-parity.test.js` 守卫 |
 | 浏览器 | 宿主 web GUI | 面板经 `ctx.remote.workspaceFiles` 读取资产 |
 
 ## 资产格式

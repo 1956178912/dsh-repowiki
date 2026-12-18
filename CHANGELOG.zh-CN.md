@@ -3,6 +3,27 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
+## [0.431.0] - 2026-12-18
+
+- **dsh 0.3.0 适配（基线锁定 0.3.0-rc.4）**：`DSH-BASELINE.md` 锁定上游
+  `dsh-v0.3.0-rc.4`（`22a53e17f6b4c38096bfa655da76c46f2f9887b3`），本机实装
+  `0.3.0-rc.2` 记录为实测下界；`engines.dsh` 升至 `>=0.3.0-rc.2`（仍为下界；
+  DSH 兼容性检查启用 `includePrerelease`，rc.2 与 rc.4 均满足）。
+- **React 19.3.1 对齐**：宿主 0.3.0 由 `immediately` row `dsh-client-ui-react`
+  （`lib/client.react*.js`）提供 React，不再内嵌在 `dsh-web-frontend`；
+  devDeps 升至 `react`/`react-dom` `^19.3.1`，`test/react-parity.test.js`
+  改为从 ui-react chunk 提取宿主版本（旧宿主回退原 bundle 扫描）。
+- **两分支模型**：仅保留 `main`（稳定版适配，默认分支）与 `develop`
+  （开发版适配）；退役 `upstream-mirror`、`release/vX.Y` 与旧 `main` 线。
+  `scripts/verify-branches.mjs` 改查双分支并用预发布感知的版本键比较
+  `engines.dsh` 下界；`scripts/upstream-diff.mjs` 默认目标改为
+  `upstream/master`；CI 与 `docs/upstream-sync.md`、`DSH-BASELINE.md` 同步。
+- **契约复核**：对 `dsh-v0.3.0-rc.4` 复核 `ctx.tools.register(tool)`、
+  `ctx.subagents.startActivation`、`ctx.fs`、`ctx.workingDirectory`、客户端
+  `ctx.slots`、`ctx.remote.workspaceFiles`、`ctx.uiWorkspace.startSession`、
+  `ctx.workspaces` 与 `dsh` 清单字段均无破坏性签名变化；主题令牌在 asar
+  与 `--git-ref dsh-v0.3.0-rc.4` 双路校验通过。
+
 ## [0.430.0] - 2026-12-10
 
 - **调用图召回：工厂返回注解 + 跨文件工厂表（解析器 v105）**：两个

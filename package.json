@@ -1,6 +1,6 @@
 {
   "name": "dsh-repowiki",
-  "version": "0.430.0",
+  "version": "0.431.0",
   "private": true,
   "description": "Symbol-level repository knowledge index, task context packs, impact analysis, cards and wiki for DeepSeek Harness",
   "license": "MIT",
@@ -41,7 +41,7 @@
     "README.md"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.5"
+    "dsh": ">=0.3.0-rc.2"
   },
   "dsh": {
     "bundle": {
@@ -57,8 +57,8 @@
     "@types/node": "^26.6.11",
     "eslint": "^10.15.0",
     "jsdom": "^31.0.1",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.0.2"
   }
 }

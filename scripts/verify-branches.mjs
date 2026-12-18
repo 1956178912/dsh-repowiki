@@ -2,16 +2,20 @@
 /**
  * 双分支一致性检查（§7）与开发版同步门禁（§6）。
  *
- * 检查项（在 develop 上运行；stable 与 upstream-mirror 引用经 git 读取）：
- *   1. 三分支存在：stable / develop / upstream-mirror
+ * 分支模型（docs/upstream-sync.md）：
+ *   - `main`：稳定版适配分支（默认分支），基线见 DSH-BASELINE.md；
+ *   - `develop`：开发版适配分支，基于 main 最新 + 上游破坏性适配层。
+ *
+ * 检查项：
+ *   1. 双分支存在：main / develop
  *   2. DSH-BASELINE.md 存在且可解析（版本号、tag、commit）
- *   3. stable 的 `engines.dsh` 下限与锁定版本一致（>= 锁定版本）
- *   4. develop 版本号 = stable 版本号下一小版本 + `-dev` 后缀（§5）
- *   5. develop 基线包含最近一个 release 快照分支（§5：release/vX.Y）
+ *   3. main 的 `engines.dsh` 下界覆盖锁定版本（含预发布比较）
+ *   4. develop 版本号 = main 版本号下一小版本 + `-dev` 后缀（§5）
+ *   5. develop 包含 main 最新提交（基于 main 重建/合并）
  *   6. UPSTREAM-BREAKING.md 存在且所有条目状态 ∈ {已解决, expected-fail}
  *      （同步门禁；未解决条目会阻塞，expected-fail 必须带跟踪 issue）
  *   7. 无"已被稳定版吸收的旧适配 commit"：develop 上引用了 UPSTREAM-BREAKING
- *      条目编号的 `local:` 提交，若该条目状态为"已解决"且提交不在 stable 上，
+ *      条目编号的 `local:` 提交，若该条目状态为"已解决"且提交不在 main 上，
  *      记为待清理（§7 一致性检查）
  *
  * 用法：
@@ -93,6 +97,27 @@ function nextMinor(version) {
   return `${m[1]}.${Number(m[2]) + 1}.0`
 }
 
+/** 把 x.y.z[-pre.N] 拆为可比数字元组（无预发布段视为 Infinity）。 */
+function versionKey(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z]+\.?(\d+))?$/.exec(String(v).trim())
+  if (!m) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? Infinity : Number(m[4])]
+}
+
+/** `engines.dsh` 的 `>=` 下界是否覆盖给定版本（含预发布比较）。 */
+function enginesCoversBaseline(engines, version) {
+  if (engines.includes(version)) return true
+  const m = /^>=\s*([0-9A-Za-z.-]+)/.exec(String(engines).trim())
+  if (!m) return false
+  const floor = versionKey(m[1])
+  const target = versionKey(version)
+  if (floor === null || target === null) return false
+  for (let i = 0; i < 4; i++) {
+    if (target[i] !== floor[i]) return target[i] > floor[i]
+  }
+  return true
+}
+
 const errors = []
 const warnings = []
 
@@ -107,46 +132,46 @@ if (local.length === 0) {
 }
 const remote = remoteBranches()
 const branchRefs = {}
-for (const branch of ['stable', 'develop', 'upstream-mirror']) {
+for (const branch of ['main', 'develop']) {
   branchRefs[branch] = resolveRef(branch, local, remote)
   if (!branchRefs[branch]) fail(`分支缺失: ${branch}`)
 }
 console.log(`分支（本地: ${local.join(', ')}, origin: ${remote.join(', ')}；当前: ${currentBranch()}）`)
 
-// 2/3. DSH-BASELINE.md（在 stable 与当前分支上都应存在）
+// 2/3. DSH-BASELINE.md（在 main 与当前分支上都应存在）
 const baselineText = existsSync(path.join(import.meta.dirname, '..', 'DSH-BASELINE.md'))
   ? readFileSync(path.join(import.meta.dirname, '..', 'DSH-BASELINE.md'), 'utf8')
-  : (branchRefs.stable ? gitFile(branchRefs.stable, 'DSH-BASELINE.md') : null)
+  : (branchRefs.main ? gitFile(branchRefs.main, 'DSH-BASELINE.md') : null)
 if (!baselineText) {
-  fail('DSH-BASELINE.md 缺失（当前分支与 stable 均无）')
+  fail('DSH-BASELINE.md 缺失（当前分支与 main 均无）')
 } else {
   const baseline = parseBaseline(baselineText)
   if (!baseline.version) fail('DSH-BASELINE.md: 解析不到 dsh 版本号')
   else console.log(`基线锁定: dsh ${baseline.version}（tag ${baseline.tag ?? '?'}）`)
   if (!baseline.tag) warn('DSH-BASELINE.md: 解析不到 tag')
 
-  // stable 的 engines.dsh 下限
-  const stablePkg = branchRefs.stable ? gitFile(branchRefs.stable, 'package.json') : null
-  if (stablePkg) {
-    const engines = JSON.parse(stablePkg).engines?.dsh
-    if (engines) console.log(`stable engines.dsh: ${engines}`)
-    if (engines && baseline.version && !engines.includes(baseline.version)) {
-      warn(`stable engines.dsh "${engines}" 未含锁定版本 ${baseline.version}`)
+  // main 的 engines.dsh 下界
+  const mainPkg = branchRefs.main ? gitFile(branchRefs.main, 'package.json') : null
+  if (mainPkg) {
+    const engines = JSON.parse(mainPkg).engines?.dsh
+    if (engines) console.log(`main engines.dsh: ${engines}`)
+    if (engines && baseline.version && !enginesCoversBaseline(engines, baseline.version)) {
+      warn(`main engines.dsh "${engines}" 未覆盖锁定版本 ${baseline.version}`)
     }
   }
 }
 
 // 4/5. 开发版版本关系与基线
-// 在 develop 上读工作树版本；否则经分支引用读取（stable 检出时工作树是 stable 的版本号）
+// 在 develop 上读工作树版本；否则经分支引用读取（main 检出时工作树是 main 的版本号）
 const developPkgText = currentBranch() === 'develop' && existsSync(path.join(import.meta.dirname, '..', 'package.json'))
   ? readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')
   : (branchRefs.develop ? gitFile(branchRefs.develop, 'package.json') : null)
-const stablePkgForVersion = branchRefs.stable ? gitFile(branchRefs.stable, 'package.json') : null
-if (developPkgText && stablePkgForVersion) {
+const mainPkgForVersion = branchRefs.main ? gitFile(branchRefs.main, 'package.json') : null
+if (developPkgText && mainPkgForVersion) {
   const developVersion = JSON.parse(developPkgText).version
-  const stableVersion = JSON.parse(stablePkgForVersion).version
-  const expected = `${nextMinor(stableVersion)}-dev`
-  console.log(`版本关系: stable ${stableVersion} / develop ${developVersion}（期望 ${expected}）`)
+  const mainVersion = JSON.parse(mainPkgForVersion).version
+  const expected = `${nextMinor(mainVersion)}-dev`
+  console.log(`版本关系: main ${mainVersion} / develop ${developVersion}（期望 ${expected}）`)
   if (currentBranch() === 'develop' || branchRefs.develop) {
     if (developVersion !== expected) {
       if (currentBranch() === 'develop') {
@@ -156,19 +181,13 @@ if (developPkgText && stablePkgForVersion) {
       }
     }
   }
-  // 5. develop 基线包含最近 release 快照
-  const releaseRefs = [...local, ...remote].filter(b => b.startsWith('release/')).sort()
-  const releaseBranch = releaseRefs[releaseRefs.length - 1] ?? null
-  if (releaseBranch) {
-    console.log(`最近 release 快照: ${releaseBranch}`)
-    const ancestor = gitOk('merge-base', '--is-ancestor', releaseBranch, 'HEAD')
-    if (currentBranch() === 'develop' && ancestor === null) {
-      // CI 浅检出下 merge-base 可能不可用，降级为告警
-      if (strict) fail(`develop 基线未包含最近 release 快照 ${releaseBranch}（§5）`)
-      else warn(`develop 基线快照包含性无法确认（浅检出或未包含 ${releaseBranch}）`)
-    }
-  } else {
-    warn('尚无 release/vX.Y 快照分支（首次发版前允许）')
+}
+if (branchRefs.main && branchRefs.develop) {
+  const ancestor = gitOk('merge-base', '--is-ancestor', branchRefs.main, branchRefs.develop)
+  if (ancestor === null) {
+    const msg = `develop 未包含 main 最新提交（基于 main 重建或合并）`
+    if (strict) fail(msg)
+    else warn(msg)
   }
 }
 
@@ -194,9 +213,9 @@ if (!breakingText) {
     if (strict) fail(msg + '（--strict 同步门禁）')
     else warn(msg)
   }
-  // 7. 残留适配 commit：develop 上引用 UB-NNN 的 local: 提交，条目已解决但提交不在 stable
-  const developRange = branchRefs.stable && branchRefs.develop
-    ? `${branchRefs.stable}..${branchRefs.develop}` : null
+  // 残留适配 commit：develop 上引用 UB-NNN 的 local: 提交，条目已解决但提交不在 main
+  const developRange = branchRefs.main && branchRefs.develop
+    ? `${branchRefs.main}..${branchRefs.develop}` : null
   const developCommits = developRange
     ? gitOk('log', '--format=%H%x09%s', developRange, '--grep=^local:') : null
   if (developCommits) {
@@ -207,7 +226,7 @@ if (!breakingText) {
       if (!referenced) continue
       const entry = entries.find(e => e.id === referenced)
       if (entry && entry.status === '已解决') {
-        warn(` §7 残留适配: ${hash.slice(0, 10)} 引用 ${referenced}（条目已解决，提交未随 release 快照入 stable）`)
+        warn(` §7 残留适配: ${hash.slice(0, 10)} 引用 ${referenced}（条目已解决，提交未随 main 吸收）`)
       }
     }
   }

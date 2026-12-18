@@ -8,7 +8,7 @@
 
 | 方案条目 | 状态 | 实现与位置 |
 |---|---|---|
-| 单一本地 bundle `dsh-repowiki`，零第三方 dsh 插件 | ✅ | `package.json`（`dsh.bundle.patch` 指向 `cordis.patch.yml`）；`files` 全覆盖 `index.js/client.js/src/locale/icon`；`engines.dsh: >=0.2.2-rc.5` 仅作下界（§10.3-2） |
+| 单一本地 bundle `dsh-repowiki`，零第三方 dsh 插件 | ✅ | `package.json`（`dsh.bundle.patch` 指向 `cordis.patch.yml`）；`files` 全覆盖 `index.js/client.js/src/locale/icon`；`engines.dsh: >=0.3.0-rc.2` 仅作下界（§10.3-2） |
 | 包内 4 个插件条目（index-service / wiki-tools / card-tools / memory-tools） | ⚠️ | 实现为**单 Host 插件** `index.js`（`apply(ctx)` + `inject:['fs','tools','subagents']`）注册全部 11 个工具。方案拆条目的唯一理由是"服务导出与 apply 不可混用"；本项目索引器是纯函数模块（非 Cordis 服务），无混写问题，单条目更简单（奥卡姆剃刀）。决策见 ADR-0001 |
 | 资产目录 `<cwd>/.dsh-repowiki/` | ✅ | `src/schema.js` `ASSET_DIR`；全部读写经 `ctx.fs` |
 | `knowledge/{locale}/` 只生成当前 locale | ✅ | `getLocale(ctx)`（`src/spawn.js`）；工具 `locale` 参数可显式覆盖 |
@@ -64,7 +64,7 @@
 | # | 原则 | 状态 | 实现 |
 |---|---|---|---|
 | 1 | 不声明官方包依赖；升级回归约定写进 README | ✅ | `package.json` dependencies 为空（零 npm 运行时依赖）；README"升级注意事项"小节 |
-| 2 | `engines.dsh` 仅作下界 | ✅ | `>=0.2.2-rc.5` |
+| 2 | `engines.dsh` 仅作下界 | ✅ | `>=0.3.0-rc.2` |
 | 3 | seam 经 `inject` 声明、可选服务 soft-fail | ✅ | `inject:['fs','tools','subagents']`；`ctx.workingDirectory` 等可选服务用 `cwdOf` 降级（缺失/抛错→process.cwd） |
 | 4 | 资产数据版本化 + 读取校验降级 | ✅ | `INDEX_SCHEMA_VERSION` 与 `INDEX_COMPATIBLE_VERSIONS` 以 `src/schema.js` 代码常量为权威（`docs/compatibility.md` 为活表，由 `docs-consistency` 一致性测试绑定）、`CARD_SCHEMA_VERSION`、`MEMORY_SCHEMA_VERSION`；`parseCard`/`parseMemoryText` 版本不符返回 null（v0.15.0 起统一为 `parseFrontmatter(text, version)`）；所有资产写入经 `writeTextVerified` 回读校验 |
 | 5 | 配置走 patch 层、警惕整体替换 | ✅ | `cordis.patch.yml` 只含插件注册行；`wiki-plan.yaml` 项目级随 Git |
@@ -451,3 +451,4 @@
 | 同文件使用点 | `repowiki-cards usages=true` 追加扫描定义文件：`findSymbolUsages` 新增 `skipRanges`（闭区间、非法区间忽略），定义范围不参与匹配，因此递归/签名文本不会被误算；定义文件优先读取且不占 20 个导入方上限，`filesScanned` 同时计入定义文件；DOM/工具测试覆盖定义行跳过、局部调用命中与上限记账 | v0.242.0 |
 | 符号使用点查询 | `repowiki-cards usages=true`：对命中符号取直接具名导入方（`usageImporters`，要求 `edge.symbols` 含该符号），在导入方源码中按标识符边界定位使用行（`findSymbolUsages`，排除 import 行/块与整行注释），输出 `symbolUsages`（定义文件、导入位置、站点、已扫描文件数、不可读导入方、单符号截断）；上限 5 符号 / 20 文件 / 100 站点（单符号 10），超出部分计入 `symbolUsagesSkipped` / `symbolUsagesSkippedFiles`，不可读文件披露为 unknown；import 边不带具名符号的语言不产生证据 | v0.238.0 |
 | 影响面架构上下文 | `src/impact-architecture.js` + `repowiki-impact`：声明层与索引文件数、改动/受影响文件所属层、改动↔受影响文件之间的跨层边（按层对精确计数，只统计一端改动、另一端受影响的边）与改动文件内高复杂度函数（精确总数 + ≤10 明细）；`src/layers.js` 导出 `assignLayer`（最长前缀优先），status/棘轮门禁/影响面共用同一归属规则；文本渲染 `Architecture:` 行，跨层与热点进入 hint | v0.236.0 |
+| dsh 0.3.0-rc.4 适配 + 两分支收敛 | 基线锁定 0.3.0-rc.4（本机 0.3.0-rc.2 实测）；React 19.3.1 对齐（`dsh-client-ui-react` chunk 版本提取 + 旧宿主回退）；`engines.dsh >=0.3.0-rc.2`；分支收敛为 `main`（稳定版适配/默认）+ `develop`（开发版适配），`verify-branches` 双分支检查与预发布下界比较，`upstream-diff` 默认 `upstream/master`；CI 去除 `upstream-mirror` | v0.431.0 |

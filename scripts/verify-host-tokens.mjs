@@ -91,7 +91,7 @@ function tokenDefsFromCss(text, allDefs) {
  * 用途：不安装新宿主即可对任意 dsh 版本做令牌校验（UB-008 类条目的
  * 源码级验证 / 每次 upstream 同步的自动化复检）。读取
  * packages/client/ui-theme/src/styles/*.css 与 ui-layout 的 AppFrame.module.css。
- * @param {string} ref - git 引用（upstream-mirror / dsh-vX.Y.Z tag）。
+ * @param {string} ref - git 引用（upstream/master / dsh-vX.Y.Z tag）。
  * @returns {{cssFiles:number, allDefs:Map<string, number>, darkSeen:boolean}|null}
  *   令牌定义集合；ref 不存在（如 CI 未带 upstream refs）时返回 null。
  */

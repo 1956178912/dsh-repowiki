@@ -5,6 +5,37 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.431.0] - 2026-12-18
+
+### Changed
+
+- **dsh 0.3.0 adaptation (baseline lock 0.3.0-rc.4)**: `DSH-BASELINE.md` now
+  locks upstream `dsh-v0.3.0-rc.4` (`22a53e17f6b4c38096bfa655da76c46f2f9887b3`);
+  the locally installed desktop app `0.3.0-rc.2` is recorded as the verified
+  runtime floor. `engines.dsh` is raised to `>=0.3.0-rc.2` (still a lower bound;
+  DSH's compatibility check enables `includePrerelease`, so rc.2 and rc.4 both
+  satisfy it).
+- **React 19.3.1 alignment**: host 0.3.0 serves React from the `immediately`
+  `dsh-client-ui-react` row (`lib/client.react*.js`) instead of embedding it in
+  `dsh-web-frontend`. Dev dependencies move to `react`/`react-dom` `^19.3.1`,
+  and `test/react-parity.test.js` reads the host version from the ui-react
+  chunks (falling back to the legacy web-frontend bundle scan for old hosts).
+- **Two-branch model**: only `main` (stable adaptation, default branch) and
+  `develop` (development adaptation) are kept; `upstream-mirror`, `release/vX.Y`
+  and the legacy `main` line are retired. `scripts/verify-branches.mjs` now
+  checks two branches and compares the `engines.dsh` lower bound with
+  prerelease-aware version keys; `scripts/upstream-diff.mjs` defaults to
+  `upstream/master`; CI and docs (`docs/upstream-sync.md`, `DSH-BASELINE.md`)
+  follow the two-branch model.
+- **Contract re-audit against `dsh-v0.3.0-rc.4`**: `ctx.tools.register(tool)`,
+  `ctx.subagents.startActivation`, `ctx.fs`, `ctx.workingDirectory`, client
+  `ctx.slots.register/inject`, `ctx.remote.workspaceFiles`,
+  `ctx.uiWorkspace.startSession`, `ctx.workspaces`, and the `dsh` manifest fields
+  keep compatible signatures; theme tokens pass both asar and
+  `--git-ref dsh-v0.3.0-rc.4` checks.
+- `test/dual-branch.test.js` pins the historical `dsh-v0.2.2-rc.5 → upstream/master`
+  diff with explicit refs; `test/verify-host-tokens.test.js` checks the locked tag.
+
 ## [0.430.0] - 2026-12-10
 
 ### Added

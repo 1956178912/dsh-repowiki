@@ -40,6 +40,7 @@
 - 多工作区总览（v0.18.0，ui-plan 切片 2）：每行一个工作区带状态与统计，点击下钻；复用各工作区自身的会话 scope，无需新的 Host 数据面
 - 主题令牌实证（v0.21.0）：解析 app.asar 提取官方主题 CSS——`design-platform.css` 定义全部 264 个 `--dsw-alias-*` 令牌（含深色重定义），主前端壳消费 348 处，本插件令牌全部命中；同时"已生成"状态点改用 `state-done-primary`（紫），解决灰蓝难区分
 - 宿主漂移自检（v0.22.0）：`npm run verify:host` 直接核对 client.js 引用的令牌在新版 dsh 自带 CSS 中是否仍存在且有深色变体；CI 无宿主时自动跳过
+- dsh 0.3.0 适配（v0.431.0）：基线锁定迁移到 dsh 0.3.0-rc.4（预览版锁定；本机 0.3.0-rc.2 实测 + rc.4 源码级校验），React dev 依赖升至宿主 `dsh-client-ui-react` 提供的 19.3.1，分支模型收敛为两个分支——`main`（稳定版适配，默认）+ `develop`（开发版适配）
 - Qoder Repo Wiki 对齐（v0.43.0）：模块树（`modules[]` + `files[].module`）、
   卡片/Wiki 相对路径与行号引用、自动目录与章节来源、面板按模块分组；
   引用经路径白名单净化（ADR-0006）

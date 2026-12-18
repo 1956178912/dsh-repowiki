@@ -10,7 +10,7 @@
  *   3. 约定式提交的 breaking 标记（`!:`）提交清单（scope + 描述）。
  *
  * 用法：
- *   node scripts/upstream-diff.mjs                      # 默认：DSH-BASELINE.md 锁定版本 → upstream-mirror
+ *   node scripts/upstream-diff.mjs                      # 默认：DSH-BASELINE.md 锁定版本 → upstream/master
  *   node scripts/upstream-diff.mjs --from dsh-v0.2.1-rc.5 --to upstream/master
  *   node scripts/upstream-diff.mjs --json               # 机器可读（UPSTREAM-BREAKING.md 生成用）
  *
@@ -269,7 +269,7 @@ const flag = (name) => {
 }
 const groups = flag('--groups') ? flag('--groups').split(',') : DEFAULT_GROUPS
 const from = flag('--from') || `dsh-v${baselineVersion()}`
-const to = flag('--to') || 'upstream-mirror'
+const to = flag('--to') || 'upstream/master'
 try {
   const result = diffRefs(from, to, groups)
   if (json) console.log(JSON.stringify(result, null, 1))
