@@ -5,6 +5,14 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
+## [0.432.0-dev] - 2026-12-18
+
+Development branch (`develop`): rebuilt from `main` v0.431.0; baseline locked to
+dsh `0.3.0-rc.4` (preview lock; local app `0.3.0-rc.2` verified). Tracks upstream
+breaking changes in [UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) (UB-001..UB-017,
+all resolved). This entry is a pre-release marker to be rewritten when `main`
+cuts the next release.
+
 ## [0.431.0] - 2026-12-18
 
 ### Changed
