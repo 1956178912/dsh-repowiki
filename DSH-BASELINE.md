@@ -11,19 +11,19 @@
 
 | 字段 | 值 |
 |---|---|
-| dsh 版本号 | `0.3.0-rc.4` |
+| dsh 版本号 | `0.3.0-rc.5` |
 | 锁定类型 | **预览版锁定**（dsh 至今未发布无预发布后缀的正式版本；按 §2 规则显式记录） |
-| 对应 tag | `dsh-v0.3.0-rc.4`（`22a53e17f6b4c38096bfa655da76c46f2f9887b3`） |
-| 官方 release 页面 | https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4 |
-| 该版本 capability-seams 文档 | https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/capability-seams.md |
-| 该版本工具子系统文档 | https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/subsystems/tools.zh.md |
-| 本项目兼容性约束 | `package.json` → `engines.dsh: ">=0.3.0-rc.2"`（下界为本机实测版本，覆盖锁定 rc.4） |
-| 运行实况佐证 | 本机桌面应用 `DeepSeek Harness.app` 版本 `0.3.0-rc.2`（React 19.3.1，由 `dsh-client-ui-react` 提供）；上游最新 `0.3.0-rc.4` 经源码级契约/令牌校验通过 |
+| 对应 tag | `dsh-v0.3.0-rc.5`（`42235f1263a2e7bd2e07617d27f498dcbb77a261`） |
+| 官方 release 页面 | https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5 |
+| 该版本 capability-seams 文档 | https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/docs/capability-seams.md |
+| 该版本工具子系统文档 | https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/docs/subsystems/tools.zh.md |
+| 本项目兼容性约束 | `package.json` → `engines.dsh: ">=0.3.0-rc.2"`（下界为本机实测版本，覆盖锁定 rc.5） |
+| 运行实况佐证 | 本机桌面应用 `DeepSeek Harness.app` 版本 `0.3.0-rc.2`（React 19.3.1，由 `dsh-client-ui-react` 提供）；上游 `0.3.0-rc.5` 经源码级契约/令牌校验通过 |
 
 ## 锁定理由
 
-1. dsh 的全部 git tag 均带预发布后缀（alpha/rc），不存在"最新正式版本"；按 §2 的例外规则，本基线以**最新 rc**为锁定对象并显式标注为预览版锁定。
-2. `0.3.0-rc.4` 是上游 release 页面最新 rc（对应 tag/commit 已核对），且其 seam 契约与主题令牌已通过源码级校验（`verify-host-tokens --git-ref dsh-v0.3.0-rc.4`、`upstream-diff` 契约审查）。
+1. dsh 的全部 git tag 均带预发布后缀（alpha/rc），不存在"最新正式版本"；按 §2 的例外规则，本基线以**最新 rc**为锁定对象并显式标注为预览版锁定。更新的 `dsh-v0.4.0-alpha.1`（`e018ed8b99eca2bef24dcd5299146e4e9ab002c4`）属 0.4.0 alpha 线且含破坏性改动，由 `develop` 分支前瞻适配，不进稳定版基线。
+2. `0.3.0-rc.5` 是上游 release 页面最新 rc（对应 tag/commit 已核对）；相对 `0.3.0-rc.4` 零 `!:` 提交、零 seam 契约文档与服务图差异（仅 61 处包版本号升级），主题令牌已通过源码级校验（`verify-host-tokens --git-ref dsh-v0.3.0-rc.5`、`upstream-diff` 契约审查）。
 3. 本机桌面应用为同线 `0.3.0-rc.2`（React 19.3.1）；`engines.dsh >=0.3.0-rc.2` 作为实际运行验证过的下界，同时覆盖本机 rc.2 与上游 rc.4。
 4. 上游 `master` 的破坏性改动**不进稳定版**，由开发版适配分支（`develop`）按 [UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) 追踪适配（两分支模型见 docs/upstream-sync.md）。
 
@@ -43,3 +43,4 @@
 |---|---|---|---|
 | 2026-12-01 | 初始锁定 | `0.2.2-rc.5` | 双分支模型建立（docs/upstream-sync.md） |
 | 2026-12-18 | 基线升级 | `0.3.0-rc.4` | 适配 React 19.3.1 / `dsh-client-ui-react`；两分支收敛为 `main` + `develop` |
+| 2026-12-24 | 基线升级 | `0.3.0-rc.5` | 相对 rc.4 零破坏性变更；源码级契约/令牌复检通过；`0.4.0-alpha.1` 由 `develop` 前瞻适配 |

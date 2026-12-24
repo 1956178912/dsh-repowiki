@@ -23,7 +23,8 @@
 2. 该版本号对应的 tag/commit，写入 DSH-BASELINE.md 作为基线锚点；
 3. 基线升级由流程决定，不自动跟随 `upstream/master` 的每次提交；只有当确认 dsh 发布了更新的正式（或改判的预览）版本时，才更新 DSH-BASELINE.md 并发起 `main` 基线升级。
 
-**当前状态**（2026-12-18）：dsh 全部 tag 均为预发布（alpha/rc），故 DSH-BASELINE.md 以"预览版锁定"锁定上游最新 `0.3.0-rc.4`（源码级契约/令牌校验通过）；
+**当前状态**（2026-12-24）：dsh 全部 tag 均为预发布（alpha/rc），故 DSH-BASELINE.md 以"预览版锁定"锁定上游最新 rc `0.3.0-rc.5`（源码级契约/令牌校验通过）；
+更新的 `dsh-v0.4.0-alpha.1`（`upstream/master` HEAD）属 0.4.0 alpha 线且含破坏性改动，由 `develop` 前瞻适配。
 本机桌面应用实装 `0.3.0-rc.2`（React 19.3.1），`engines.dsh >=0.3.0-rc.2` 作为实测下界并覆盖锁定版本。
 
 ## 3. 仓库与远程
@@ -104,9 +105,9 @@ node scripts/verify-branches.mjs            # 版本关系/基线/残留适配�
 3. `main` 全量 CI 通过后合入；`develop` 中相关条目状态改为"已解决"；
 4. 下一次 `main` 发版时，`develop` 基于新 `main` 重建（§6 吸收规则）。
 
-## 8. 已建立的现状（2026-12-18 两分支收敛）
+## 8. 已建立的现状（2026-12-24 基线升级）
 
 - 双分支：`main`（稳定版适配分支，默认分支）+ `develop`（开发版适配分支，`0.432.0-dev`）；
 - 已移除多余分支：历史 `main` 线、`release/vX.Y` 冻结快照、`upstream-mirror` 镜像；上游改用 `upstream` 远程的 tag 与 `upstream/master` 远端跟踪引用；
-- 基线锁定 `0.3.0-rc.4`（预览版锁定；本机实测 `0.3.0-rc.2` + React 19.3.1）；
-- UPSTREAM-BREAKING.md 随 `develop` 维护，条目状态全部已解决。
+- 基线锁定 `0.3.0-rc.5`（预览版锁定；本机实测 `0.3.0-rc.2` + React 19.3.1）；
+- UPSTREAM-BREAKING.md 随 `develop` 维护，追踪至 `dsh-v0.4.0-alpha.1`，条目状态全部已解决。
