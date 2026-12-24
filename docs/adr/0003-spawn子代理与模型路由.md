@@ -52,3 +52,12 @@ Config schema），且用户硬约束"不依赖第三方插件"。
 
 把 runSubagent 改为带 `agentOptions` 的调用（值来自新增的 Config 字段），
 其余链路不变。
+
+## 修订记录
+
+- 2026-12-24（dsh `0.4.0-alpha.1`，UB-023）：上游移除了 `startActivation` 的
+  `outputSchema` 与 `SubagentResult.structured`，决策第 1 条的实现层由「宿主
+  schema 约束」调整为「`prompts.js` 序列化 `cardOutputSchema()` /
+  `wikiOutputSchema()` 注入 prompt，`spawn.js` 的 `parseSubagentJson` 从最终助手
+  输出解析 JSON 并校验 `stopReason`」。决策精神（会话默认继承 + 插件统一渲染）
+  不变；本地解析同时兼容旧宿主的 `structured` 返回。

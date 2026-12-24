@@ -1,6 +1,6 @@
 # upstream 破坏性变更登记（开发版追踪）
 
-> **角色**：记录 dsh `upstream/master` 相对 `DSH-BASELINE.md` 锁定版本（`dsh-v0.3.0-rc.4`）的破坏性改动，
+> **角色**：记录 dsh `upstream/master` 相对 `DSH-BASELINE.md` 锁定版本（`dsh-v0.3.0-rc.5`）的破坏性改动，
 > 逐条给出：变更点 → 受影响的本项目模块 → 适配方案 → 状态。
 >
 > 状态取值（§6）：
@@ -10,13 +10,14 @@
 >
 > 检测工具：`node scripts/upstream-diff.mjs`（默认锁定版本 → upstream/master）。本文件由其输出 + 人工分析维护。
 
-> **2026-12-18 状态**：22 条全部已解决。基线锁定 `dsh-v0.3.0-rc.4`（本机实装
-> `0.3.0-rc.2` 实测）；开发版对齐 `upstream/master` HEAD `9e7a095561`（2026-12-17，
-> rc.4 之后提交）。本次适配新增 UB-013～UB-017（React 19 运行时对齐、subagent
-> continuable provider、session panel activities、声明式 agent/rewind/cua 移除、
-> exec-host 与工具定义扩展字段）与 UB-018～UB-022（im Thread-as-Chat、exec-host
-> 服务图调整、workingDirectory host 扩展、tools 注释重构、客户端模块解析迁移与
-> UI 增量），全部为文档级/源码级/架构免疫裁决。**develop 满足 §6 同步门禁的条目条件**。
+> **2026-12-24 状态**：24 条全部已解决。稳定版基线锁定 `dsh-v0.3.0-rc.5`（本机实装
+> `0.3.0-rc.2` 实测）；开发版对齐 `dsh-v0.4.0-alpha.1` / `upstream/master` HEAD
+> `e018ed8b99`（2026-12-24，rc.5 之后提交）。本次新增 UB-023（移除 subagent
+> structured output protocol，代码/测试适配：`startActivation` 不再传 `outputSchema`，
+> JSON Schema 改由 prompt 下发、最终助手输出本地解析）与 UB-024（其余 10 条 `!:`
+> 提交、包与服务图增量：compaction 策略、agent factory/事件、`agentCarrier` 与
+> `parentAgentOptionsForDelegation` 导出移除等，均为架构免疫）。
+> **develop 满足 §6 同步门禁的条目条件**。
 
 ## UB-001 组合式工具注册器：`schemas()` → `projectToolSchema()` 与 `guidance` 字段
 
@@ -262,6 +263,55 @@
   `package.json`（`dsh.bundle.patch` / `dsh.client`）。
 - 适配方案：无需改动；主题令牌 `verify-host-tokens --git-ref upstream/master` 通过。
 - 状态：已解决（源码级验证，无适配 commit）
+
+## UB-023 移除 subagent structured output protocol（v0.4.0-alpha.1 `399599ae82` #10690）
+
+- 变更点：`refactor(subagent)!` 移除 `SubagentStartRequest.outputSchema`、
+  `SubagentCapabilities.outputSchema`、`SubagentResult.structured` 与
+  `STRUCTURED_OUTPUT_TOOL` 导出；子代理不再获得 `structured_output` 工具，
+  改为返回最终助手输出（`SubagentResult.output`：`ContentBlock[]`）、
+  `stopReason` 与可选 `diagnostic`。官方迁移指南
+  `docs/upgrade-guide/v0.3.0-rc.4/subagent-results/guide.md` 要求调用方移除
+  `outputSchema`、先检查 `stopReason` 再读 `output`，并自行校验产物。
+- 受影响模块：`src/spawn.js`（`runSubagent` 向 `startActivation` 传 `outputSchema`
+  并消费 `result.structured`）、`src/card-schema.js`（schema 来源）、
+  `src/prompts.js`（输出契约说明）、`src/tool-extract.js` / `src/tool-generate.js`
+  （派发实参）、`src/render.js` / `src/types.d.ts`（注释与类型）、
+  `test/spawn.test.js` / `test/tool-llm.test.js` / `test/prompts.test.js`（契约断言）。
+- 适配方案（commit 引用 UB-023）：
+  1. `runSubagent` 不再接收/透传 `outputSchema`；`startActivation` 规格仅保留
+     `provider/label/name/signal/delivery/prompt/parent`。
+  2. `cardOutputSchema()` / `wikiOutputSchema()` 由 `prompts.js` 序列化注入
+     `extractPrompt` / `generatePrompt`，成为模型输出 JSON 的单一契约来源。
+  3. 新增 `parseSubagentJson(result)`：对 `stopReason ∈ {aborted, error,
+     max-tokens, refusal}` 直接返回 `null`；优先兼容旧宿主/测试 stub 的
+     `structured`，否则拼接 `output` 中 `text` 块、剥离可选 ` ```json ` 围栏后
+     `JSON.parse`，仅接受对象（拒绝数组与非法 JSON）。`runSubagent` 返回
+     `{ ...result, structured: parseSubagentJson(result) }`，调用方零改动且
+     同时兼容 `0.3.0-rc.5` 与 `0.4.0-alpha.1`。
+  4. 测试同步：断言不传 `outputSchema`、prompt 含 JSON Schema，并覆盖围栏、
+     多文本块、失败结束原因、非法 JSON 等边界。
+- 状态：已解决（代码/测试适配）
+
+## UB-024 0.4.0-alpha.1 其余破坏性提交、包与服务图增量
+
+- 变更点（`9e7a095561..dsh-v0.4.0-alpha.1`，除 UB-023 外共 10 条 `!:` 提交）：
+  - `dea01d01aa` `refactor(subagent)!` 移除 `parentAgentOptionsForDelegation` 导出；
+  - `d916a73f4d` `refactor(agent)!` 移除 `agentCarrier` 导出；
+  - `2dace9a666` `refactor(agent)` 统一 `AgentFactory.start`、历史数据移出 `agents.create`；
+  - `3f03f5f5c2` / `8db22cfbdf` / `582899bf95` compaction 摘要输出余量、检查点形式与
+    `retainRatio`/`retainTokens`/`compactionRetries` 策略调整；
+  - `182a8615aa` `refactor(agent-loop)!` 用 `agent/request-finish` 取代 `agent/request-error`；
+  - 包差异：`@deepseek-ai/dsh-agent-tool-presentation` 移除、`@deepseek-ai/dsh-auxiliary-model`
+    新增、`@deepseek-ai/dsh-agent` 移除 `CreateAgentFromDataOptions`、61 个包版本升至 `0.4.0-alpha.1`；
+  - 服务图新增 `ctx.worktreeUi`、`ctx.auxiliaryModel`（无服务移除）；48 份 seam 契约文档修订。
+- 受影响模块：无。本插件零构建期 dsh 依赖（`src/types.d.ts` 手模最小 seam），
+  Host `inject` 仅 `['fs','tools','subagents']`，客户端 `inject` 为
+  `slots/locale/uiWorkspace/workspaces/remote`；不 import dsh 包、不配置 compaction
+  策略、不监听 agent-loop 事件、不消费新增服务，工具 `execute` 在本地宿主进程执行。
+- 验证：`verify-host-tokens --git-ref dsh-v0.4.0-alpha.1` PASS（16 个引用令牌全部存在，
+  alias 令牌带深色重定义）；`verify-branches --strict` 与核心 Gate 通过。
+- 状态：已解决（架构免疫，无适配 commit）
 
 ---
 

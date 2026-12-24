@@ -2,7 +2,7 @@
  * repowiki-generate 工具：把知识卡片集合凝练为 Wiki 页面。
  *
  * 数据流（方案 §6.3）：只读卡片集合（不重读源码）+ 技术栈 → 派发
- * spawn 子代理（outputSchema 约束页面结构）→ 渲染 Markdown（含
+ * spawn 子代理（prompt 内 JSON Schema 约束页面结构）→ 渲染 Markdown（含
  * mermaid）→ 写 wiki/{locale}/。
  */
 
@@ -13,7 +13,6 @@ import {
 import {
   resolveAssetRoot, readIndex,
 } from './assets.js'
-import { wikiOutputSchema } from './card-schema.js'
 import { failedSlugItems } from './tool-schema.js'
 import { generatePrompt } from './prompts.js'
 import { renderWikiMarkdown } from './render.js'
@@ -370,7 +369,6 @@ async function synthesizeThemePages({ ctx, exec, cards, stack, locale, memorySum
     try {
       const result = await runSubagent(ctx, {
         prompt,
-        outputSchema: wikiOutputSchema(),
         agent: exec.agent,
         signal: exec.signal,
         label: 'repowiki-generate',

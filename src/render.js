@@ -166,7 +166,7 @@ export function renderWikiMarkdown(page, meta) {
 /**
  * 校验卡片结构化数据是否满足最小可渲染形态（缺失字段返回 false，
  * 调用方把该文件记为 failed 而不是写坏卡）。skip 缺失也判为不可用：
- * outputSchema 把 skip 列为必填，缺失意味着 structured 未经校验或异常。
+ * prompt 内 JSON Schema 把 skip 列为必填，缺失意味着解析结果未经校验或异常。
  * @param {object} card - 子代理返回的 structured。
  * @returns {boolean} 可渲染。
  */

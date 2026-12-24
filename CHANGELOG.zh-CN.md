@@ -3,15 +3,17 @@
 本文件是 [CHANGELOG.md](CHANGELOG.md) 的中文摘要镜像：英文版为权威记录，
 此处每版给出 1–4 条要点。版本遵循 README 路线图的阶段划分。
 
-## [0.432.0-dev] - 2026-12-18
+## [0.432.0-dev] - 2026-12-24
 
-- **开发版（develop）**：基于 `main` v0.431.0 重建；基线锁定 dsh
-  `0.3.0-rc.4`（预览版锁定；本机 `0.3.0-rc.2` 实测）。继续追踪上游破坏性改动
-  （[UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) UB-001..UB-022 全部已解决）。
-  开发版上游对齐复核：`upstream/master` HEAD `9e7a095561`（2026-12-17，rc.4 之后
-  提交：`feat(im)!` Thread-as-Chat、exec-host 服务图调整、`ctx.workingDirectory`
-  host 扩展、tools 注释重构、客户端模块解析迁移）——消费接缝与主题令牌复检均无
-  需改动项。本条目为预发布标记，发版时由 `main` 流程改写。
+- **稳定版基线升级**：`main` 基线锁定由 `0.3.0-rc.4` 升至 `0.3.0-rc.5`（相对 rc.4
+  零破坏性提交与 seam 文档差异）；`develop` 已合并该基线升级。
+- **开发版适配 `dsh-v0.4.0-alpha.1`**（`upstream/master` HEAD `e018ed8b99`，
+  11 条 `!:` 提交；[UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) UB-001..UB-024
+  全部已解决）：UB-023 移除 `startActivation` 的 `outputSchema` 传输，卡片/Wiki
+  JSON Schema 改由 prompt 下发，`runSubagent` 从最终助手输出本地解析 JSON；
+  UB-024 其余破坏性改动（compaction、agent factory/事件、导出与包/服务图变更）
+  经架构免疫裁决无需改动。主题令牌对 `dsh-v0.4.0-alpha.1` 校验通过。
+  本条目为预发布标记，发版时由 `main` 流程改写。
 
 ## [0.431.0] - 2026-12-18
 

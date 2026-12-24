@@ -36,7 +36,8 @@ interface PluginContext {
 }
 
 interface SubagentResultLike {
-  structured?: any
+  /** 0.4.0-alpha.1 起宿主不再提供；本插件从 output 解析后填入（UB-023）。 */
+  structured?: unknown
   stopReason?: string
   diagnostic?: string
   output?: unknown[]

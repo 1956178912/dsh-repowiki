@@ -2,8 +2,8 @@
  * repowiki-extract 工具：为项目文件生成知识卡片。
  *
  * 数据流（方案 §6.3）：读索引 → 复杂度筛选 → 逐文件派发 spawn 子代理
- * （outputSchema 约束输出）→ 渲染统一 Markdown → 写
- * knowledge/{locale}/。完全由配方驱动：子代理只返回结构化 JSON，
+ * （prompt 内 JSON Schema 约束输出）→ 渲染统一 Markdown → 写
+ * knowledge/{locale}/。完全由配方驱动：子代理按契约返回 JSON，
  * 文件格式由插件渲染。
  */
 
@@ -16,7 +16,6 @@ import {
 import {
   readPlan, selectCandidates, normalizeConcurrency, normalizeAttempts,
 } from './config.js'
-import { cardOutputSchema } from './card-schema.js'
 import { failedPathItems } from './tool-schema.js'
 import { extractPrompt } from './prompts.js'
 import { renderCardMarkdown, isUsableCard } from './render.js'
@@ -110,7 +109,6 @@ async function dispatchCardExtraction(ctx, exec, { prompt, attempts, locale, seq
     try {
       const result = await runSubagent(ctx, {
         prompt,
-        outputSchema: cardOutputSchema(),
         agent: exec.agent,
         signal: exec.signal,
         label: 'repowiki-extract',

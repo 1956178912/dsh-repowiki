@@ -16,7 +16,8 @@ test('extractPrompt：自包含文件信息、符号、语言指令', () => {
   assert.match(p, /中文/)
   assert.match(p, /```javascript/)
   assert.match(p, /export function buildIndex/)
-  assert.match(p, /matching the requested schema/)
+  assert.match(p, /matching this JSON Schema/)
+  assert.match(p, /"required":\s*\["title"/, 'prompt 内应下发卡片 JSON Schema 契约')
   assert.ok(!p.includes('NOTE: the source is truncated'))
 })
 

@@ -7,6 +7,7 @@
  */
 
 import { MAX_SOURCE_CHARS } from './schema.js'
+import { cardOutputSchema, wikiOutputSchema } from './card-schema.js'
 
 /**
  * 构造单文件卡片提取的 prompt。
@@ -45,8 +46,8 @@ export function extractPrompt(file, locale, project = {}) {
     symbolLines,
     truncated,
     `Source code:`,
-    // 四反引号围栏：源码内含 ``` 即可逃出三反引号围栏注入指令；输出虽受
-    // outputSchema 约束（最坏是脏卡片），围栏加固降低该注入面
+    // 四反引号围栏：源码内含 ``` 即可逃出三反引号围栏注入指令；输出由 prompt
+    // 内的 JSON Schema 约束（最坏是脏卡片），围栏加固降低该注入面
     '````' + fenceLang(file.lang),
     file.source,
     '````',
@@ -56,7 +57,8 @@ export function extractPrompt(file, locale, project = {}) {
     `2. If yes: fill title/summary/purpose/keySymbols/pitfalls/relatedModules/tags. Only state behavior proven by the code; do not speculate. Keep summary within 2-3 sentences, note within one sentence each.`,
     `3. If no: set skip=true and give skipReason.`,
     ``,
-    `Return the JSON object matching the requested schema. Do not include markdown fences or extra text.`,
+    `Return a single JSON object (no markdown fences or extra text) matching this JSON Schema:`,
+    JSON.stringify(cardOutputSchema()),
   ].join('\n')
 }
 
@@ -136,7 +138,8 @@ export function generatePrompt(cards, stack, locale, memories = [], moduleRelati
     `8. The import cycle groups above are likewise computed from the index. If any are listed, call out the circular dependency as an architectural risk in the relevant section; when the list is (none), do not invent cycles.`,
     `9. The high-fan-in list above is also computed from the index (files with the most distinct importers). When describing architectural hotspots or change risk, mention those files by path; when the list is (none), do not invent such files.`,
     ``,
-    `Return the JSON object matching the requested schema. Do not include markdown fences or extra text.`,
+    `Return a single JSON object (no markdown fences or extra text) matching this JSON Schema:`,
+    JSON.stringify(wikiOutputSchema()),
   ].join('\n')
 }
 

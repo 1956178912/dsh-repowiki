@@ -5,17 +5,22 @@ English | [中文摘要](CHANGELOG.zh-CN.md)
 All notable changes to this project are documented in this file. Versions
 follow the phase plan in the README roadmap.
 
-## [0.432.0-dev] - 2026-12-18
+## [0.432.0-dev] - 2026-12-24
 
-Development branch (`develop`): rebuilt from `main` v0.431.0; baseline locked to
-dsh `0.3.0-rc.4` (preview lock; local app `0.3.0-rc.2` verified). Tracks upstream
-breaking changes in [UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md) (UB-001..UB-022,
-all resolved). Development upstream verification: `upstream/master` HEAD
-`9e7a095561` (2026-12-17, post-rc.4 commits: `feat(im)!` Thread-as-Chat,
-exec-host policy service changes, `ctx.workingDirectory` host extension, tools
-comment refactor, client-module parser move) — all consumed seams and theme
-tokens re-checked with no plugin change required. This entry is a pre-release
-marker to be rewritten when `main` cuts the next release.
+Development branch (`develop`): rebuilt from `main` v0.431.0 + baseline upgrade
+to dsh `0.3.0-rc.5` (preview lock; local app `0.3.0-rc.2` verified). Tracks
+upstream breaking changes in [UPSTREAM-BREAKING.md](UPSTREAM-BREAKING.md)
+(UB-001..UB-024, all resolved). Development upstream verification:
+`dsh-v0.4.0-alpha.1` / `upstream/master` HEAD `e018ed8b99` (11 `!:` commits).
+- **UB-023 (subagent structured output protocol removal)**: `runSubagent` no
+  longer passes `outputSchema` to `ctx.subagents.startActivation`; card/wiki
+  JSON Schemas are serialized into prompts, and `parseSubagentJson` extracts
+  structured JSON from the final assistant text output (checking `stopReason`,
+  stripping optional fences) while staying compatible with legacy `structured`.
+- **UB-024 (architecture-immune changes)**: compaction policy, agent factory /
+  request-finish events, removed exports, package and service-graph deltas do
+  not affect the plugin; theme tokens verified against `dsh-v0.4.0-alpha.1`.
+This entry is a pre-release marker to be rewritten when `main` cuts the next release.
 
 ## [0.431.0] - 2026-12-18
 

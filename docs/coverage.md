@@ -23,7 +23,7 @@
 | 方案条目 | 状态 | 实现与位置 |
 |---|---|---|
 | `ctx.tools.register` + `defineTool` + 输出契约 | ✅ | 11 个手写 ToolDefinition（output schema 顶层 required 数组，ADR-0002）；注册 disposer 归 `ctx.effect`（`index.js`） |
-| 子代理 LLM 调用（`provider:'spawn'`，继承会话模型） | ✅ | `src/spawn.js` `runSubagent`（`ctx.subagents.startActivation`，`outputSchema` 约束返回 JSON）；extract/generate 经它派发 |
+| 子代理 LLM 调用（`provider:'spawn'`，继承会话模型） | ✅ | `src/spawn.js` `runSubagent`（`ctx.subagents.startActivation`，prompt 内 JSON Schema 约束 + `parseSubagentJson` 解析最终输出）；extract/generate 经它派发 |
 | `agentOptions` 阶段级模型覆盖 | ❌ | 未做（方案 Phase 2 可选项；本机 `subagent-model-selection` 为禁用态，实测继承会话模型即可用——见 §11.1 附带情报，按 YAGNI 后置） |
 | 模型下拉数据源（`ctx.llm.listProviders()`） | ❌ | 方案 §9.2 已自勘误为 Phase 4 客户端增量；未做 |
 | 资产定位键 = 会话 cwd；当前目录**向上查找**，退回项目根 | ✅ | `src/assets.js` `resolveAssetRoot`（按 §8.2-1 两级策略逐层向上） |
@@ -42,7 +42,7 @@
 | 阶段 | 方案内容 | 状态 | 实现 |
 |---|---|---|---|
 | Phase 1 | bundle 骨架 + index-service + `repowiki-cards` 只读检索 | ✅ | `repowiki-index`、`repowiki-cards`（v0.1.0~v0.4.x，见 `phase-1.md`） |
-| Phase 2 | `repowiki-extract`（子代理+outputSchema）+ `repowiki-generate` + plan/模型 Config | ✅ | extract/generate + `config.js`（`phase-2.md`）；模型 Config 后置如上 |
+| Phase 2 | `repowiki-extract`（子代理+prompt 内 JSON Schema）+ `repowiki-generate` + plan/模型 Config | ✅ | extract/generate + `config.js`（`phase-2.md`）；模型 Config 后置如上 |
 | Phase 3 | 增量（文件级+符号级两级传导）、导入导出（含孤儿人工卡）、`repowiki-edit` | ✅ | digest 文件级增量 + `cardIsFresh`/`cardIsProtected`/`countOrphaned`（符号级传导依赖 LSP，未做）；`repowiki-export`/`-import`（copyTree 快照，overwrite 保护）；`repowiki-edit`（`phase-3.md`/`phase-3b.md`） |
 | Phase 4 | `repowiki-memory`（投影+审核）、可选语义索引、可选 UI 触发 | ✅（前两项按评估降级） | memory write/list/accept/reject + 三出口（generate 汇总 v0.10.0 / 检索可见 v0.11.0 / 面板 v0.12.0，见 `phase-4a.md`）；GUI 面板（Cards/Wiki/Memory 三页签 + Repo Wiki 入口，`client.js`）；语义索引按 §5-1 YAGNI 后置 |
 
@@ -68,7 +68,7 @@
 | 3 | seam 经 `inject` 声明、可选服务 soft-fail | ✅ | `inject:['fs','tools','subagents']`；`ctx.workingDirectory` 等可选服务用 `cwdOf` 降级（缺失/抛错→process.cwd） |
 | 4 | 资产数据版本化 + 读取校验降级 | ✅ | `INDEX_SCHEMA_VERSION` 与 `INDEX_COMPATIBLE_VERSIONS` 以 `src/schema.js` 代码常量为权威（`docs/compatibility.md` 为活表，由 `docs-consistency` 一致性测试绑定）、`CARD_SCHEMA_VERSION`、`MEMORY_SCHEMA_VERSION`；`parseCard`/`parseMemoryText` 版本不符返回 null（v0.15.0 起统一为 `parseFrontmatter(text, version)`）；所有资产写入经 `writeTextVerified` 回读校验 |
 | 5 | 配置走 patch 层、警惕整体替换 | ✅ | `cordis.patch.yml` 只含插件注册行；`wiki-plan.yaml` 项目级随 Git |
-| 6 | LLM 子任务一律 outputSchema 约束 | ✅ | `src/card-schema.js`/wiki schema；`runSubagent` 强制 |
+| 6 | LLM 子任务一律 JSON Schema 约束 | ✅ | `src/card-schema.js`/wiki schema 注入 prompt；`runSubagent` 本地解析最终输出 |
 | 7 | 不碰保留与实验机制 | ✅ | 未用 `appendPluginRecord`/`Session.append`/`@Remote` |
 | 8 | 升级回归门禁（代码改↔Wiki 跟、dsh 变↔冒烟跑） | ✅ | 自动化部分已落地：`.github/workflows/tests.yml` 在 Linux/macOS（阻塞）与 Windows（canary）× Node 22/24 上跑 lint、typecheck、密钥扫描、`node --test test/*.test.js`（用例数以 `npm test` 实际输出为准；覆盖 LLM 执行路径契约回归、多 locale、有界并发与重试、运行快照、行号级反向引用、Wiki 引用反查/跳转与引用完整性、行号越界与内容漂移、保守导出审计、模块耦合指标、架构分层违规检查、重复代码检测、圈复杂度估算、坏相对导入、可配置分析阈值、含新信号的健康分、语言数以 `SYMBOL_LANGUAGES.size` 为准并由 docs-consistency 守卫绑定（含 Elixir/Lua/Zig/Gleam/Shell/R/Julia/Nim/OCaml/Haskell/Erlang/Solidity/Clojure/HCL/Groovy/PowerShell/Fortran/Perl/Pascal/Nix/VB.NET/Tcl/F#/Ada/Verilog/SystemVerilog/Objective-C/MATLAB/Astro/GDScript）、符号级影响证据与词法使用点、barrel 再导出链的引用/使用点解析、受影响测试路由、PageRank 核心文件与 repo map 兜底、符号锚点上下文包、面板核心文件 chip 与引用问题徽章、真实 React+jsdom 的 DOM 事件回归与故障注入降级链、并发锁接线、打包与版本一致性守卫），架构侧的循环/分层/坏导入/重复/复杂度/架构分由 `verify:arch` 基线棘轮独立拦截（`verify-arch` job 自证通过→新增循环失败），并通过 `scripts/check-coverage.mjs` 卡门禁（行 ≥95 / 分支 ≥85 / 函数 ≥85）；CodeQL + `npm audit` + SBOM 独立工作流。dsh 版本变更侧的回归另有 `npm run verify:host` 解析本机 app.asar 核对 --dsw-* 令牌漂移，UI 侧仍靠安装验证流程（remove→install→GUI 冒烟），无 CI 可跑 dsh 本身 |
 | 9 | `disabled: !!js` 条件禁用 | ⚠️ | 方案 §11.2-2.2 已降级为 execute 内早退（主实现），未用方言 |

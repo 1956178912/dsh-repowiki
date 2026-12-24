@@ -1,9 +1,10 @@
 /**
- * 卡片与 Wiki 页面的输出契约（outputSchema）。
+ * 卡片与 Wiki 页面的输出契约（JSON Schema）。
  *
- * 这些 schema 传给 spawn 子代理的 `startActivation({outputSchema})`，子代理
- * 必须返回受约束 JSON（SubagentResult.structured 经 provider 校验）。
- * schema 形态必须符合 JsonSchemaNode 子集（与手写 ToolDefinition 的
+ * dsh 0.4.0-alpha.1 移除 `startActivation` 的 `outputSchema` 参数后，这些
+ * schema 不再传给宿主，而由 `prompts.js` 序列化写入子代理 prompt，约束模型
+ * 返回 JSON；`spawn.js` 对最终助手输出做本地解析（UB-023）。
+ * schema 形态沿用 JsonSchemaNode 子集（与手写 ToolDefinition 的
  * output.schema 同一规则：顶层 required 数组；见 ADR-0002 运行时教训）。
  */
 
@@ -22,7 +23,7 @@
  */
 
 /**
- * 提取子代理的 outputSchema（卡片结构）。
+ * 提取子代理的 JSON 输出契约（卡片结构）。
  * @returns {object} ObjectJsonSchema。
  */
 export function cardOutputSchema() {
@@ -81,7 +82,7 @@ export function cardOutputSchema() {
  */
 
 /**
- * 生成子代理的 outputSchema（页面集合）。
+ * 生成子代理的 JSON 输出契约（页面集合）。
  * @returns {object} ObjectJsonSchema。
  */
 export function wikiOutputSchema() {
@@ -109,7 +110,7 @@ export function wikiOutputSchema() {
                   body: { type: 'string', description: 'Markdown body of the section.' },
                   sources: {
                     type: 'array',
-                    description: 'Relative paths of the knowledge-card files that ground this section, optionally with a line range (e.g. "src/indexer.js#L12-L40"). Use only paths from the provided card list; empty when the section is synthesized.',
+                    description: 'Relative paths of the knowledge-card files that ground this section, optionally with a line range. Use only paths from the provided card list; empty when the section is synthesized.',
                     items: { type: 'string' },
                   },
                 },

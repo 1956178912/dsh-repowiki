@@ -5,7 +5,7 @@
  * 主路径）从未被覆盖：真实 spawn 子代理不可用于单测。这里对
  * ctx.subagents.startActivation 做契约级 stub——假子代理返回受约束的
  * 结构化卡片/页面 JSON，验证：
- * - 派发规格（provider/outputSchema/parent/exec.signal）与 spawn 契约一致；
+ * - 派发规格（provider/prompt 内 JSON Schema/parent/exec.signal）与 spawn 契约一致；
  * - 首次抽取写卡片（frontmatter 含 sourceDigest）；
  * - 二次抽取跳过未变卡片（digest 增量）；
  * - 人工修订保护（manuallyEdited 不被自动刷新）；
@@ -106,13 +106,14 @@ test('repowiki-extract execute：假子代理派发并写卡片（含派发规�
   assert.deepStrictEqual(out.failed, [])
   assert.ok(out.cardsDir.includes(`.dsh-repowiki/knowledge/zh`))
 
-  // 派发规格与 spawn 契约一致（parent 是 exec.agent、outputSchema 透传）
+  // 派发规格与 spawn 契约一致（parent 是 exec.agent、prompt 内下发 JSON Schema）
   assert.strictEqual(activationSpecs.length, 2, '每个候选文件一次 activation')
   assert.strictEqual(activationSpecs[0].provider, 'spawn')
   assert.strictEqual(activationSpecs[0].parent, fakeExec.agent)
-  assert.ok(Array.isArray(activationSpecs[0].outputSchema?.required), 'outputSchema 应带 required 契约')
+  assert.strictEqual('outputSchema' in activationSpecs[0], false, '不得传已移除的 outputSchema')
   assert.ok(activationSpecs[0].prompt[0].text.includes('a.ts'), 'prompt 应含源文件路径')
   assert.match(activationSpecs[0].prompt[0].text, /Project: demo \(React\)/, 'prompt 应含项目与技术栈上下文')
+  assert.match(activationSpecs[0].prompt[0].text, /"required":\s*\["title"/, 'prompt 应含卡片 JSON Schema 契约')
 
   // 卡片落盘：frontmatter + 正文
   const cardPath = path.join(dir, '.dsh-repowiki/knowledge/zh/a.md')
