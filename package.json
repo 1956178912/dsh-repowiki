@@ -54,11 +54,11 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.11",
-    "eslint": "^10.15.0",
-    "jsdom": "^31.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "jsdom": "^31.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
